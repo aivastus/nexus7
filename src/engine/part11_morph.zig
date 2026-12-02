@@ -217,6 +217,11 @@ pub const Part11Morph = struct {
     is_sphere_phase: bool = false,
     sphere_u: i32 = 0,
     sphere_v: i32 = 0,
+    sphere_du: i32 = 5,
+    sphere_dv: i32 = -3,
+    sphere_y_off: u32 = 0,
+    sphere_y_per: u32 = 112,
+    sphere_spin_idx: usize = 0,
 
     // Precomputed 256x208 spherical UV coordinates for Part 11B
     sph_u: [256 * 208]u8,
@@ -320,6 +325,11 @@ pub const Part11Morph = struct {
         self.is_sphere_phase = false;
         self.sphere_u = 0;
         self.sphere_v = 0;
+        self.sphere_du = 5;
+        self.sphere_dv = -3;
+        self.sphere_y_off = 0;
+        self.sphere_y_per = 112;
+        self.sphere_spin_idx = 0;
         self.loadScene(0);
     }
 
@@ -775,8 +785,8 @@ pub const Part11Morph = struct {
             self.renderLampOverlay();
         } else {
             self.sphere_vbl += 1;
-            self.sphere_u +%= 2;
-            self.sphere_v +%= 1;
+            self.sphere_u +%= self.sphere_du;
+            self.sphere_v +%= self.sphere_dv;
             self.renderTexturedSphere();
         }
     }
@@ -924,13 +934,17 @@ pub const Part11Morph = struct {
     }
 
     fn renderTexturedSphere(self: *Part11Morph) void {
-        // Exact 10d opening transition (`0x0a04..0x0a74`):
-        //   VBL 0..140: Monochrome silver Celtic sphere rises up from bottom over pure black
-        //   VBL 140..268: Smoothly cross-fades into burgundy cloud nebula + purple/terracotta swirls
-        const color_t: u32 = if (self.sphere_vbl < 140)
+        const d5: u32 = self.sphere_vbl;
+
+        // Exact 10d @ 0x012c..0x0138 palette cross-fade timing:
+        //   VBL 0..225 ($0..$e1): Monochrome silver Celtic ball over pure #000000 black
+        //   VBL 226..258 ($e2..$102): Snappy 32-VBL bloom into burgundy cloud nebula + purple/terracotta swirls
+        const color_t: u32 = if (d5 <= 0xE1)
             0
+        else if (d5 < 0x102)
+            (d5 - 0xE1) * 4
         else
-            @min(@as(u32, 128), self.sphere_vbl - 140);
+            128;
 
         // Live 4-color background (fades from #000000 -> burgundy cloud nebula)
         var bg_live: [4]u32 = undefined;
@@ -954,16 +968,44 @@ pub const Part11Morph = struct {
             }
         }
 
-        // Smooth rise from bottom edge during opening, then gentle Lissajous float across screen
-        const rise_rem: i32 = if (self.sphere_vbl < 140) @intCast(140 - self.sphere_vbl) else 0;
-        const rise_y: i32 = @divTrunc(rise_rem * rise_rem, 130); // starts ~150px lower, eases to 0
-        const ox_ang: i32 = @intCast((self.sphere_vbl * 5) & 0x7FF);
-        const oy_ang: i32 = @intCast((self.sphere_vbl * 7) & 0x7FF);
-        const cx_off: i32 = 80 + ((@as(i32, fixed.sinQ8(ox_ang)) * 56) >> 8);
-        const cy_off: i32 = 24 + ((@as(i32, fixed.cosQ8(oy_ang)) * 32) >> 8) + rise_y;
+        // Exact 10d @ 0x0150..0x01b8 snappy ping-pong X + parabolic gravity Y bounce physics!
+        // X ping-pong: | (d5 % 176) - 88 | * 2 -> sweeps 0..176 every 88 VBLs
+        const xm: i32 = @as(i32, @intCast(d5 % 176)) - 88;
+        const cx_off: i32 = (@as(i32, @intCast(@abs(xm))) * 2) - 32;
 
-        const su_off: usize = @intCast(@as(u32, @bitCast(self.sphere_u)) & 127);
-        const sv_off: usize = @intCast(@as(u32, @bitCast(self.sphere_v)) & 127);
+        // Y gravity parabola: starts rising from bottom (per=112), switches to fast bounce (per=56, off=28)
+        // at apex (t==0), drops cleanly off-screen at d5==0x428!
+        const per: u32 = self.sphere_y_per;
+        const half_per: i32 = @intCast(per >> 1);
+        const ym: i32 = @as(i32, @intCast((d5 + self.sphere_y_off) % per)) - half_per;
+        const y_sq: i32 = ym * ym;
+        if (y_sq == 0) {
+            if (d5 >= 0x428) {
+                self.sphere_y_off = 0;
+                self.sphere_y_per = 112;
+            } else {
+                self.sphere_y_off = 28;
+                self.sphere_y_per = 56;
+            }
+        }
+        var cy_off: i32 = (y_sq >> 2) - 32;
+        if (cy_off == 0xA4) {
+            // Exact floor impact spin-change table from `10d @ 0x0e4a`!
+            const SPIN_TBL = [_][2]i32{
+                .{ 5, -3 }, .{ 5, -6 }, .{ 5, -6 }, .{ 10, 3 }, .{ 10, 3 }, .{ 10, 3 }, .{ -7, 5 }, .{ -5, -8 },
+            };
+            const sp = SPIN_TBL[self.sphere_spin_idx % SPIN_TBL.len];
+            self.sphere_du = sp[0];
+            self.sphere_dv = sp[1];
+            self.sphere_spin_idx += 1;
+        }
+        if (cy_off > 258) cy_off = 258;
+
+        // Smooth sinusoidal UV rotation driven by sphere_u / sphere_v (`10d @ 0x00c6..0x0118`)
+        const u_ang: i32 = self.sphere_u & 0x7FF;
+        const v_ang: i32 = self.sphere_v & 0x7FF;
+        const su_off: usize = @intCast(@as(u32, @bitCast((@as(i32, fixed.sinQ8(u_ang)) >> 2) + (self.sphere_u >> 1))) & 127);
+        const sv_off: usize = @intCast(@as(u32, @bitCast((@as(i32, fixed.cosQ8(v_ang)) >> 2) + (self.sphere_v >> 1))) & 127);
 
         for (0..208) |sy| {
             const dy_i = @as(i32, @intCast(sy)) + cy_off;
