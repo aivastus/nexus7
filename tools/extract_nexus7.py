@@ -809,26 +809,30 @@ def main() -> None:
         p11b_tex[i] = (b3 & 1) | ((b2 & 1) << 1) | ((b1 & 1) << 2) | ((b0 & 1) << 3)
     (ASSETS_DIR / "part11b_texture.bin").write_bytes(p11b_tex)
 
-    # 320x256x2bpp burgundy cloud nebula background @ 0x6eaa (plane0) & +0x3498 (plane1)
+    # 320x256x2bpp burgundy cloud nebula background @ 0x6eaa (exact 44-byte row stride! plane1 @ +0x3498)
     p11b_bg = bytearray(320 * 256)
     for y in range(256):
         for x in range(320):
-            bi = y * 40 + (x >> 3)
+            bi = y * 44 + (x >> 3)
             bit = 7 - (x & 7)
             b0 = (p11d[0x6EAA + bi] >> bit) & 1
             b1 = (p11d[0x6EAA + 0x3498 + bi] >> bit) & 1
             p11b_bg[y * 320 + x] = b0 | (b1 << 1)
     (ASSETS_DIR / "part11b_bg.bin").write_bytes(p11b_bg)
 
-    # Exact 32-color Celtic swirl palette @ 0x0cb6/0x0cf6 + 4-color burgundy nebula bg @ 0x0bea/0x0bf0
+    # Exact initial 32-color silver palette (@ 0x0c36/0x0c76) + target 32-color Celtic swirl palette
+    # (@ 0x0cb6/0x0cf6) + 4-color burgundy nebula bg (@ 0x0bea/0x0bf0) = 68 u32s
+    s0_hi = struct.unpack(">32H", p11d[0x0C36:0x0C76])
+    s0_lo = struct.unpack(">32H", p11d[0x0C76:0x0CB6])
     sw_hi = struct.unpack(">32H", p11d[0x0CB6:0x0CF6])
     sw_lo = struct.unpack(">32H", p11d[0x0CF6:0x0D36])
     bg11_hi = struct.unpack(">3H", p11d[0x0BEA:0x0BF0])
     bg11_lo = struct.unpack(">3H", p11d[0x0BF0:0x0BF6])
-    p11b_pals = [aga_hilo_to_24(h, l) for h, l in zip(sw_hi, sw_lo)]
+    p11b_pals = [aga_hilo_to_24(h, l) for h, l in zip(s0_hi, s0_lo)]
+    p11b_pals.extend(aga_hilo_to_24(h, l) for h, l in zip(sw_hi, sw_lo))
     p11b_pals.append(0x000000)
     p11b_pals.extend(aga_hilo_to_24(h, l) for h, l in zip(bg11_hi, bg11_lo))
-    (ASSETS_DIR / "part11b_palettes.bin").write_bytes(struct.pack("<36I", *p11b_pals))
+    (ASSETS_DIR / "part11b_palettes.bin").write_bytes(struct.pack("<68I", *p11b_pals))
 
     # 256x208 3-bitplane Phong sphere lighting map @ 0x1de8 (3 planes x 0x1a00)
     p11b_sphere = bytearray(256 * 208)

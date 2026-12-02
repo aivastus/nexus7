@@ -25,7 +25,7 @@ const PAL11A_RAW = @embedFile("part11a_palette.bin"); // 32 u32 LE
 const DATA11A = @embedFile("part11a_data.bin"); // 38,816 bytes (10c_part code/data segment)
 const TEX11B_RAW = @embedFile("part11b_texture.bin"); // 128*128 u8 (0..15 Celtic swirl)
 const BG11B_RAW = @embedFile("part11b_bg.bin"); // 320*256 u8 (0..3 burgundy nebula)
-const PAL11B_RAW = @embedFile("part11b_palettes.bin"); // 32 swirl + 4 burgundy bg u32 LE
+const PAL11B_RAW = @embedFile("part11b_palettes.bin"); // 32 silver + 32 swirl + 4 burgundy bg u32 LE
 const SPH11B_RAW = @embedFile("part11b_sphere.bin"); // 256*208 u8 (0..7 Phong shade)
 
 pub const SRC_W: usize = 320;
@@ -190,8 +190,9 @@ fn buildCameraMat(rx_in: i32, ry_in: i32, rz_in: i32) Mat3 {
 pub const Part11Morph = struct {
     pal11a: [32]u32,
     lamp_pal: [32]u32,
-    // Exact 256-color 10d Phong sphere palette: 8 Phong shade banks x 32 Celtic swirl colors + 4 burgundy bg colors
-    pal11b_banks: [8][32]u32,
+    // Exact 10d silver-to-color crossfade palettes (32 monochrome silver -> 32 terracotta/purple swirls)
+    pal11b_silver: [32]u32,
+    pal11b_color: [32]u32,
     bg11b_pal: [4]u32,
 
     // Pre-rendered static Gouraud checkerboard room backdrop for current scene + composite canvas
@@ -212,6 +213,7 @@ pub const Part11Morph = struct {
     last_op4_cross: [3]i32 = .{ 0, 128, 0 },
 
     vbl: u32 = 0,
+    sphere_vbl: u32 = 0,
     is_sphere_phase: bool = false,
     sphere_u: i32 = 0,
     sphere_v: i32 = 0,
@@ -232,27 +234,16 @@ pub const Part11Morph = struct {
             const lo: u16 = @truncate(w & 0xFFFF);
             self.lamp_pal[i] = agaHiLoToRgb(hi, lo);
         }
-        // Build exact 8-bank x 32-color Celtic swirl Phong palette (`10d @ 0x0ab6..0x0b16`)
-        var swirl_base: [32]u32 = undefined;
+        // Load exact 10d initial silver palette (0x0c36), target Celtic swirl palette (0x0cb6), and burgundy bg (0x0bea)
         for (0..32) |i| {
-            const rgb = std.mem.readInt(u32, PAL11B_RAW[i * 4 ..][0..4], .little);
-            swirl_base[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
+            const s_rgb = std.mem.readInt(u32, PAL11B_RAW[i * 4 ..][0..4], .little);
+            const c_rgb = std.mem.readInt(u32, PAL11B_RAW[(32 + i) * 4 ..][0..4], .little);
+            self.pal11b_silver[i] = 0xFF00_0000 | (s_rgb & 0x00FF_FFFF);
+            self.pal11b_color[i] = 0xFF00_0000 | (c_rgb & 0x00FF_FFFF);
         }
         for (0..4) |i| {
-            const rgb = std.mem.readInt(u32, PAL11B_RAW[(32 + i) * 4 ..][0..4], .little);
+            const rgb = std.mem.readInt(u32, PAL11B_RAW[(64 + i) * 4 ..][0..4], .little);
             self.bg11b_pal[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
-        }
-        // Shade bank 7 = full bright (128/128), down to shade bank 1 = deep shadow rim (20/128)
-        // Exact 0x0ade step = 0x12 = 18 out of 128 per bank!
-        for (0..8) |bank| {
-            const bright: u32 = if (bank == 0) 0 else @intCast(@min(128, 20 + (bank - 1) * 18));
-            for (0..32) |c| {
-                const base = swirl_base[c];
-                const r = (((base >> 16) & 0xFF) * bright) >> 7;
-                const g = (((base >> 8) & 0xFF) * bright) >> 7;
-                const b = ((base & 0xFF) * bright) >> 7;
-                self.pal11b_banks[bank][c] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
-            }
         }
 
         // Precompute exact 3D face normal magnitudes (`norm_div`) for all 30 lamp faces (`10c_part @ 0x04d4..0x0552`)
@@ -297,19 +288,20 @@ pub const Part11Morph = struct {
             }
         }
 
-        // Precompute spherical equirectangular UV projection into 128x128 Celtic swirl space
+        // Exact spherical UV projection matching `10d + 0x1de8` sphere bbox x=[0..207], y=[0..207] (center 103.5, R=104)
         for (0..208) |y| {
-            const fy: f32 = (@as(f32, @floatFromInt(y)) - 104.0) / 100.0;
+            const fy: f32 = (@as(f32, @floatFromInt(y)) - 103.5) / 104.0;
             for (0..256) |x| {
-                const fx: f32 = (@as(f32, @floatFromInt(x)) - 128.0) / 100.0;
+                const fx: f32 = (@as(f32, @floatFromInt(x)) - 103.5) / 104.0;
                 const r2 = fx * fx + fy * fy;
                 const off = y * 256 + x;
                 if (r2 < 0.999) {
                     const fz = @sqrt(1.0 - r2);
                     const lon = std.math.atan2(fx, fz);
                     const lat = std.math.asin(std.math.clamp(fy, -1.0, 1.0));
-                    const ui: i32 = @intFromFloat((lon / 3.14159265 + 1.0) * 64.0);
-                    const vi: i32 = @intFromFloat((lat / 3.14159265 + 0.5) * 128.0);
+                    // 2x swirl frequency matching real 10d tight Celtic spiral mapping
+                    const ui: i32 = @intFromFloat((lon / 3.14159265 + 1.0) * 116.0);
+                    const vi: i32 = @intFromFloat((lat / 3.14159265 + 0.5) * 212.0);
                     self.sph_u[off] = @truncate(@as(u32, @bitCast(ui)) & 127);
                     self.sph_v[off] = @truncate(@as(u32, @bitCast(vi)) & 127);
                 } else {
@@ -324,6 +316,7 @@ pub const Part11Morph = struct {
 
     pub fn reset(self: *Part11Morph) void {
         self.vbl = 0;
+        self.sphere_vbl = 0;
         self.is_sphere_phase = false;
         self.sphere_u = 0;
         self.sphere_v = 0;
@@ -781,7 +774,8 @@ pub const Part11Morph = struct {
             }
             self.renderLampOverlay();
         } else {
-            self.sphere_u +%= 3;
+            self.sphere_vbl += 1;
+            self.sphere_u +%= 2;
             self.sphere_v +%= 1;
             self.renderTexturedSphere();
         }
@@ -921,17 +915,52 @@ pub const Part11Morph = struct {
         }
     }
 
+    fn lerpRgb(c0: u32, c1: u32, t: u32) u32 {
+        const inv: u32 = 128 - t;
+        const r = (((c0 >> 16) & 0xFF) * inv + ((c1 >> 16) & 0xFF) * t) >> 7;
+        const g = (((c0 >> 8) & 0xFF) * inv + ((c1 >> 8) & 0xFF) * t) >> 7;
+        const b = ((c0 & 0xFF) * inv + (c1 & 0xFF) * t) >> 7;
+        return 0xFF00_0000 | (r << 16) | (g << 8) | b;
+    }
+
     fn renderTexturedSphere(self: *Part11Morph) void {
-        // Fill exact 320x256 burgundy cloud nebula background (`10d + 0x6eaa`)
+        // Exact 10d opening transition (`0x0a04..0x0a74`):
+        //   VBL 0..140: Monochrome silver Celtic sphere rises up from bottom over pure black
+        //   VBL 140..268: Smoothly cross-fades into burgundy cloud nebula + purple/terracotta swirls
+        const color_t: u32 = if (self.sphere_vbl < 140)
+            0
+        else
+            @min(@as(u32, 128), self.sphere_vbl - 140);
+
+        // Live 4-color background (fades from #000000 -> burgundy cloud nebula)
+        var bg_live: [4]u32 = undefined;
+        for (0..4) |i| {
+            bg_live[i] = lerpRgb(0xFF00_0000, self.bg11b_pal[i], color_t);
+        }
         for (0..SRC_W * SRC_H) |i| {
-            self.canvas[i] = self.bg11b_pal[BG11B_RAW[i] & 3];
+            self.canvas[i] = bg_live[BG11B_RAW[i] & 3];
         }
 
-        // Smooth Lissajous sphere float (`10d @ 0x00c6..0x00f0`)
-        const ox_ang: i32 = @intCast((self.vbl * 5) & 0x7FF);
-        const oy_ang: i32 = @intCast((self.vbl * 7) & 0x7FF);
-        const cx_off: i32 = 44 + ((@as(i32, fixed.sinQ8(ox_ang)) * 42) >> 8);
-        const cy_off: i32 = 20 + ((@as(i32, fixed.cosQ8(oy_ang)) * 28) >> 8);
+        // Build live 8-bank Phong palette (silver -> terracotta/purple swirls, exact 0x0ade 18/128 step)
+        var banks: [8][16]u32 = undefined;
+        for (0..8) |bank| {
+            const bright: u32 = if (bank == 0) 0 else @intCast(@min(128, 22 + (bank - 1) * 18));
+            for (0..16) |c| {
+                const base = lerpRgb(self.pal11b_silver[c], self.pal11b_color[c], color_t);
+                const r = (((base >> 16) & 0xFF) * bright) >> 7;
+                const g = (((base >> 8) & 0xFF) * bright) >> 7;
+                const b = ((base & 0xFF) * bright) >> 7;
+                banks[bank][c] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+            }
+        }
+
+        // Smooth rise from bottom edge during opening, then gentle Lissajous float across screen
+        const rise_rem: i32 = if (self.sphere_vbl < 140) @intCast(140 - self.sphere_vbl) else 0;
+        const rise_y: i32 = @divTrunc(rise_rem * rise_rem, 130); // starts ~150px lower, eases to 0
+        const ox_ang: i32 = @intCast((self.sphere_vbl * 5) & 0x7FF);
+        const oy_ang: i32 = @intCast((self.sphere_vbl * 7) & 0x7FF);
+        const cx_off: i32 = 80 + ((@as(i32, fixed.sinQ8(ox_ang)) * 56) >> 8);
+        const cy_off: i32 = 24 + ((@as(i32, fixed.cosQ8(oy_ang)) * 32) >> 8) + rise_y;
 
         const su_off: usize = @intCast(@as(u32, @bitCast(self.sphere_u)) & 127);
         const sv_off: usize = @intCast(@as(u32, @bitCast(self.sphere_v)) & 127);
@@ -942,7 +971,7 @@ pub const Part11Morph = struct {
             const dst_row = self.canvas[@as(usize, @intCast(dy_i)) * SRC_W ..][0..SRC_W];
             const srow = sy * 256;
 
-            for (0..256) |sx| {
+            for (0..208) |sx| {
                 const shade = SPH11B_RAW[srow + sx] & 7;
                 if (shade == 0) continue;
                 const dx_i = @as(i32, @intCast(sx)) + cx_off;
@@ -951,9 +980,7 @@ pub const Part11Morph = struct {
                 const u: usize = (self.sph_u[srow + sx] + su_off) & 127;
                 const v: usize = (self.sph_v[srow + sx] + sv_off) & 127;
                 const tv: usize = TEX11B_RAW[(v << 7) | u] & 15;
-                // Specular highlight bit (+16) on bright upper-right specular core (`shade == 7`)
-                const col_idx: usize = if (shade == 7) tv + 16 else tv;
-                dst_row[@intCast(dx_i)] = self.pal11b_banks[shade][col_idx];
+                dst_row[@intCast(dx_i)] = banks[shade][tv];
             }
         }
     }
@@ -990,8 +1017,8 @@ test "Part11Morph executes authentic Natural Motion Luxo lamp rig + checkerboard
     };
     try std.testing.expect(lit_room > 40_000);
 
-    // Phase 11B: Textured Phong sphere
-    for (0..10) |_| p11.stepVbl(0x1D00);
+    // Phase 11B: Textured Phong sphere (rising silver -> burgundy + purple/terracotta swirls)
+    for (0..180) |_| p11.stepVbl(0x1D00);
     p11.render(fb, SRC_W, SRC_H);
     try std.testing.expect(p11.is_sphere_phase);
     var lit_b: usize = 0;
