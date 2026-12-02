@@ -237,18 +237,17 @@ pub const Part08Void = struct {
                 }
 
                 if (in_cap) {
-                    // Exact top-left HIRES (640px) positioning matching real Amiga output:
+                    // Exact top-left HIRES (640px) slide from outside the LEFT edge into top-left
+                    // (08_part @ 0x0a72: bpl_ptr = cop8 + 0x0e + (d0>>5) -> reads cx = hx + slide):
                     //   0 = transparent, 1 = #EBEBEB, 2 = #8F8F8F, 3 = #000000 (transparent over bg)
                     const hx = (dx * 640) / width;
-                    if (hx >= cap_x_slide) {
-                        const cx = hx - cap_x_slide;
-                        if (cx < 352) {
-                            const cv = CAP_RAW[cap_y * 352 + cx];
-                            if (cv == 1) {
-                                col = 0xFFEB_EBEB;
-                            } else if (cv == 2) {
-                                col = 0xFF8F_8F8F;
-                            }
+                    const cx = hx + cap_x_slide;
+                    if (cx < 352) {
+                        const cv = CAP_RAW[cap_y * 352 + cx];
+                        if (cv == 1) {
+                            col = 0xFFEB_EBEB;
+                        } else if (cv == 2) {
+                            col = 0xFF8F_8F8F;
                         }
                     }
                 }
