@@ -203,30 +203,12 @@ pub const Part12Plasma = struct {
         self.splitColumns(col_offsets[(idx + 5) % 10]);
         self.splitRows(row_offsets[idx]);
         self.splitRows(row_offsets[(idx + 5) % 10]);
-
-        // Gentle 1-pass 4-neighbor cloud diffusion every 4 VBLs to keep organic cloudy softness
-        if ((self.vbl & 3) == 0) {
-            for (1..GRID_H - 1) |y| {
-                const row = y * GRID_W;
-                for (1..GRID_W - 1) |x| {
-                    const p = row + x;
-                    self.tmp_r[p] = @intCast((@as(u32, self.grid_r[p]) * 4 + self.grid_r[p - 1] + self.grid_r[p + 1] + self.grid_r[p - GRID_W] + self.grid_r[p + GRID_W]) >> 3);
-                    self.tmp_g[p] = @intCast((@as(u32, self.grid_g[p]) * 4 + self.grid_g[p - 1] + self.grid_g[p + 1] + self.grid_g[p - GRID_W] + self.grid_g[p + GRID_W]) >> 3);
-                    self.tmp_b[p] = @intCast((@as(u32, self.grid_b[p]) * 4 + self.grid_b[p - 1] + self.grid_b[p + 1] + self.grid_b[p - GRID_W] + self.grid_b[p + GRID_W]) >> 3);
-                }
-            }
-            for (1..GRID_H - 1) |y| {
-                const row = y * GRID_W;
-                @memcpy(self.grid_r[row + 1 .. row + GRID_W - 1], self.tmp_r[row + 1 .. row + GRID_W - 1]);
-                @memcpy(self.grid_g[row + 1 .. row + GRID_W - 1], self.tmp_g[row + 1 .. row + GRID_W - 1]);
-                @memcpy(self.grid_b[row + 1 .. row + GRID_W - 1], self.tmp_b[row + 1 .. row + GRID_W - 1]);
-            }
-        }
     }
 
     pub fn render(self: *const Part12Plasma, out_fb: []u32, width: usize, height: usize) void {
-        // Exact top-left "PLASMA / ZOOM" sprite slide-in from outside LEFT edge (13_part @ 0x00e0..0x0134)
-        // Starts off-screen left, eases cleanly to x=0 in top-left corner, slides back out left near end
+        // Exact top-left "PLASMA / ZOOM" sprite slide-in from outside LEFT edge (13_part @ 0x00e0..0x0134):
+        //   Rests at hx = 34 (exact ~5% left margin matching real Amiga output) and slides off-left at end!
+        const rest_hx: i32 = 34;
         var spr_visible = false;
         var spr_x_off: i32 = -128;
         const dt_signed: i32 = @as(i32, @intCast(self.vbl)) - 0x36B;
@@ -235,39 +217,28 @@ pub const Part12Plasma = struct {
             if (abs_dt >= 0x2A3) {
                 const u: i32 = @intCast(abs_dt - 0x2A3); // 0..100
                 const slide: i32 = (u * u) >> 5; // 0..312
-                if (slide < 128) {
+                const x_pos = rest_hx - slide;
+                if (x_pos > -128) {
                     spr_visible = true;
-                    spr_x_off = -slide;
+                    spr_x_off = x_pos;
                 }
             } else {
                 spr_visible = true;
-                spr_x_off = 0;
+                spr_x_off = rest_hx;
             }
         }
 
-        // Bilinearly upscale 80x64 fractal RGB grid for authentic cloudy Copper-chunky plasma look
-        const max_x_fp: usize = (GRID_W - 1) << 8;
-        const max_y_fp: usize = (GRID_H - 1) << 8;
-
+        // Authentic crisp nearest-neighbor Amiga Copper-chunky 80x64 fractal cells
         for (0..height) |dy| {
-            const fy_fp = (dy * max_y_fp) / height;
-            const gy0 = fy_fp >> 8;
-            const gy1 = @min(GRID_H - 1, gy0 + 1);
-            const wy: u32 = @intCast(fy_fp & 0xFF);
-            const iwy: u32 = 256 - wy;
-
+            const gy = (dy * GRID_H) / height;
             const sy = (dy * 256) / height;
             const in_spr_y = spr_visible and sy >= 14 and sy < 46;
             const spr_row = if (in_spr_y) (sy - 14) * 128 else 0;
-
-            const r0_off = gy0 * GRID_W;
-            const r1_off = gy1 * GRID_W;
+            const r_off = gy * GRID_W;
             const dst_row = out_fb[dy * width .. (dy + 1) * width];
 
             for (0..width) |dx| {
-                // Check top-left "PLASMA / ZOOM" sprite first (solid black box sv==3, crisp text sv==1/2!)
                 if (in_spr_y) {
-                    // Render 128px-wide sprite in HIRES-crisp top-left box (~64 LORES px wide -> x=0..64)
                     const hx: i32 = @intCast((dx * 640) / width);
                     const lx = hx - spr_x_off;
                     if (lx >= 0 and lx < 128) {
@@ -276,34 +247,18 @@ pub const Part12Plasma = struct {
                             dst_row[dx] = switch (sv) {
                                 1 => 0xFFEB_EBEB,
                                 2 => 0xFF8F_8F8F,
-                                else => 0xFF00_0000, // exact solid black label box from YouTube reference!
+                                else => 0xFF00_0000,
                             };
                             continue;
                         }
                     }
                 }
 
-                const fx_fp = (dx * max_x_fp) / width;
-                const gx0 = fx_fp >> 8;
-                const gx1 = @min(GRID_W - 1, gx0 + 1);
-                const wx: u32 = @intCast(fx_fp & 0xFF);
-                const iwx: u32 = 256 - wx;
-
-                const p00 = r0_off + gx0;
-                const p10 = r0_off + gx1;
-                const p01 = r1_off + gx0;
-                const p11 = r1_off + gx1;
-
-                const r_top = (@as(u32, self.grid_r[p00]) * iwx + @as(u32, self.grid_r[p10]) * wx) >> 8;
-                const r_bot = (@as(u32, self.grid_r[p01]) * iwx + @as(u32, self.grid_r[p11]) * wx) >> 8;
-                const g_top = (@as(u32, self.grid_g[p00]) * iwx + @as(u32, self.grid_g[p10]) * wx) >> 8;
-                const g_bot = (@as(u32, self.grid_g[p01]) * iwx + @as(u32, self.grid_g[p11]) * wx) >> 8;
-                const b_top = (@as(u32, self.grid_b[p00]) * iwx + @as(u32, self.grid_b[p10]) * wx) >> 8;
-                const b_bot = (@as(u32, self.grid_b[p01]) * iwx + @as(u32, self.grid_b[p11]) * wx) >> 8;
-
-                const r = (r_top * iwy + r_bot * wy) >> 8;
-                const g = (g_top * iwy + g_bot * wy) >> 8;
-                const b = (b_top * iwy + b_bot * wy) >> 8;
+                const gx = (dx * GRID_W) / width;
+                const p = r_off + gx;
+                const r: u32 = self.grid_r[p];
+                const g: u32 = self.grid_g[p];
+                const b: u32 = self.grid_b[p];
                 dst_row[dx] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
             }
         }
