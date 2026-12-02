@@ -182,9 +182,12 @@ pub const Part12Plasma = struct {
                     const sx: i32 = @intCast((dx * 320) / width);
                     const lx = sx - spr_x_off;
                     if (lx >= 0 and lx < 128) {
+                        // Exact Andromeda 2bpp label palette: 1=#EBEBEB, 2=#8F8F8F, 3/0=transparent over plasma
                         const sv = SPR_RAW[(sy - 112) * 128 + @as(usize, @intCast(lx))];
-                        if (sv == 2 or sv == 3) {
-                            col = if (sv == 3) 0xFFFF_FFFF else 0xFFCC_CCEE;
+                        if (sv == 1) {
+                            col = 0xFFEB_EBEB;
+                        } else if (sv == 2) {
+                            col = 0xFF8F_8F8F;
                         }
                     }
                 }

@@ -688,12 +688,12 @@ def main() -> None:
         p08_pals.append(aga_hilo_to_24(pb_hi[ci], pb_lo[ci]))
     (ASSETS_DIR / "part08_palettes.bin").write_bytes(struct.pack(f"<{len(p08_pals)}I", *p08_pals))
 
-    # Part 8 Phase A 352x30x2bpp caption strip @ cop8 + 0x22 (44 bytes/plane interleaved)
+    # Part 8 Phase A 352x30x2bpp HIRES caption strip ("SHADE / CLUSTER") @ cop8 + 0x0e (44 bytes/plane interleaved)
     p08_cap = bytearray(352 * 30)
     for y in range(30):
         for x in range(352):
-            b0 = (cop8[0x22 + y * 88 + (x >> 3)] >> (7 - (x & 7))) & 1
-            b1 = (cop8[0x22 + y * 88 + 44 + (x >> 3)] >> (7 - (x & 7))) & 1
+            b0 = (cop8[0x0E + y * 88 + (x >> 3)] >> (7 - (x & 7))) & 1
+            b1 = (cop8[0x0E + y * 88 + 44 + (x >> 3)] >> (7 - (x & 7))) & 1
             p08_cap[y * 352 + x] = b0 | (b1 << 1)
     (ASSETS_DIR / "part08_caption.bin").write_bytes(p08_cap)
 

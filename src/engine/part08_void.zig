@@ -189,9 +189,9 @@ pub const Part08Void = struct {
         const pal_cur = &self.palettes[self.pal_idx];
         const pal_next = &self.palettes[(self.pal_idx + 1) & 3];
 
-        // Caption horizontal slide-in over first 350 VBLs (exact 08_part @ 0x0a26)
+        // Caption horizontal slide-in over first 350 VBLs (exact 08_part @ 0x0a26, HIRES 640px space)
         const slide_rem: usize = if (self.vbl < 350) 350 - self.vbl else 0;
-        const cap_x_off: usize = @min(344, (slide_rem * slide_rem) >> 4);
+        const cap_x_slide: usize = @min(344, (slide_rem * slide_rem) >> 4);
 
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;
@@ -199,8 +199,8 @@ pub const Part08Void = struct {
             const row_off = sy * SRC_W;
             const dst_row = out_fb[dy * width .. (dy + 1) * width];
 
-            const in_cap = (sy >= 12 and sy < 42);
-            const cap_y = if (in_cap) sy - 12 else 0;
+            const in_cap = (sy >= 8 and sy < 38);
+            const cap_y = if (in_cap) sy - 8 else 0;
 
             for (0..width) |dx| {
                 const sx = (dx * SRC_W) / width;
@@ -211,15 +211,18 @@ pub const Part08Void = struct {
                     self.bg_pal[BG_RAW[row_off + sx] & 3];
 
                 if (in_cap) {
-                    const cx = sx + cap_x_off;
-                    if (cx < 352) {
-                        const cv = CAP_RAW[cap_y * 352 + cx];
-                        if (cv != 0) {
-                            col = switch (cv) {
-                                1 => 0xFF88_99BB,
-                                2 => 0xFFCC_DDFF,
-                                else => 0xFFFF_FFFF,
-                            };
+                    // Exact HIRES (640px) caption positioning & Copperlist palette (+0b46..+0b5e):
+                    //   0 = transparent, 1 = #EBEBEB, 2 = #8F8F8F, 3 = #000000 (dark backdrop)
+                    const hx = (dx * 640) / width;
+                    if (hx >= 220 + cap_x_slide) {
+                        const cx = hx - (220 + cap_x_slide);
+                        if (cx < 352) {
+                            const cv = CAP_RAW[cap_y * 352 + cx];
+                            if (cv == 1) {
+                                col = 0xFFEB_EBEB;
+                            } else if (cv == 2) {
+                                col = 0xFF8F_8F8F;
+                            }
                         }
                     }
                 }
