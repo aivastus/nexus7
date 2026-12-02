@@ -16,6 +16,7 @@ const Config = struct {
     no_audio: bool = false,
     start_stage: engine.ActiveStage = .part1_intro,
     start_perception: bool = false,
+    start_ball: bool = false,
     fb_device: [:0]const u8 = "/dev/ttyE0",
 };
 
@@ -74,6 +75,9 @@ fn parseArgs(args: []const [:0]const u8) !Config {
             cfg.start_stage = .part10_flash;
         } else if (std.mem.eql(u8, arg, "--part=11") or std.mem.eql(u8, arg, "--morph")) {
             cfg.start_stage = .part11_morph;
+        } else if (std.mem.eql(u8, arg, "--ball")) {
+            cfg.start_stage = .part11_morph;
+            cfg.start_ball = true;
         } else if (std.mem.eql(u8, arg, "--part=12") or std.mem.eql(u8, arg, "--plasma")) {
             cfg.start_stage = .part12_plasma;
         } else if (std.mem.eql(u8, arg, "--part=13") or std.mem.eql(u8, arg, "--scroller")) {
@@ -132,6 +136,8 @@ fn runHeadlessBenchmark(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !
     demo.initInPlace();
     if (cfg.start_perception) {
         demo.jumpToPerception();
+    } else if (cfg.start_ball) {
+        demo.jumpToBall();
     } else if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
 
     var audio_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;
@@ -180,6 +186,8 @@ fn runDesktopSdl3(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
     demo.initInPlace();
     if (cfg.start_perception) {
         demo.jumpToPerception();
+    } else if (cfg.start_ball) {
+        demo.jumpToBall();
     } else if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
 
     var audio_tick_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;
@@ -226,6 +234,7 @@ fn runDesktopSdl3(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
                 .jump_part9_warper => demo.jumpToStage(.part9_warper),
                 .jump_part10_flash => demo.jumpToStage(.part10_flash),
                 .jump_part11_morph => demo.jumpToStage(.part11_morph),
+                .jump_part11_ball => demo.jumpToBall(),
                 .jump_part12_plasma => demo.jumpToStage(.part12_plasma),
                 .jump_part13_scroller => demo.jumpToStage(.part13_scroller),
                 .jump_part14_end => demo.jumpToStage(.part14_end),
@@ -299,6 +308,8 @@ fn runNetbsdWscons(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void 
     demo.initInPlace();
     if (cfg.start_perception) {
         demo.jumpToPerception();
+    } else if (cfg.start_ball) {
+        demo.jumpToBall();
     } else if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
 
     var audio_tick_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;

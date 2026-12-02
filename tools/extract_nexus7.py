@@ -802,8 +802,34 @@ def main() -> None:
     (ASSETS_DIR / "part11a_data.bin").write_bytes(p11c[4:p11c_rel])
 
     p11d = dec_10d
-    # 256x256 2-bit texture @ 0xf758..0x1f758
-    (ASSETS_DIR / "part11b_texture.bin").write_bytes(p11d[0x0F758:0x1F758])
+    # 128x128 4-bitplane (16-color) Celtic swirl texture @ 0xf758..0x1f758 (4 bytes/pixel u32)
+    p11b_tex = bytearray(128 * 128)
+    for i in range(128 * 128):
+        b0, b1, b2, b3 = p11d[0x0F758 + i * 4 : 0x0F758 + i * 4 + 4]
+        p11b_tex[i] = (b3 & 1) | ((b2 & 1) << 1) | ((b1 & 1) << 2) | ((b0 & 1) << 3)
+    (ASSETS_DIR / "part11b_texture.bin").write_bytes(p11b_tex)
+
+    # 320x256x2bpp burgundy cloud nebula background @ 0x6eaa (plane0) & +0x3498 (plane1)
+    p11b_bg = bytearray(320 * 256)
+    for y in range(256):
+        for x in range(320):
+            bi = y * 40 + (x >> 3)
+            bit = 7 - (x & 7)
+            b0 = (p11d[0x6EAA + bi] >> bit) & 1
+            b1 = (p11d[0x6EAA + 0x3498 + bi] >> bit) & 1
+            p11b_bg[y * 320 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part11b_bg.bin").write_bytes(p11b_bg)
+
+    # Exact 32-color Celtic swirl palette @ 0x0cb6/0x0cf6 + 4-color burgundy nebula bg @ 0x0bea/0x0bf0
+    sw_hi = struct.unpack(">32H", p11d[0x0CB6:0x0CF6])
+    sw_lo = struct.unpack(">32H", p11d[0x0CF6:0x0D36])
+    bg11_hi = struct.unpack(">3H", p11d[0x0BEA:0x0BF0])
+    bg11_lo = struct.unpack(">3H", p11d[0x0BF0:0x0BF6])
+    p11b_pals = [aga_hilo_to_24(h, l) for h, l in zip(sw_hi, sw_lo)]
+    p11b_pals.append(0x000000)
+    p11b_pals.extend(aga_hilo_to_24(h, l) for h, l in zip(bg11_hi, bg11_lo))
+    (ASSETS_DIR / "part11b_palettes.bin").write_bytes(struct.pack("<36I", *p11b_pals))
+
     # 256x208 3-bitplane Phong sphere lighting map @ 0x1de8 (3 planes x 0x1a00)
     p11b_sphere = bytearray(256 * 208)
     for y in range(208):

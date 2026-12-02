@@ -199,6 +199,15 @@ pub const DemoEngine = struct {
         self.prev_stage = .part8_void;
     }
 
+    /// Jumps directly to Part 11B (256-color Celtic Swirl Textured Sphere) at `$1C:3C`.
+    pub fn jumpToBall(self: *DemoEngine) void {
+        self.end_reached = false;
+        self.music.seek(0x1C, 0x3C);
+        self.part11.reset();
+        self.part11.is_sphere_phase = true;
+        self.prev_stage = .part11_morph;
+    }
+
     pub fn seekSongPosDelta(self: *DemoEngine, delta: i32) void {
         self.end_reached = false;
         const cur: i32 = self.music.song_pos;

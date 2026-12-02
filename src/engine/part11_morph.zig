@@ -23,8 +23,10 @@ const fixed = @import("fixed.zig");
 
 const PAL11A_RAW = @embedFile("part11a_palette.bin"); // 32 u32 LE
 const DATA11A = @embedFile("part11a_data.bin"); // 38,816 bytes (10c_part code/data segment)
-const TEX11B_RAW = @embedFile("part11b_texture.bin"); // 256*256 u8 (0..3)
-const SPH11B_RAW = @embedFile("part11b_sphere.bin"); // 256*208 u8 (0..7)
+const TEX11B_RAW = @embedFile("part11b_texture.bin"); // 128*128 u8 (0..15 Celtic swirl)
+const BG11B_RAW = @embedFile("part11b_bg.bin"); // 320*256 u8 (0..3 burgundy nebula)
+const PAL11B_RAW = @embedFile("part11b_palettes.bin"); // 32 swirl + 4 burgundy bg u32 LE
+const SPH11B_RAW = @embedFile("part11b_sphere.bin"); // 256*208 u8 (0..7 Phong shade)
 
 pub const SRC_W: usize = 320;
 pub const SRC_H: usize = 256;
@@ -188,7 +190,9 @@ fn buildCameraMat(rx_in: i32, ry_in: i32, rz_in: i32) Mat3 {
 pub const Part11Morph = struct {
     pal11a: [32]u32,
     lamp_pal: [32]u32,
-    pal11b: [32]u32,
+    // Exact 256-color 10d Phong sphere palette: 8 Phong shade banks x 32 Celtic swirl colors + 4 burgundy bg colors
+    pal11b_banks: [8][32]u32,
+    bg11b_pal: [4]u32,
 
     // Pre-rendered static Gouraud checkerboard room backdrop for current scene + composite canvas
     room_bg: [SRC_W * SRC_H]u32,
@@ -228,12 +232,26 @@ pub const Part11Morph = struct {
             const lo: u16 = @truncate(w & 0xFFFF);
             self.lamp_pal[i] = agaHiLoToRgb(hi, lo);
         }
-        // Part 11B textured sphere palette
-        for (0..4) |tex_v| {
-            for (0..8) |shade| {
-                const idx = tex_v * 8 + shade;
-                const boost: usize = @min(31, shade * 3 + tex_v * 4);
-                self.pal11b[idx] = self.pal11a[boost];
+        // Build exact 8-bank x 32-color Celtic swirl Phong palette (`10d @ 0x0ab6..0x0b16`)
+        var swirl_base: [32]u32 = undefined;
+        for (0..32) |i| {
+            const rgb = std.mem.readInt(u32, PAL11B_RAW[i * 4 ..][0..4], .little);
+            swirl_base[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
+        }
+        for (0..4) |i| {
+            const rgb = std.mem.readInt(u32, PAL11B_RAW[(32 + i) * 4 ..][0..4], .little);
+            self.bg11b_pal[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
+        }
+        // Shade bank 7 = full bright (128/128), down to shade bank 1 = deep shadow rim (20/128)
+        // Exact 0x0ade step = 0x12 = 18 out of 128 per bank!
+        for (0..8) |bank| {
+            const bright: u32 = if (bank == 0) 0 else @intCast(@min(128, 20 + (bank - 1) * 18));
+            for (0..32) |c| {
+                const base = swirl_base[c];
+                const r = (((base >> 16) & 0xFF) * bright) >> 7;
+                const g = (((base >> 8) & 0xFF) * bright) >> 7;
+                const b = ((base & 0xFF) * bright) >> 7;
+                self.pal11b_banks[bank][c] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
             }
         }
 
@@ -279,21 +297,21 @@ pub const Part11Morph = struct {
             }
         }
 
-        // Precompute spherical equirectangular UV projection for Part 11B
+        // Precompute spherical equirectangular UV projection into 128x128 Celtic swirl space
         for (0..208) |y| {
-            const fy: f32 = (@as(f32, @floatFromInt(y)) - 104.0) / 96.0;
+            const fy: f32 = (@as(f32, @floatFromInt(y)) - 104.0) / 100.0;
             for (0..256) |x| {
-                const fx: f32 = (@as(f32, @floatFromInt(x)) - 128.0) / 96.0;
+                const fx: f32 = (@as(f32, @floatFromInt(x)) - 128.0) / 100.0;
                 const r2 = fx * fx + fy * fy;
                 const off = y * 256 + x;
                 if (r2 < 0.999) {
                     const fz = @sqrt(1.0 - r2);
                     const lon = std.math.atan2(fx, fz);
                     const lat = std.math.asin(std.math.clamp(fy, -1.0, 1.0));
-                    const ui: i32 = @intFromFloat((lon / 3.14159265 + 1.0) * 128.0);
-                    const vi: i32 = @intFromFloat((lat / 3.14159265 + 0.5) * 256.0);
-                    self.sph_u[off] = @truncate(@as(u32, @bitCast(ui)));
-                    self.sph_v[off] = @truncate(@as(u32, @bitCast(vi)));
+                    const ui: i32 = @intFromFloat((lon / 3.14159265 + 1.0) * 64.0);
+                    const vi: i32 = @intFromFloat((lat / 3.14159265 + 0.5) * 128.0);
+                    self.sph_u[off] = @truncate(@as(u32, @bitCast(ui)) & 127);
+                    self.sph_v[off] = @truncate(@as(u32, @bitCast(vi)) & 127);
                 } else {
                     self.sph_u[off] = 0;
                     self.sph_v[off] = 0;
@@ -904,14 +922,19 @@ pub const Part11Morph = struct {
     }
 
     fn renderTexturedSphere(self: *Part11Morph) void {
-        @memset(&self.canvas, 0xFF00_0000);
+        // Fill exact 320x256 burgundy cloud nebula background (`10d + 0x6eaa`)
+        for (0..SRC_W * SRC_H) |i| {
+            self.canvas[i] = self.bg11b_pal[BG11B_RAW[i] & 3];
+        }
+
+        // Smooth Lissajous sphere float (`10d @ 0x00c6..0x00f0`)
         const ox_ang: i32 = @intCast((self.vbl * 5) & 0x7FF);
         const oy_ang: i32 = @intCast((self.vbl * 7) & 0x7FF);
-        const cx_off: i32 = 32 + ((@as(i32, fixed.sinQ8(ox_ang)) * 24) >> 8);
-        const cy_off: i32 = 24 + ((@as(i32, fixed.cosQ8(oy_ang)) * 16) >> 8);
+        const cx_off: i32 = 44 + ((@as(i32, fixed.sinQ8(ox_ang)) * 42) >> 8);
+        const cy_off: i32 = 20 + ((@as(i32, fixed.cosQ8(oy_ang)) * 28) >> 8);
 
-        const su_off: u8 = @truncate(@as(u32, @bitCast(self.sphere_u)));
-        const sv_off: u8 = @truncate(@as(u32, @bitCast(self.sphere_v)));
+        const su_off: usize = @intCast(@as(u32, @bitCast(self.sphere_u)) & 127);
+        const sv_off: usize = @intCast(@as(u32, @bitCast(self.sphere_v)) & 127);
 
         for (0..208) |sy| {
             const dy_i = @as(i32, @intCast(sy)) + cy_off;
@@ -920,15 +943,17 @@ pub const Part11Morph = struct {
             const srow = sy * 256;
 
             for (0..256) |sx| {
-                const shade = SPH11B_RAW[srow + sx];
+                const shade = SPH11B_RAW[srow + sx] & 7;
                 if (shade == 0) continue;
                 const dx_i = @as(i32, @intCast(sx)) + cx_off;
                 if (dx_i < 0 or dx_i >= SRC_W) continue;
 
-                const u: usize = self.sph_u[srow + sx] +% su_off;
-                const v: usize = self.sph_v[srow + sx] +% sv_off;
-                const tv = TEX11B_RAW[(v << 8) | u] & 3;
-                dst_row[@intCast(dx_i)] = self.pal11b[@as(usize, tv) * 8 + @as(usize, shade)];
+                const u: usize = (self.sph_u[srow + sx] + su_off) & 127;
+                const v: usize = (self.sph_v[srow + sx] + sv_off) & 127;
+                const tv: usize = TEX11B_RAW[(v << 7) | u] & 15;
+                // Specular highlight bit (+16) on bright upper-right specular core (`shade == 7`)
+                const col_idx: usize = if (shade == 7) tv + 16 else tv;
+                dst_row[@intCast(dx_i)] = self.pal11b_banks[shade][col_idx];
             }
         }
     }
