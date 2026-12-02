@@ -73,13 +73,12 @@ See [docs/PHASE1_UNPACKING.md](docs/PHASE1_UNPACKING.md) for the complete binary
 
 ### Interactive Controls (SDL3)
 
-- `1`–`9`, `0`: Jump directly to Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud (`6`), Crack (`7`), Beams (`8`), Void (`9`), or Bicubic Warper (`0`)
-- `-` / `=`: Jump to 3-Beat Flash Card (`-`) or 3D Morphing Quads / Phong Sphere (`=`)
-- `P` / `R` / `E`: Jump to Neon Plasma Zoomer (`P`), Raytraced Scroller (`R`), or End Screen (`E`)
+- `1`–`0`: Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud (`6`), Crack (`7`), Beams (`8`), Shade Cluster (`9`), Perception (`0`)
+- `Q`–`U`: Bicubic Warper (`Q`), Flash Card (`W`), Natural Motion (`E`), Celtic Swirl Ball (`R`), Plasma Zoomer (`T`), Raytraced Scroller (`Y`), End Screen (`U`)
 - `Left` / `Right`: Seek `-1` / `+1` song position
 - `Space`: Pause / Resume
 - `M`: Mute / Unmute audio
-- `Esc` / `Q`: Quit
+- `Esc`: Quit
 
 ## Zero-Sysroot NetBSD/earmv7hf Cross-Compilation (iPad 2 / Apple A5)
 

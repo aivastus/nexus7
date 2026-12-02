@@ -113,15 +113,15 @@ fn printUsage() void {
         \\  --headless         Render offscreen + mix MOD audio and print throughput
         \\  --fb=/dev/ttyE0    NetBSD wscons device path
         \\
-        \\macOS SDL3 Hotkeys:
-        \\  1..9, 0  Jump to Intro (1), Glitch (2), Voxel (3), Title (4), Sphere (5),
-        \\           Gouraud (6), Crack (7), Beams (8), Void (9), Warper (0)
-        \\  - / =    Jump to Flash Card (-), Morphing Quads/Sphere (=)
-        \\  P/R/E    Jump to Plasma Zoomer (P), Raytraced Scroller (R), End Screen (E)
+        \\macOS SDL3 Hotkeys (chronological across rows 1..0 and Q..U):
+        \\  1..0     Intro (1), Glitch (2), Voxel (3), Title (4), Sphere (5),
+        \\           Gouraud (6), Crack (7), Beams (8), Shade Cluster (9), Perception (0)
+        \\  Q..U     Warper (Q), Flash Card (W), Natural Motion (E), Swirl Ball (R),
+        \\           Plasma Zoomer (T), Raytraced Scroller (Y), End Screen (U)
         \\  Left/Rt  Seek -1 / +1 song position
         \\  Space    Pause / Resume
         \\  M        Mute / Unmute real Nexus 7 MOD audio
-        \\  Esc / Q  Quit
+        \\  Esc      Quit
         \\
     , .{});
 }
