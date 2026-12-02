@@ -646,12 +646,14 @@ def main() -> None:
         b = ((hi & 0xF) << 4) | (lo & 0xF)
         return (r << 16) | (g << 8) | b
 
-    # 10. Part 8 (3D Random-Walk Dot Cloud + Copper Palette Splits: 08_part_08842c)
+    # 10. Part 8 ("SHADE CLUSTER": 08_part_08842c + 06_part + 0x0000 fractal background)
     p08 = unpacked["08_part_08842c"]
     cop8 = p08[0x6E20:0x8212]
-    # 4 sub-copperlists @ +0xd4e, +0xe52, +0xf56, +0x105a (each: 31 hi + 31 lo color regs)
-    p08_pals: list[int] = []
-    for k in range(4):
+    # Exact 4 Phase-A 32-color 24-bit palettes:
+    #   Palette 0: exact fiery crimson-gold ramp @ 08_part + 0x0298 (31 shades, written by 0x0316!)
+    #   Palettes 1..3: exact Copperlist ramps @ cop8 + 0xe52, +0xf56, +0x105a (ice-blue, bronze, lavender-blue)
+    p08_pals: list[int] = [0x000000] + list(struct.unpack(">31I", p08[0x0298 : 0x0298 + 31 * 4]))
+    for k in range(1, 4):
         off = 0x0D4E + k * 0x104
         hi_c = [0] * 32
         lo_c = [0] * 32
@@ -668,25 +670,26 @@ def main() -> None:
                     hi_c[ci] = v
         for ci in range(32):
             p08_pals.append(aga_hilo_to_24(hi_c[ci], lo_c[ci]))
-    # Phase B 8-color blue ramp + 4 sprite text colors @ cop8 + 0x126a..0x136e
-    pb_hi = [0] * 32
-    pb_lo = [0] * 32
-    is_lo = False
-    for o in range(0x1236, 0x136E, 4):
-        r, v = struct.unpack(">HH", cop8[o : o + 4])
-        if r == 0x0106:
-            is_lo = bool(v & 0x0200)
-        elif 0x0180 <= r <= 0x01BE:
-            ci = (r - 0x0180) >> 1
-            if is_lo:
-                pb_lo[ci] = v
-            else:
-                pb_hi[ci] = v
-    for ci in range(8):
-        p08_pals.append(aga_hilo_to_24(pb_hi[ci], pb_lo[ci]))
-    for ci in range(16, 20):
-        p08_pals.append(aga_hilo_to_24(pb_hi[ci], pb_lo[ci]))
+    # Exact background sprite palette @ 08_part + 0x0274: 0=#000000, 1=#000030, 2=#100000, 3=#101010
+    p08_bg_pal = [
+        0x000000,
+        struct.unpack(">I", p08[0x0274:0x0278])[0],
+        struct.unpack(">I", p08[0x0280:0x0284])[0],
+        struct.unpack(">I", p08[0x028C:0x0290])[0],
+    ]
+    p08_pals.extend(p08_bg_pal)
     (ASSETS_DIR / "part08_palettes.bin").write_bytes(struct.pack(f"<{len(p08_pals)}I", *p08_pals))
+
+    # Part 8 fractal jagged-vein background @ 06_part + 0x0000 (2 non-interleaved 320x256 planes)
+    p08_bg = bytearray(320 * 256)
+    for y in range(256):
+        for x in range(320):
+            bi = y * 40 + (x >> 3)
+            bit = 7 - (x & 7)
+            b0 = (p06[bi] >> bit) & 1
+            b1 = (p06[0x2800 + bi] >> bit) & 1
+            p08_bg[y * 320 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part08_bg.bin").write_bytes(p08_bg)
 
     # Part 8 Phase A 352x30x2bpp HIRES caption strip ("SHADE / CLUSTER") @ cop8 + 0x0e (44 bytes/plane interleaved)
     p08_cap = bytearray(352 * 30)

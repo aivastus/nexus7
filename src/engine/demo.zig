@@ -122,7 +122,7 @@ pub const DemoEngine = struct {
                 "Part 5: Gouraud Pulse (Torus)",
             .part6_crack => "Part 6: Jagged Crack Shutter ($0C:22)",
             .part7_beams => "Part 7: 6-Beam Volumetric Sphere",
-            .part8_void => "Part 8: 3D Random-Walk Void ($0F:00)",
+            .part8_void => "Part 8: SHADE CLUSTER ($0F:00)",
             .part9_warper => "Part 9: Bicubic Motion-Blur Warper",
             .part10_flash => "Part 10: 3-Beat Title Reveal ($18:00)",
             .part11_morph => if (self.part11.is_sphere_phase)
