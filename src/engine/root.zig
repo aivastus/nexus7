@@ -7,6 +7,13 @@ pub const part04_sphere = @import("part04_sphere.zig");
 pub const part05_gouraud = @import("part05_gouraud.zig");
 pub const part06_crack = @import("part06_crack.zig");
 pub const part07_beams = @import("part07_beams.zig");
+pub const part08_void = @import("part08_void.zig");
+pub const part09_warper = @import("part09_warper.zig");
+pub const part10_flash = @import("part10_flash.zig");
+pub const part11_morph = @import("part11_morph.zig");
+pub const part12_plasma = @import("part12_plasma.zig");
+pub const part13_scroller = @import("part13_scroller.zig");
+pub const part14_end = @import("part14_end.zig");
 pub const demo = @import("demo.zig");
 
 pub const DemoEngine = demo.DemoEngine;

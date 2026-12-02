@@ -18,7 +18,13 @@ Targets:
 | Part 5 | `$0A:00`–`$0C:21` | *Gouraud Pulse* — dual-light Gouraud rasterizer, spline mesh swap, pulse flashes & AGA sprite overlay | Done |
 | Part 6 | `$0C:22`–`$0C:3B` | Jagged vertical crack shutter with sparks tearing into white flash | Done |
 | Part 7 | `$0C:3C`–`$0E:3F` | 6-beam volumetric light-beam sphere with foreshortened portals & camera lens-flare flash | Done |
-| Parts 8–14 | `$0F:00`–`$27:3F` | Perception/Void, 6bpp scene, flash cut, 3D morphing quads, 7bpp effect, raytraced scroller, end screen | In progress |
+| Part 8 | `$0F:00`–`$13:15` | 3D random-walk dot cloud (5,849 steps) with 4-frame trails, Copper palette splits & caption | Done |
+| Part 9 | `$13:16`–`$17:3F` | 16-frame rolling box-filter motion-blurred bicubic texture warper (`256×256` RGB444) | Done |
+| Part 10 | `$18:00`–`$18:0B` | 3-beat synchronized reveal card (`320×107×5bpp` center + HIRES top & bottom banners) | Done |
+| Part 11 | `$18:0C`–`$1F:3F` | 32-shade 24-bit ice-blue 3D morphing quads (`10c`) + `256×208` textured Phong sphere (`10d`) | Done |
+| Part 12 | `$20:00`–`$23:3F` | 7-bitplane real-time neon feedback plasma zoomer with dual 16-step cross-fading ramps & sprites | Done |
+| Part 13 | `$24:00`–`$27:3E` | 16-frame `352×96` raytraced metallic corridor + 3D perspective filled vector font scroller | Done |
+| Part 14 | `$27:3F` | End screen — 8-frame radial starburst, Andromeda triangle with 15 light rays & `"nexus 7 / andromeda / in mcmxciv"` | Done |
 
 See [docs/PHASE1_UNPACKING.md](docs/PHASE1_UNPACKING.md) for the complete binary layout, LHA `-lh5-` unpacking map, and master music sync timeline.
 
@@ -54,13 +60,22 @@ See [docs/PHASE1_UNPACKING.md](docs/PHASE1_UNPACKING.md) for the complete binary
 ./zig-out/bin/nexus7 --gouraud      # Start at Part 5: Gouraud Pulse ($0A:00)
 ./zig-out/bin/nexus7 --crack        # Start at Part 6: Jagged Crack ($0C:22)
 ./zig-out/bin/nexus7 --beams        # Start at Part 7: Volumetric Beams ($0C:3C)
+./zig-out/bin/nexus7 --void         # Start at Part 8: 3D Random-Walk Void ($0F:00)
+./zig-out/bin/nexus7 --warper       # Start at Part 9: Bicubic Motion-Blur Warper ($13:16)
+./zig-out/bin/nexus7 --flash        # Start at Part 10: 3-Beat Title Reveal ($18:00)
+./zig-out/bin/nexus7 --morph        # Start at Part 11: 3D Morphing Quads + Sphere ($18:0C)
+./zig-out/bin/nexus7 --plasma       # Start at Part 12: Neon Plasma Zoomer ($20:00)
+./zig-out/bin/nexus7 --scroller     # Start at Part 13: Raytraced Scroller ($24:00)
+./zig-out/bin/nexus7 --end          # Start at Part 14: End Screen ($27:3F)
 ./zig-out/bin/nexus7 --headless --frames=250  # Headless throughput benchmark
 ./zig-out/bin/nexus7 --no-audio     # Disable audio output
 ```
 
 ### Interactive Controls (SDL3)
 
-- `1`–`8`: Jump directly to Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud Pulse (`6`), Crack (`7`), or Volumetric Beams (`8`)
+- `1`–`9`, `0`: Jump directly to Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud (`6`), Crack (`7`), Beams (`8`), Void (`9`), or Bicubic Warper (`0`)
+- `-` / `=`: Jump to 3-Beat Flash Card (`-`) or 3D Morphing Quads / Phong Sphere (`=`)
+- `P` / `R` / `E`: Jump to Neon Plasma Zoomer (`P`), Raytraced Scroller (`R`), or End Screen (`E`)
 - `Left` / `Right`: Seek `-1` / `+1` song position
 - `Space`: Pause / Resume
 - `M`: Mute / Unmute audio

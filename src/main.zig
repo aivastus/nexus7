@@ -62,6 +62,20 @@ fn parseArgs(args: []const [:0]const u8) !Config {
             cfg.start_stage = .part6_crack;
         } else if (std.mem.eql(u8, arg, "--part=7") or std.mem.eql(u8, arg, "--beams")) {
             cfg.start_stage = .part7_beams;
+        } else if (std.mem.eql(u8, arg, "--part=8") or std.mem.eql(u8, arg, "--void")) {
+            cfg.start_stage = .part8_void;
+        } else if (std.mem.eql(u8, arg, "--part=9") or std.mem.eql(u8, arg, "--warper")) {
+            cfg.start_stage = .part9_warper;
+        } else if (std.mem.eql(u8, arg, "--part=10") or std.mem.eql(u8, arg, "--flash")) {
+            cfg.start_stage = .part10_flash;
+        } else if (std.mem.eql(u8, arg, "--part=11") or std.mem.eql(u8, arg, "--morph")) {
+            cfg.start_stage = .part11_morph;
+        } else if (std.mem.eql(u8, arg, "--part=12") or std.mem.eql(u8, arg, "--plasma")) {
+            cfg.start_stage = .part12_plasma;
+        } else if (std.mem.eql(u8, arg, "--part=13") or std.mem.eql(u8, arg, "--scroller")) {
+            cfg.start_stage = .part13_scroller;
+        } else if (std.mem.eql(u8, arg, "--part=14") or std.mem.eql(u8, arg, "--end")) {
+            cfg.start_stage = .part14_end;
         } else if (std.mem.eql(u8, arg, "--glitch")) {
             cfg.start_stage = .part2_glitch;
         } else if (std.mem.startsWith(u8, arg, "--frames=")) {
@@ -82,22 +96,24 @@ fn printUsage() void {
         \\Source: artifact/nexus7.exe (extracted via tools/extract_nexus7.py)
         \\
         \\Usage: nexus7 [options]
-        \\  --part=1           Start at Part 1 Opening Credits ($00:00, default)
-        \\  --part=2 | --voxel Start directly at Part 2 Voxel Landscape ($05:00)
+        \\  --part=1..14       Jump directly to any of the 14 demo parts
         \\  --glitch           Start at Part 2 Glitch Transition ($04:3A)
+        \\  --voxel / --title / --sphere / --gouraud / --crack / --beams
+        \\  --void / --warper / --flash / --morph / --plasma / --scroller / --end
         \\  --no-audio         Disable audio output
         \\  --frames=N         Exit after N 50Hz PAL VBL ticks
         \\  --headless         Render offscreen + mix MOD audio and print throughput
         \\  --fb=/dev/ttyE0    NetBSD wscons device path
         \\
         \\macOS SDL3 Hotkeys:
-        \\  1       Jump to Part 1: Opening Credits ($00:00)
-        \\  2       Jump to Part 2: Glitch Collapse ($04:3A)
-        \\  3       Jump to Part 2: Voxel Landscape ($05:00)
-        \\  Left/Rt Seek -1 / +1 song position
-        \\  Space   Pause / Resume
-        \\  M       Mute / Unmute real Nexus 7 MOD audio
-        \\  Esc / Q Quit
+        \\  1..9, 0  Jump to Intro (1), Glitch (2), Voxel (3), Title (4), Sphere (5),
+        \\           Gouraud (6), Crack (7), Beams (8), Void (9), Warper (0)
+        \\  - / =    Jump to Flash Card (-), Morphing Quads/Sphere (=)
+        \\  P/R/E    Jump to Plasma Zoomer (P), Raytraced Scroller (R), End Screen (E)
+        \\  Left/Rt  Seek -1 / +1 song position
+        \\  Space    Pause / Resume
+        \\  M        Mute / Unmute real Nexus 7 MOD audio
+        \\  Esc / Q  Quit
         \\
     , .{});
 }
@@ -197,6 +213,13 @@ fn runDesktopSdl3(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
                 .jump_part5_gouraud => demo.jumpToStage(.part5_gouraud),
                 .jump_part6_crack => demo.jumpToStage(.part6_crack),
                 .jump_part7_beams => demo.jumpToStage(.part7_beams),
+                .jump_part8_void => demo.jumpToStage(.part8_void),
+                .jump_part9_warper => demo.jumpToStage(.part9_warper),
+                .jump_part10_flash => demo.jumpToStage(.part10_flash),
+                .jump_part11_morph => demo.jumpToStage(.part11_morph),
+                .jump_part12_plasma => demo.jumpToStage(.part12_plasma),
+                .jump_part13_scroller => demo.jumpToStage(.part13_scroller),
+                .jump_part14_end => demo.jumpToStage(.part14_end),
                 .seek_prev => demo.seekSongPosDelta(-1),
                 .seek_next => demo.seekSongPosDelta(1),
             }

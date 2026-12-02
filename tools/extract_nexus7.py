@@ -634,6 +634,253 @@ def main() -> None:
     p07_pal = struct.unpack(">64I", p12[0x1202 : 0x1202 + 64 * 4])
     (ASSETS_DIR / "part07_palette.bin").write_bytes(struct.pack("<64I", *p07_pal))
 
+    def rgb12_to_24(v: int) -> int:
+        r = (v >> 8) & 0xF
+        g = (v >> 4) & 0xF
+        b = v & 0xF
+        return (r * 0x11 << 16) | (g * 0x11 << 8) | (b * 0x11)
+
+    def aga_hilo_to_24(hi: int, lo: int) -> int:
+        r = (((hi >> 8) & 0xF) << 4) | ((lo >> 8) & 0xF)
+        g = (((hi >> 4) & 0xF) << 4) | ((lo >> 4) & 0xF)
+        b = ((hi & 0xF) << 4) | (lo & 0xF)
+        return (r << 16) | (g << 8) | b
+
+    # 10. Part 8 (3D Random-Walk Dot Cloud + Copper Palette Splits: 08_part_08842c)
+    p08 = unpacked["08_part_08842c"]
+    cop8 = p08[0x6E20:0x8212]
+    # 4 sub-copperlists @ +0xd4e, +0xe52, +0xf56, +0x105a (each: 31 hi + 31 lo color regs)
+    p08_pals: list[int] = []
+    for k in range(4):
+        off = 0x0D4E + k * 0x104
+        hi_c = [0] * 32
+        lo_c = [0] * 32
+        is_lo = False
+        for o in range(off, min(len(cop8), off + 0x104), 4):
+            r, v = struct.unpack(">HH", cop8[o : o + 4])
+            if r == 0x0106:
+                is_lo = bool(v & 0x0200)
+            elif 0x0180 <= r <= 0x01BE:
+                ci = (r - 0x0180) >> 1
+                if is_lo:
+                    lo_c[ci] = v
+                else:
+                    hi_c[ci] = v
+        for ci in range(32):
+            p08_pals.append(aga_hilo_to_24(hi_c[ci], lo_c[ci]))
+    # Phase B 8-color blue ramp + 4 sprite text colors @ cop8 + 0x126a..0x136e
+    pb_hi = [0] * 32
+    pb_lo = [0] * 32
+    is_lo = False
+    for o in range(0x1236, 0x136E, 4):
+        r, v = struct.unpack(">HH", cop8[o : o + 4])
+        if r == 0x0106:
+            is_lo = bool(v & 0x0200)
+        elif 0x0180 <= r <= 0x01BE:
+            ci = (r - 0x0180) >> 1
+            if is_lo:
+                pb_lo[ci] = v
+            else:
+                pb_hi[ci] = v
+    for ci in range(8):
+        p08_pals.append(aga_hilo_to_24(pb_hi[ci], pb_lo[ci]))
+    for ci in range(16, 20):
+        p08_pals.append(aga_hilo_to_24(pb_hi[ci], pb_lo[ci]))
+    (ASSETS_DIR / "part08_palettes.bin").write_bytes(struct.pack(f"<{len(p08_pals)}I", *p08_pals))
+
+    # Part 8 Phase A 352x30x2bpp caption strip @ cop8 + 0x22 (44 bytes/plane interleaved)
+    p08_cap = bytearray(352 * 30)
+    for y in range(30):
+        for x in range(352):
+            b0 = (cop8[0x22 + y * 88 + (x >> 3)] >> (7 - (x & 7))) & 1
+            b1 = (cop8[0x22 + y * 88 + 44 + (x >> 3)] >> (7 - (x & 7))) & 1
+            p08_cap[y * 352 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part08_caption.bin").write_bytes(p08_cap)
+
+    # 11. Part 9 (16-Frame Motion-Blurred Bicubic Texture Warper: 10a_part_08b166)
+    p09_w = unpacked["10a_part_08b166"]
+    # 256x256 texture @ 0xd08..0x40d08 (65536 big-endian u32 pre-shifted RGB444 words)
+    # In 68k loop: tex_u32 has R at bits 23..16, B at bits 15..8, G at bits 7..0 (mask 0x0f0f00f0 -> R<<8 | G<<4 | B)
+    p09_tex_be = struct.unpack(">65536I", p09_w[0x0D08 : 0x0D08 + 0x40000])
+    (ASSETS_DIR / "part09_texture.bin").write_bytes(struct.pack("<65536I", *p09_tex_be))
+
+    # 12. Part 10 (3-Beat Synchronized Title Reveal: 10b_part_093c72)
+    p10 = unpacked["10b_part_093c72"]
+    # Center 320x107x5bpp (non-interleaved, stride 0x10b8 = 40*107 @ 0x1c98)
+    p10_center = bytearray(320 * 107)
+    for y in range(107):
+        for x in range(320):
+            byte_i = y * 40 + (x >> 3)
+            bit = 7 - (x & 7)
+            v = 0
+            for pl in range(5):
+                if (p10[0x1C98 + pl * 0x10B8 + byte_i] >> bit) & 1:
+                    v |= 1 << pl
+            p10_center[y * 320 + x] = v
+    (ASSETS_DIR / "part10_center.bin").write_bytes(p10_center)
+
+    # Top (0x4d8 & 0x10b8) and Bottom (0xac8 & 0x16a8) HIRES 640x19x2bpp banners
+    p10_top = bytearray(640 * 19)
+    p10_bot = bytearray(640 * 19)
+    for y in range(19):
+        for x in range(640):
+            bi = y * 80 + (x >> 3)
+            bit = 7 - (x & 7)
+            t0 = (p10[0x04D8 + bi] >> bit) & 1
+            t1 = (p10[0x10B8 + bi] >> bit) & 1
+            p10_top[y * 640 + x] = t0 | (t1 << 1)
+            b0 = (p10[0x0AC8 + bi] >> bit) & 1
+            b1 = (p10[0x16A8 + bi] >> bit) & 1
+            p10_bot[y * 640 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part10_top.bin").write_bytes(p10_top)
+    (ASSETS_DIR / "part10_bot.bin").write_bytes(p10_bot)
+
+    # Center 32-color 24-bit AGA palette (@ 0x278..0x378) + 4-color banner palette (@ 0x1c2)
+    c10_hi = [0] * 32
+    c10_lo = [0] * 32
+    is_lo = False
+    for o in range(0x0278, 0x0378, 4):
+        r, v = struct.unpack(">HH", p10[o : o + 4])
+        if r == 0x0106:
+            is_lo = bool(v & 0x0200)
+        elif 0x0180 <= r <= 0x01BE:
+            ci = (r - 0x0180) >> 1
+            if is_lo:
+                c10_lo[ci] = v
+            else:
+                c10_hi[ci] = v
+    p10_pal = [aga_hilo_to_24(c10_hi[i], c10_lo[i]) for i in range(32)]
+    b10_w = struct.unpack(">6H", p10[0x1C2:0x1CE])
+    # Index 0 is dark blue-black #000033 (0003/0003), indices 1..3 use b10_w[0..2] hi + b10_w[3..5] lo
+    p10_pal.append(aga_hilo_to_24(0x0003, 0x0003))
+    p10_pal.append(aga_hilo_to_24(b10_w[0], b10_w[3]))
+    p10_pal.append(aga_hilo_to_24(b10_w[1], b10_w[4]))
+    p10_pal.append(aga_hilo_to_24(b10_w[2], b10_w[5]))
+    (ASSETS_DIR / "part10_palettes.bin").write_bytes(struct.pack("<36I", *p10_pal))
+
+    # 13. Part 11 (32-Shade 3D Morphing Quads + 256-col Textured Phong Sphere: 10c + 10d)
+    p11c = unpacked["10c_part_095700"]
+    c11_hi = [0] * 32
+    c11_lo = [0] * 32
+    is_lo = False
+    for o in range(0x95B0, 0x970C, 4):
+        r, v = struct.unpack(">HH", p11c[o : o + 4])
+        if r == 0x0106:
+            is_lo = bool(v & 0x0200)
+        elif 0x0180 <= r <= 0x01BE:
+            ci = (r - 0x0180) >> 1
+            if is_lo:
+                c11_lo[ci] = v
+            else:
+                c11_hi[ci] = v
+    p11a_pal = [aga_hilo_to_24(c11_hi[i], c11_lo[i]) for i in range(32)]
+    (ASSETS_DIR / "part11a_palette.bin").write_bytes(struct.pack("<32I", *p11a_pal))
+
+    p11d = dec_10d
+    # 256x256 2-bit texture @ 0xf758..0x1f758
+    (ASSETS_DIR / "part11b_texture.bin").write_bytes(p11d[0x0F758:0x1F758])
+    # 256x208 3-bitplane Phong sphere lighting map @ 0x1de8 (3 planes x 0x1a00)
+    p11b_sphere = bytearray(256 * 208)
+    for y in range(208):
+        for x in range(256):
+            bi = y * 32 + (x >> 3)
+            bit = 7 - (x & 7)
+            v = 0
+            for pl in range(3):
+                if (p11d[0x1DE8 + pl * 0x1A00 + bi] >> bit) & 1:
+                    v |= 1 << pl
+            p11b_sphere[y * 256 + x] = v
+    (ASSETS_DIR / "part11b_sphere.bin").write_bytes(p11b_sphere)
+
+    # 14. Part 12 (7-Bitplane Real-Time Neon Plasma Zoomer: 13_part_0a2c8e)
+    p12_pl = unpacked["13_part_0a2c8e"]
+    # Dual 16-entry RGB12 palette ramps @ 0x8d6 & 0x8f6 -> 32 x 24-bit RGB
+    r12_raw = struct.unpack(">32H", p12_pl[0x08D6:0x0916])
+    r12_24 = [rgb12_to_24(v) for v in r12_raw]
+    (ASSETS_DIR / "part12_ramps.bin").write_bytes(struct.pack("<32I", *r12_24))
+    # 2x 64px-wide AGA sprites @ 0xab0 & 0xcd0 (32 visible rows, skip 16-byte header)
+    p12_spr = bytearray(128 * 32)
+    for y in range(32):
+        for sp in range(2):
+            base = 0x0AB0 + sp * 0x220 + 16 + y * 16
+            pl0 = struct.unpack(">Q", p12_pl[base : base + 8])[0]
+            pl1 = struct.unpack(">Q", p12_pl[base + 8 : base + 16])[0]
+            for bx in range(64):
+                sh = 63 - bx
+                p12_spr[y * 128 + sp * 64 + bx] = ((pl0 >> sh) & 1) | (((pl1 >> sh) & 1) << 1)
+    (ASSETS_DIR / "part12_sprites.bin").write_bytes(p12_spr)
+
+    # 15. Part 13 (Raytraced Scroller: 14_part_0a3562)
+    p13 = unpacked["14_part_0a3562"]
+    # 16-color 24-bit AGA metallic palette @ 0x4310 (hi) & 0x4394 (lo) + text color @ 0x4354/0x43d8
+    c13_hi = [0] * 18
+    c13_lo = [0] * 18
+    is_lo = False
+    for o in range(0x430C, 0x43E0, 4):
+        r, v = struct.unpack(">HH", p13[o : o + 4])
+        if r == 0x0106:
+            is_lo = bool(v & 0x0200)
+        elif 0x0180 <= r <= 0x01A2:
+            ci = (r - 0x0180) >> 1
+            if is_lo:
+                c13_lo[ci] = v
+            else:
+                c13_hi[ci] = v
+    p13_pal = [aga_hilo_to_24(c13_hi[i], c13_lo[i]) for i in range(18)]
+    (ASSETS_DIR / "part13_palette.bin").write_bytes(struct.pack("<18I", *p13_pal))
+
+    # 16 frames of 352x96x4bpp raytraced background @ 0x4434 (packed 2px/byte nibbles = 270,336 bytes)
+    p13_frames = bytearray(16 * 96 * 176)
+    for fr in range(16):
+        fbase = 0x4434 + fr * 0x4200
+        out_base = fr * 96 * 176
+        for y in range(96):
+            for xpair in range(176):
+                x0 = xpair * 2
+                x1 = x0 + 1
+                bi0 = y * 44 + (x0 >> 3)
+                bit0 = 7 - (x0 & 7)
+                bit1 = 7 - (x1 & 7)
+                v0 = 0
+                v1 = 0
+                for pl in range(4):
+                    b = p13[fbase + pl * 0x1080 + bi0]
+                    if (b >> bit0) & 1:
+                        v0 |= 1 << pl
+                    if (b >> bit1) & 1:
+                        v1 |= 1 << pl
+                p13_frames[out_base + y * 176 + xpair] = (v0 << 4) | v1
+    (ASSETS_DIR / "part13_frames.bin").write_bytes(p13_frames)
+
+    # Exact raw 2D vector font polygons @ 0x08d6..0x0f26 (808 i16s) + 30 char widths @ 0x0f7c..0x0fb8
+    vfont_n = (0x0F26 - 0x08D6) // 2
+    vfont_words = struct.unpack(f">{vfont_n}h", p13[0x08D6:0x0F26])
+    (ASSETS_DIR / "part13_vfont.bin").write_bytes(struct.pack(f"<{vfont_n}h", *vfont_words))
+    w13 = struct.unpack(">30H", p13[0x0F7C : 0x0F7C + 60])
+    (ASSETS_DIR / "part13_widths.bin").write_bytes(struct.pack("<30H", *w13))
+    st13 = p13[0x06B4:0x0754].split(b"\x00")[0]
+    (ASSETS_DIR / "part13_scrolltext.bin").write_bytes(st13)
+
+    # 16. Part 14 (End Screen: "nexus 7 / andromeda / in mcmxciv" + Andromeda Triangle: 15_part_0c1e06)
+    p14 = unpacked["15_part_0c1e06"]
+    # 28 glyphs ('abcdefghijklmnopqrstuvwxyz.7'), each 32x15 chunky u8 (0..3) from 0x4b28
+    p14_glyphs = bytearray(28 * 32 * 15)
+    for ci in range(28):
+        for y in range(15):
+            w0 = struct.unpack(">I", p14[0x4B28 + y * 0xE0 + ci * 4 : 0x4B28 + y * 0xE0 + ci * 4 + 4])[0]
+            w1 = struct.unpack(">I", p14[0x4B28 + y * 0xE0 + 0x70 + ci * 4 : 0x4B28 + y * 0xE0 + 0x70 + ci * 4 + 4])[0]
+            for x in range(32):
+                b0 = (w0 >> (31 - x)) & 1
+                b1 = (w1 >> (31 - x)) & 1
+                p14_glyphs[(ci * 15 + y) * 32 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part14_font.bin").write_bytes(p14_glyphs)
+    p14_widths = struct.unpack(">28H", p14[0x3F58 : 0x3F58 + 56])
+    (ASSETS_DIR / "part14_widths.bin").write_bytes(struct.pack("<28H", *p14_widths))
+    p14_pal = struct.unpack(">4I", p14[0x3F06:0x3F16])
+    (ASSETS_DIR / "part14_palette.bin").write_bytes(struct.pack("<4I", *p14_pal))
+    p14_tri = struct.unpack(">16h", p14[0x3E5E:0x3E7E])
+    (ASSETS_DIR / "part14_triangle.bin").write_bytes(struct.pack("<16h", *p14_tri))
+
     print(f"Extracted all assets from {SRC_EXE.name} into {ASSETS_DIR}/:")
     print(f"  nexus7.mod             : {len(mod_bytes):7d} bytes (exact P60A -> ProTracker M.K.)")
     print(f"  sin_lut.bin            : {2560 * 2:7d} bytes (exact 2560-entry i16 sine LUT)")
@@ -657,6 +904,15 @@ def main() -> None:
     print(f"  part05_sprites.bin     : {len(p05_spr):7d} bytes (192x32x2bpp 'GOURAUD PULSE' sprites)")
     print(f"  part06_palette.bin     : {32 * 4:7d} bytes (32x 24-bit jagged crack shutter palette)")
     print(f"  part07_palette.bin     : {64 * 4:7d} bytes (64x 24-bit volumetric light-beam palette)")
+    print(f"  part08_palettes.bin    : {len(p08_pals) * 4:7d} bytes (4x32 Phase A + 12 Phase B 24-bit palettes)")
+    print(f"  part08_caption.bin     : {len(p08_cap):7d} bytes (352x30x2bpp Phase A caption strip)")
+    print(f"  part09_texture.bin     : {65536 * 4:7d} bytes (256x256 RGB444 bicubic warp texture)")
+    print(f"  part10_center/top/bot  : {len(p10_center)}/{len(p10_top)}/{len(p10_bot)} bytes (3-beat reveal card)")
+    print(f"  part11a_palette.bin    : {32 * 4:7d} bytes (32x 24-bit ice-blue-to-white Gouraud palette)")
+    print(f"  part11b_tex/sphere     : {0x10000}/{len(p11b_sphere)} bytes (256x256 tex + 256x208 Phong sphere)")
+    print(f"  part12_ramps/sprites   : {32 * 4}/{len(p12_spr)} bytes (2x16 neon ramps + 128x32 sprites)")
+    print(f"  part13_frames/vfont    : {len(p13_frames)}/{vfont_n * 2} bytes (16x 352x96 raytraced + 2D vector font)")
+    print(f"  part14_font/pal/tri    : {len(p14_glyphs)} bytes (28x 32x15 end font + Andromeda triangle)")
 
 
 if __name__ == "__main__":

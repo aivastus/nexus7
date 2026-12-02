@@ -1,6 +1,6 @@
 //! Nexus 7 Master Demo Engine — drives the real extracted ProTracker music
-//! (`assets/nexus7.mod`) and authentic reverse-engineered demo parts locked to
-//! the original 50Hz PAL VBL and `(song_pos << 8) | row` sync word (`$6f8`).
+//! (`assets/nexus7.mod`) and all 14 authentic reverse-engineered demo parts
+//! locked to the original 50Hz PAL VBL and `(song_pos << 8) | row` sync word (`$6f8`).
 
 const std = @import("std");
 const mod_player = @import("mod_player.zig");
@@ -11,6 +11,13 @@ const part04 = @import("part04_sphere.zig");
 const part05 = @import("part05_gouraud.zig");
 const part06 = @import("part06_crack.zig");
 const part07 = @import("part07_beams.zig");
+const part08 = @import("part08_void.zig");
+const part09 = @import("part09_warper.zig");
+const part10 = @import("part10_flash.zig");
+const part11 = @import("part11_morph.zig");
+const part12 = @import("part12_plasma.zig");
+const part13 = @import("part13_scroller.zig");
+const part14 = @import("part14_end.zig");
 
 pub const NATIVE_W: usize = 1024;
 pub const NATIVE_H: usize = 768;
@@ -25,6 +32,13 @@ pub const ActiveStage = enum {
     part5_gouraud,
     part6_crack,
     part7_beams,
+    part8_void,
+    part9_warper,
+    part10_flash,
+    part11_morph,
+    part12_plasma,
+    part13_scroller,
+    part14_end,
 };
 
 pub const DemoEngine = struct {
@@ -36,7 +50,15 @@ pub const DemoEngine = struct {
     part5: part05.Part05Gouraud,
     part6: part06.Part06Crack,
     part7: part07.Part07Beams,
+    part8: part08.Part08Void,
+    part9: part09.Part09Warper,
+    part10: part10.Part10Flash,
+    part11: part11.Part11Morph,
+    part12: part12.Part12Plasma,
+    part13: part13.Part13Scroller,
+    part14: part14.Part14End,
     paused: bool = false,
+    end_reached: bool = false,
     vbl_count: u64 = 0,
     prev_stage: ActiveStage = .part1_intro,
 
@@ -49,7 +71,15 @@ pub const DemoEngine = struct {
         self.part5.init();
         self.part6.init();
         self.part7.init();
+        self.part8.init();
+        self.part9.init();
+        self.part10 = part10.Part10Flash.init();
+        self.part11.init();
+        self.part12.init();
+        self.part13.init();
+        self.part14.init();
         self.paused = false;
+        self.end_reached = false;
         self.vbl_count = 0;
         self.prev_stage = .part1_intro;
     }
@@ -58,7 +88,9 @@ pub const DemoEngine = struct {
         return self.music.syncWord();
     }
 
+    /// Exact master sequencer music-sync handoffs from `artifact/nexus7.exe` (`0x15a..0x402`).
     pub fn currentStage(self: *const DemoEngine) ActiveStage {
+        if (self.end_reached) return .part14_end;
         const sw = self.syncWord();
         if (sw < 0x043A) return .part1_intro;
         if (sw < 0x0500) return .part2_glitch;
@@ -67,7 +99,14 @@ pub const DemoEngine = struct {
         if (sw < 0x0A00) return .part4_sphere;
         if (sw < 0x0C22) return .part5_gouraud;
         if (sw < 0x0C3C) return .part6_crack;
-        return .part7_beams;
+        if (sw < 0x0F00) return .part7_beams;
+        if (sw < 0x1316) return .part8_void;
+        if (sw < 0x1800) return .part9_warper;
+        if (sw < 0x180C) return .part10_flash;
+        if (sw < 0x2000) return .part11_morph;
+        if (sw < 0x2400) return .part12_plasma;
+        if (sw < 0x273F) return .part13_scroller;
+        return .part14_end;
     }
 
     pub fn activePartLabel(self: *const DemoEngine) []const u8 {
@@ -83,80 +122,86 @@ pub const DemoEngine = struct {
                 "Part 5: Gouraud Pulse (Torus)",
             .part6_crack => "Part 6: Jagged Crack Shutter ($0C:22)",
             .part7_beams => "Part 7: 6-Beam Volumetric Sphere",
+            .part8_void => "Part 8: 3D Random-Walk Void ($0F:00)",
+            .part9_warper => "Part 9: Bicubic Motion-Blur Warper",
+            .part10_flash => "Part 10: 3-Beat Title Reveal ($18:00)",
+            .part11_morph => if (self.part11.is_sphere_phase)
+                "Part 11B: Textured Phong Sphere ($1C:3C)"
+            else
+                "Part 11A: 32-Shade 3D Morphing Quads",
+            .part12_plasma => "Part 12: Neon Plasma Zoomer ($20:00)",
+            .part13_scroller => "Part 13: Raytraced Scroller ($24:00)",
+            .part14_end => "Part 14: End Screen (MCMXCIV)",
         };
     }
 
-    /// Jumps directly to any implemented stage with synchronized music & state.
+    fn resetStage(self: *DemoEngine, stage: ActiveStage) void {
+        switch (stage) {
+            .part1_intro => {},
+            .part2_glitch => self.part2.glitch_vbl = 0,
+            .part2_voxel => self.part2.resetState(),
+            .part3_title => self.part3.reset(),
+            .part4_sphere => self.part4.reset(),
+            .part5_gouraud => self.part5.reset(),
+            .part6_crack => self.part6.reset(),
+            .part7_beams => self.part7.reset(),
+            .part8_void => self.part8.reset(),
+            .part9_warper => self.part9.reset(),
+            .part10_flash => self.part10.reset(),
+            .part11_morph => self.part11.reset(),
+            .part12_plasma => self.part12.reset(),
+            .part13_scroller => self.part13.reset(),
+            .part14_end => self.part14.reset(),
+        }
+    }
+
+    /// Jumps directly to any of the 14 stages with synchronized music & state.
     pub fn jumpToStage(self: *DemoEngine, stage: ActiveStage) void {
+        self.end_reached = (stage == .part14_end);
         switch (stage) {
             .part1_intro => {
                 self.music.seek(0x00, 0x00);
                 self.part1 = part01.Part01Intro.init();
-                self.part2.resetState();
-                self.part3.reset();
-                self.part4.reset();
-                self.part5.reset();
-                self.part6.reset();
-                self.part7.reset();
             },
             .part2_glitch => {
                 self.music.seek(0x04, 0x3A);
                 if (self.part1.vbl_tick < 128) {
                     for (0..128) |_| self.part1.stepVbl();
                 }
-                self.part2.resetState();
             },
-            .part2_voxel => {
-                self.music.seek(0x05, 0x00);
-                self.part2.resetState();
-            },
-            .part3_title => {
-                self.music.seek(0x07, 0x0A);
-                self.part3.reset();
-            },
-            .part4_sphere => {
-                self.music.seek(0x08, 0x00);
-                self.part4.reset();
-            },
-            .part5_gouraud => {
-                self.music.seek(0x0A, 0x00);
-                self.part5.reset();
-            },
-            .part6_crack => {
-                self.music.seek(0x0C, 0x22);
-                self.part6.reset();
-            },
-            .part7_beams => {
-                self.music.seek(0x0C, 0x3C);
-                self.part7.reset();
-            },
+            .part2_voxel => self.music.seek(0x05, 0x00),
+            .part3_title => self.music.seek(0x07, 0x0A),
+            .part4_sphere => self.music.seek(0x08, 0x00),
+            .part5_gouraud => self.music.seek(0x0A, 0x00),
+            .part6_crack => self.music.seek(0x0C, 0x22),
+            .part7_beams => self.music.seek(0x0C, 0x3C),
+            .part8_void => self.music.seek(0x0F, 0x00),
+            .part9_warper => self.music.seek(0x13, 0x16),
+            .part10_flash => self.music.seek(0x18, 0x00),
+            .part11_morph => self.music.seek(0x18, 0x0C),
+            .part12_plasma => self.music.seek(0x20, 0x00),
+            .part13_scroller => self.music.seek(0x24, 0x00),
+            .part14_end => self.music.seek(0x27, 0x3F),
         }
-        self.prev_stage = stage;
+        self.resetStage(stage);
+        self.prev_stage = self.currentStage();
     }
 
-    pub fn seekSongPosDelta(self: *DemoEngine, delta: i16) void {
-        const cur: i16 = @intCast(self.music.song_pos);
-        const len: i16 = @intCast(self.music.song_len);
+    pub fn seekSongPosDelta(self: *DemoEngine, delta: i32) void {
+        self.end_reached = false;
+        const cur: i32 = self.music.song_pos;
+        const len: i32 = self.music.song_len;
         var next = cur + delta;
         if (next < 0) next = 0;
         if (next >= len) next = len - 1;
         self.music.seek(@intCast(next), 0);
-        if (next < 0x05) {
-            if (self.part1.vbl_tick < 128 and next >= 1) {
-                for (0..128) |_| self.part1.stepVbl();
-            }
-        } else if (next < 0x07) {
-            self.part2.resetState();
-        } else if (next < 0x08) {
-            self.part3.reset();
-        } else if (next < 0x0A) {
-            self.part4.reset();
-        } else if (next < 0x0C) {
-            self.part5.reset();
+        const st = self.currentStage();
+        if (st == .part1_intro and self.part1.vbl_tick < 128 and next >= 1) {
+            for (0..128) |_| self.part1.stepVbl();
         } else {
-            self.part7.reset();
+            self.resetStage(st);
         }
-        self.prev_stage = self.currentStage();
+        self.prev_stage = st;
     }
 
     /// Mixes stereo 44.1kHz PCM from the real Nexus 7 module (`assets/nexus7.mod`).
@@ -174,18 +219,10 @@ pub const DemoEngine = struct {
         self.vbl_count += 1;
 
         const sw = self.syncWord();
+        if (sw >= 0x273F) self.end_reached = true;
         const stage = self.currentStage();
         if (stage != self.prev_stage) {
-            switch (stage) {
-                .part1_intro => {},
-                .part2_glitch => self.part2.glitch_vbl = 0,
-                .part2_voxel => self.part2.resetState(),
-                .part3_title => self.part3.reset(),
-                .part4_sphere => self.part4.reset(),
-                .part5_gouraud => self.part5.reset(),
-                .part6_crack => self.part6.reset(),
-                .part7_beams => self.part7.reset(),
-            }
+            self.resetStage(stage);
             self.prev_stage = stage;
         }
 
@@ -198,6 +235,13 @@ pub const DemoEngine = struct {
             .part5_gouraud => self.part5.stepVbl(),
             .part6_crack => self.part6.stepVbl(),
             .part7_beams => self.part7.stepVbl(),
+            .part8_void => self.part8.stepVbl(),
+            .part9_warper => self.part9.stepVbl(),
+            .part10_flash => self.part10.stepVbl(sw),
+            .part11_morph => self.part11.stepVbl(sw),
+            .part12_plasma => self.part12.stepVbl(),
+            .part13_scroller => self.part13.stepVbl(),
+            .part14_end => self.part14.stepVbl(),
         }
     }
 
@@ -212,11 +256,18 @@ pub const DemoEngine = struct {
             .part5_gouraud => self.part5.render(out_fb, width, height),
             .part6_crack => self.part6.render(out_fb, width, height),
             .part7_beams => self.part7.render(out_fb, width, height),
+            .part8_void => self.part8.render(out_fb, width, height),
+            .part9_warper => self.part9.render(out_fb, width, height),
+            .part10_flash => self.part10.render(out_fb, width, height),
+            .part11_morph => self.part11.render(out_fb, width, height),
+            .part12_plasma => self.part12.render(out_fb, width, height),
+            .part13_scroller => self.part13.render(out_fb, width, height),
+            .part14_end => self.part14.render(out_fb, width, height),
         }
     }
 };
 
-test "DemoEngine transitions cleanly across Parts 1-7" {
+test "DemoEngine transitions cleanly across all 14 parts of Nexus 7" {
     const allocator = std.testing.allocator;
     const eng = try allocator.create(DemoEngine);
     defer allocator.destroy(eng);
@@ -225,13 +276,17 @@ test "DemoEngine transitions cleanly across Parts 1-7" {
     const fb = try allocator.alloc(u32, 320 * 256);
     defer allocator.free(fb);
 
-    eng.jumpToStage(.part6_crack);
-    for (0..30) |_| eng.stepVbl();
-    eng.render(fb, 320, 256);
-    try std.testing.expectEqual(ActiveStage.part6_crack, eng.currentStage());
+    const stages = [_]ActiveStage{
+        .part1_intro,   .part2_glitch,    .part2_voxel,  .part3_title,
+        .part4_sphere,  .part5_gouraud,   .part6_crack,  .part7_beams,
+        .part8_void,    .part9_warper,    .part10_flash, .part11_morph,
+        .part12_plasma, .part13_scroller, .part14_end,
+    };
 
-    eng.jumpToStage(.part7_beams);
-    for (0..30) |_| eng.stepVbl();
-    eng.render(fb, 320, 256);
-    try std.testing.expectEqual(ActiveStage.part7_beams, eng.currentStage());
+    for (stages) |st| {
+        eng.jumpToStage(st);
+        try std.testing.expectEqual(st, eng.currentStage());
+        for (0..5) |_| eng.stepVbl();
+        eng.render(fb, 320, 256);
+    }
 }
