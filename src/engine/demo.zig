@@ -122,7 +122,10 @@ pub const DemoEngine = struct {
                 "Part 5: Gouraud Pulse (Torus)",
             .part6_crack => "Part 6: Jagged Crack Shutter ($0C:22)",
             .part7_beams => "Part 7: 6-Beam Volumetric Sphere",
-            .part8_void => "Part 8: SHADE CLUSTER ($0F:00)",
+            .part8_void => if (self.part8.in_phase_b)
+                "Part 8B: USE YOUR PERCEPTION ($12:32)"
+            else
+                "Part 8A: SHADE CLUSTER ($0F:00)",
             .part9_warper => "Part 9: Bicubic Motion-Blur Warper",
             .part10_flash => "Part 10: 3-Beat Title Reveal ($18:00)",
             .part11_morph => if (self.part11.is_sphere_phase)
@@ -187,6 +190,15 @@ pub const DemoEngine = struct {
         self.prev_stage = self.currentStage();
     }
 
+    /// Jumps directly to Part 8 Phase B ("USE YOUR PERCEPTION") at `$12:32`.
+    pub fn jumpToPerception(self: *DemoEngine) void {
+        self.end_reached = false;
+        self.music.seek(0x12, 0x32);
+        self.part8.reset();
+        self.part8.in_phase_b = true;
+        self.prev_stage = .part8_void;
+    }
+
     pub fn seekSongPosDelta(self: *DemoEngine, delta: i32) void {
         self.end_reached = false;
         const cur: i32 = self.music.song_pos;
@@ -235,7 +247,7 @@ pub const DemoEngine = struct {
             .part5_gouraud => self.part5.stepVbl(),
             .part6_crack => self.part6.stepVbl(),
             .part7_beams => self.part7.stepVbl(),
-            .part8_void => self.part8.stepVbl(),
+            .part8_void => self.part8.stepVbl(sw),
             .part9_warper => self.part9.stepVbl(),
             .part10_flash => self.part10.stepVbl(sw),
             .part11_morph => self.part11.stepVbl(sw),

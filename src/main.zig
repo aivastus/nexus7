@@ -15,6 +15,7 @@ const Config = struct {
     headless: bool = false,
     no_audio: bool = false,
     start_stage: engine.ActiveStage = .part1_intro,
+    start_perception: bool = false,
     fb_device: [:0]const u8 = "/dev/ttyE0",
 };
 
@@ -64,6 +65,9 @@ fn parseArgs(args: []const [:0]const u8) !Config {
             cfg.start_stage = .part7_beams;
         } else if (std.mem.eql(u8, arg, "--part=8") or std.mem.eql(u8, arg, "--void")) {
             cfg.start_stage = .part8_void;
+        } else if (std.mem.eql(u8, arg, "--perception")) {
+            cfg.start_stage = .part8_void;
+            cfg.start_perception = true;
         } else if (std.mem.eql(u8, arg, "--part=9") or std.mem.eql(u8, arg, "--warper")) {
             cfg.start_stage = .part9_warper;
         } else if (std.mem.eql(u8, arg, "--part=10") or std.mem.eql(u8, arg, "--flash")) {
@@ -126,7 +130,9 @@ fn runHeadlessBenchmark(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !
     const demo = try allocator.create(engine.DemoEngine);
     defer allocator.destroy(demo);
     demo.initInPlace();
-    if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
+    if (cfg.start_perception) {
+        demo.jumpToPerception();
+    } else if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
 
     var audio_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;
     const t0 = std.Io.Clock.awake.now(io);
@@ -172,7 +178,9 @@ fn runDesktopSdl3(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
     const demo = try allocator.create(engine.DemoEngine);
     defer allocator.destroy(demo);
     demo.initInPlace();
-    if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
+    if (cfg.start_perception) {
+        demo.jumpToPerception();
+    } else if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
 
     var audio_tick_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;
     const pal_period_ns: i96 = @divTrunc(@as(i96, std.time.ns_per_s), @as(i96, engine.PAL_VBL_HZ));
@@ -214,6 +222,7 @@ fn runDesktopSdl3(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
                 .jump_part6_crack => demo.jumpToStage(.part6_crack),
                 .jump_part7_beams => demo.jumpToStage(.part7_beams),
                 .jump_part8_void => demo.jumpToStage(.part8_void),
+                .jump_part8_perception => demo.jumpToPerception(),
                 .jump_part9_warper => demo.jumpToStage(.part9_warper),
                 .jump_part10_flash => demo.jumpToStage(.part10_flash),
                 .jump_part11_morph => demo.jumpToStage(.part11_morph),
@@ -288,7 +297,9 @@ fn runNetbsdWscons(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void 
     const demo = try allocator.create(engine.DemoEngine);
     defer allocator.destroy(demo);
     demo.initInPlace();
-    if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
+    if (cfg.start_perception) {
+        demo.jumpToPerception();
+    } else if (cfg.start_stage != .part1_intro) demo.jumpToStage(cfg.start_stage);
 
     var audio_tick_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;
     const pal_period_ns: i96 = @divTrunc(@as(i96, std.time.ns_per_s), @as(i96, engine.PAL_VBL_HZ));

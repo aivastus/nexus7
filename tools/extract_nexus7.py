@@ -700,6 +700,22 @@ def main() -> None:
             p08_cap[y * 352 + x] = b0 | (b1 << 1)
     (ASSETS_DIR / "part08_caption.bin").write_bytes(p08_cap)
 
+    # Part 8 Phase B ("USE YOUR PERCEPTION TO PENETRATE THE VOID OF YOUR MIND"):
+    # 17 glyphs ('acdefhimnoprstuvy'), each 32x15 chunky u8 (0..3) from 08_part + 0x6628 (0x44 bytes/plane, 0x88/row)
+    p08_pb_font = bytearray(17 * 32 * 15)
+    for ci in range(17):
+        for y in range(15):
+            w0 = struct.unpack(">I", p08[0x6628 + y * 0x88 + ci * 4 : 0x6628 + y * 0x88 + ci * 4 + 4])[0]
+            w1 = struct.unpack(">I", p08[0x6628 + y * 0x88 + 0x44 + ci * 4 : 0x6628 + y * 0x88 + 0x44 + ci * 4 + 4])[0]
+            for x in range(32):
+                b0 = (w0 >> (31 - x)) & 1
+                b1 = (w1 >> (31 - x)) & 1
+                p08_pb_font[(ci * 15 + y) * 32 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part08_phaseb_font.bin").write_bytes(p08_pb_font)
+    # 17 (draw_width, advance_width) pairs @ 08_part + 0x0cd4
+    p08_pb_widths = struct.unpack(">34H", p08[0x0CD4:0x0D18])
+    (ASSETS_DIR / "part08_phaseb_widths.bin").write_bytes(struct.pack("<34H", *p08_pb_widths))
+
     # 11. Part 9 (16-Frame Motion-Blurred Bicubic Texture Warper: 10a_part_08b166)
     p09_w = unpacked["10a_part_08b166"]
     # 256x256 texture @ 0xd08..0x40d08 (65536 big-endian u32 pre-shifted RGB444 words)

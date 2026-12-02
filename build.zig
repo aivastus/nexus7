@@ -121,6 +121,8 @@ fn createEngineModule(
         .{ "part08_palettes.bin", "assets/part08_palettes.bin" },
         .{ "part08_bg.bin", "assets/part08_bg.bin" },
         .{ "part08_caption.bin", "assets/part08_caption.bin" },
+        .{ "part08_phaseb_font.bin", "assets/part08_phaseb_font.bin" },
+        .{ "part08_phaseb_widths.bin", "assets/part08_phaseb_widths.bin" },
         .{ "part09_texture.bin", "assets/part09_texture.bin" },
         .{ "part10_center.bin", "assets/part10_center.bin" },
         .{ "part10_top.bin", "assets/part10_top.bin" },
