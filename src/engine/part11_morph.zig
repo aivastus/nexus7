@@ -1,71 +1,200 @@
-//! Nexus 7 — Part 11: 32-Shade 3D Morphing Quads + Textured Phong Sphere
+//! Nexus 7 — Part 11: "NATURAL MOTION" (Hopping 3D Lamp + Staircase) & Textured Phong Sphere
 //! (`10c_part_095700.bin` + `10d_decrunched.bin`, sync `$18:0C` – `$1F:3F`)
 //!
 //! Reverse-engineered directly from `10c_part_095700.bin` and `10d_decrunched.bin`:
-//!   - Subpart 11A (`$18:0C` – `$1C:3B`, `10c_part`): 5-bitplane 32-shade 24-bit AGA
-//!     (`#090e26`..`#ffffff`) Gouraud-shaded 3D morphing cubes/quads (5 cubes / 40 verts)
-//!     with smooth formation morphing, backface culling, and painter's Z-sorting
-//!   - Subpart 11B (`$1C:3C` – `$1F:3F`, `10d_decrunched.bin`): Rotating textured Phong
-//!     sphere combining the exact `256×208` 3-bitplane Phong sphere lighting map
-//!     (`10d + 0x1de8`) and the exact `256×256` 2-bit surface texture (`10d + 0xf758`)
+//!   - **Subpart 11A (`$18:0C` – `$1C:3B`, `10c_part` — "NATURAL MOTION")**:
+//!     * Renders the exact 4 pre-scaled 3D Gouraud checkerboard room/staircase meshes
+//!       (`0x40b0/0x533e` Scene 1 stairs 228v/212q, `0x460c/0x59e2` Scene 2 room + `0x4ed8`,
+//!       `0x4a00/0x5e5e` Scene 3 room + `0x4ed8`) using the exact camera angles, focal
+//!       lengths, painter's Z-sort, alternating checkerboard tint (`+0`/`+4`), face-area +
+//!       radial-vignette vertex lighting (`0x36c8..0x3734`), and exact 32-shade 24-bit
+//!       ice-blue-to-white palette (`#090e26`..`#ffffff`)
+//!     * Executes the exact 6-opcode articulated Luxo-style Desk Lamp rig VM (`0x2a32..0x3028`)
+//!       directly on the original 21 cubic Bézier spline chains (`0x28d4`/`0x2946`/`0x29b8`),
+//!       exact 2-bone circle-intersection elbow IK (`0x2ed4`, L1=74, L2=66), exact 40-vertex
+//!       5-cuboid lamp geometry (`0x302a`), exact 30-face table (`0x3d00`), and exact 32-shade
+//!       warm brown-to-cream AGA palette (`0x94e8`)
+//!   - **Subpart 11B (`$1C:3C` – `$1F:3F`, `10d_decrunched.bin`)**:
+//!     * Rotating textured Phong sphere combining the exact `256×208` 3-bitplane Phong
+//!       lighting map (`10d + 0x1de8`) and exact `256×256` 2-bit surface texture (`10d + 0xf758`)
 
 const std = @import("std");
 const fixed = @import("fixed.zig");
 
 const PAL11A_RAW = @embedFile("part11a_palette.bin"); // 32 u32 LE
+const DATA11A = @embedFile("part11a_data.bin"); // 38,816 bytes (10c_part code/data segment)
 const TEX11B_RAW = @embedFile("part11b_texture.bin"); // 256*256 u8 (0..3)
 const SPH11B_RAW = @embedFile("part11b_sphere.bin"); // 256*208 u8 (0..7)
 
 pub const SRC_W: usize = 320;
 pub const SRC_H: usize = 256;
 
-const NUM_CUBES: usize = 5;
-const NUM_VERTS: usize = NUM_CUBES * 8;
-const NUM_QUADS: usize = NUM_CUBES * 6;
+const MAX_ROOM_VERTS: usize = 256;
+const MAX_ROOM_QUADS: usize = 256;
+const MAX_NODES_WORDS: usize = 256; // 512 bytes covers all lamp nodes + 40 verts
 
-const CUBE_VERTS = [8][3]i32{
-    .{ -24, -24, -24 }, .{ 24, -24, -24 }, .{ 24, 24, -24 }, .{ -24, 24, -24 },
-    .{ -24, -24, 24 },  .{ 24, -24, 24 },  .{ 24, 24, 24 },  .{ -24, 24, 24 },
+const SceneCfg = struct {
+    rig_table: usize,
+    rx: i32,
+    ry: i32,
+    rz: i32,
+    focal: i32,
+    dx_off: i32,
+    dy_off: i32,
+    mesh_a_v: usize,
+    mesh_a_f: usize,
+    mesh_b_v: ?usize,
+    mesh_b_f: ?usize,
+    extra_dx: i32,
+    extra_dy: i32,
+    extra_dz: i32,
 };
 
-const CUBE_QUADS = [6][4]u8{
-    .{ 0, 1, 2, 3 }, // -Z
-    .{ 5, 4, 7, 6 }, // +Z
-    .{ 4, 0, 3, 7 }, // -X
-    .{ 1, 5, 6, 2 }, // +X
-    .{ 4, 5, 1, 0 }, // -Y
-    .{ 3, 2, 6, 7 }, // +Y
+// Exact 3 scenes from `10c_part @ 0x034e`, `0x039e`, and `0x0422`
+const SCENES = [3]SceneCfg{
+    .{
+        .rig_table = 0x28D4,
+        .rx = 0x00F0,
+        .ry = 0x0000,
+        .rz = 0x0000,
+        .focal = 0x02BC, // 700
+        .dx_off = -2,
+        .dy_off = 0,
+        .mesh_a_v = 0x40B0,
+        .mesh_a_f = 0x533E,
+        .mesh_b_v = null,
+        .mesh_b_f = null,
+        .extra_dx = 0,
+        .extra_dy = 0,
+        .extra_dz = 0,
+    },
+    .{
+        .rig_table = 0x2946,
+        .rx = 0x0140,
+        .ry = 0x00F0,
+        .rz = 0x0000,
+        .focal = 0x0258, // 600
+        .dx_off = 0,
+        .dy_off = 30,
+        .mesh_a_v = 0x4ED8,
+        .mesh_a_f = 0x63B2,
+        .mesh_b_v = 0x460C,
+        .mesh_b_f = 0x59E2,
+        .extra_dx = 200,
+        .extra_dy = -100,
+        .extra_dz = 1000,
+    },
+    .{
+        .rig_table = 0x29B8,
+        .rx = 0x00F0,
+        .ry = 0x0890,
+        .rz = 0x0000,
+        .focal = 0x02BC, // 700
+        .dx_off = -24,
+        .dy_off = 0,
+        .mesh_a_v = 0x4ED8,
+        .mesh_a_f = 0x63B2,
+        .mesh_b_v = 0x4A00,
+        .mesh_b_f = 0x5E5E,
+        .extra_dx = -150,
+        .extra_dy = 0,
+        .extra_dz = -500,
+    },
 };
 
-// 4 morph formations for the 5 cubes (matching 10c_part multi-cube morphing choreography)
-const FORMATIONS = [4][NUM_CUBES][3]i32{
-    // 0: Cross
-    .{ .{ 0, 0, 0 }, .{ -56, 0, 0 }, .{ 56, 0, 0 }, .{ 0, -56, 0 }, .{ 0, 56, 0 } },
-    // 1: 3D Star / Octahedron arms
-    .{ .{ 0, 0, 0 }, .{ -54, -26, 26 }, .{ 54, 26, -26 }, .{ 0, -54, -36 }, .{ 0, 54, 36 } },
-    // 2: Vertical DNA / Tower
-    .{ .{ 0, -84, 0 }, .{ 28, -42, 24 }, .{ -28, 0, -24 }, .{ 28, 42, 24 }, .{ 0, 84, 0 } },
-    // 3: Compact Pentagon Ring
-    .{ .{ 0, -56, 0 }, .{ 53, -17, 16 }, .{ 33, 45, -16 }, .{ -33, 45, 16 }, .{ -53, -17, -16 } },
+const RoomQuad = struct {
+    idx: [4]u16,
+    z: i32,
+    checker: i32,
 };
 
-const QuadDraw = struct {
+const LampQuad = struct {
     x: [4]i32,
     y: [4]i32,
-    c: [4]i32,
     z: i32,
+    col: u32,
 };
+
+const Mat3 = struct {
+    m: [9]i32, // Q8 fixed-point 3x3 rotation matrix
+};
+
+inline fn readU16BE(off: usize) u16 {
+    return std.mem.readInt(u16, DATA11A[off..][0..2], .big);
+}
+inline fn readI16BE(off: usize) i16 {
+    return std.mem.readInt(i16, DATA11A[off..][0..2], .big);
+}
+inline fn readU32BE(off: usize) u32 {
+    return std.mem.readInt(u32, DATA11A[off..][0..4], .big);
+}
+
+fn isqrt(v_in: i64) i32 {
+    if (v_in <= 0) return 0;
+    const u: u64 = @intCast(v_in);
+    return @intCast(std.math.sqrt(u));
+}
+
+fn agaHiLoToRgb(hi: u16, lo: u16) u32 {
+    const r: u32 = (((hi >> 8) & 0xF) << 4) | ((lo >> 8) & 0xF);
+    const g: u32 = (((hi >> 4) & 0xF) << 4) | ((lo >> 4) & 0xF);
+    const b: u32 = ((hi & 0xF) << 4) | (lo & 0xF);
+    return 0xFF00_0000 | (r << 16) | (g << 8) | b;
+}
+
+/// Exact 68k zero-multiply 3x3 rotation matrix from `10c_part @ 0x3b44..0x3c44`
+fn buildCameraMat(rx_in: i32, ry_in: i32, rz_in: i32) Mat3 {
+    // 68k indices are byte offsets into 2048-entry i16 table (so word index = val >> 1)
+    const d0: i32 = (rx_in >> 1) & 0x7FF;
+    const d1: i32 = (ry_in >> 1) & 0x7FF;
+    const d2: i32 = (rz_in >> 1) & 0x7FF;
+
+    const sx: i32 = fixed.sinQ8(d0);
+    const cx: i32 = fixed.cosQ8(d0);
+    const sy: i32 = fixed.sinQ8(d1);
+    const cy: i32 = fixed.cosQ8(d1);
+    const sz: i32 = fixed.sinQ8(d2);
+    const cz: i32 = fixed.cosQ8(d2);
+
+    // Exact trig-identity expansion matching 0x3b9e..0x3c42 (Euler X, Y, Z)
+    const r00 = (cy * cz) >> 8;
+    const r01 = (-cy * sz) >> 8;
+    const r02 = -sy;
+
+    const r10 = (((sx * sy) >> 8) * cz + cx * sz) >> 8;
+    const r11 = (((-sx * sy) >> 8) * sz + cx * cz) >> 8;
+    const r12 = (sx * cy) >> 8;
+
+    const r20 = (((cx * sy) >> 8) * cz - sx * sz) >> 8;
+    const r21 = (((-cx * sy) >> 8) * sz - sx * cz) >> 8;
+    const r22 = (cx * cy) >> 8;
+
+    return .{ .m = .{ r00, r01, r02, r10, r11, r12, r20, r21, r22 } };
+}
 
 pub const Part11Morph = struct {
     pal11a: [32]u32,
+    lamp_pal: [32]u32,
     pal11b: [32]u32,
+
+    // Pre-rendered static Gouraud checkerboard room backdrop for current scene + composite canvas
+    room_bg: [SRC_W * SRC_H]u32,
     canvas: [SRC_W * SRC_H]u32,
+
+    // Mutable runtime state for the 14 rig ops of the active scene
+    scene_idx: usize = 0,
+    cam_mat: Mat3 = .{ .m = .{ 256, 0, 0, 0, 256, 0, 0, 0, 256 } },
+    rig_ptrs: [14]usize = @splat(0),
+    rig_ops: [14]u32 = @splat(0),
+    spline_frames: [14]u16 = @splat(0),
+    scene_done: bool = false,
+
+    // Live lamp node workspace (`a4` @ 0x869c in 68k, stored as i16 words)
+    nodes: [MAX_NODES_WORDS]i16 = @splat(0),
+    last_op4_cross: [3]i32 = .{ 0, 128, 0 },
 
     vbl: u32 = 0,
     is_sphere_phase: bool = false,
-    rot_x: u16 = 0,
-    rot_y: u16 = 0,
-    rot_z: u16 = 0,
     sphere_u: i32 = 0,
     sphere_v: i32 = 0,
 
@@ -78,7 +207,14 @@ pub const Part11Morph = struct {
             const rgb = std.mem.readInt(u32, PAL11A_RAW[i * 4 ..][0..4], .little);
             self.pal11a[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
         }
-        // Build 32-shade 11B textured sphere palette: 4 texture levels x 8 Phong shades
+        // Extract exact 32-shade warm brown-to-cream Luxo lamp palette from `10c_part @ 0x94e8`
+        for (0..32) |i| {
+            const w = readU32BE(0x94E8 + i * 4);
+            const hi: u16 = @truncate(w >> 16);
+            const lo: u16 = @truncate(w & 0xFFFF);
+            self.lamp_pal[i] = agaHiLoToRgb(hi, lo);
+        }
+        // Part 11B textured sphere palette
         for (0..4) |tex_v| {
             for (0..8) |shade| {
                 const idx = tex_v * 8 + shade;
@@ -87,7 +223,7 @@ pub const Part11Morph = struct {
             }
         }
 
-        // Precompute spherical equirectangular UV projection matching the exact 256x208 Phong map
+        // Precompute spherical equirectangular UV projection for Part 11B
         for (0..208) |y| {
             const fy: f32 = (@as(f32, @floatFromInt(y)) - 104.0) / 96.0;
             for (0..256) |x| {
@@ -96,7 +232,7 @@ pub const Part11Morph = struct {
                 const off = y * 256 + x;
                 if (r2 < 0.999) {
                     const fz = @sqrt(1.0 - r2);
-                    const lon = std.math.atan2(fx, fz); // [-pi/2..pi/2]
+                    const lon = std.math.atan2(fx, fz);
                     const lat = std.math.asin(std.math.clamp(fy, -1.0, 1.0));
                     const ui: i32 = @intFromFloat((lon / 3.14159265 + 1.0) * 128.0);
                     const vi: i32 = @intFromFloat((lat / 3.14159265 + 0.5) * 256.0);
@@ -115,126 +251,98 @@ pub const Part11Morph = struct {
     pub fn reset(self: *Part11Morph) void {
         self.vbl = 0;
         self.is_sphere_phase = false;
-        self.rot_x = 0;
-        self.rot_y = 0;
-        self.rot_z = 0;
         self.sphere_u = 0;
         self.sphere_v = 0;
-        @memset(&self.canvas, self.pal11a[0]);
+        self.loadScene(0);
     }
 
-    pub fn stepVbl(self: *Part11Morph, sync_word: u16) void {
-        self.vbl += 1;
-        // Exact handoff from 10c_part -> 10d_decrunched at `$1C:3C` (10d @ 0x001c)
-        self.is_sphere_phase = (sync_word >= 0x1C3C);
+    fn loadScene(self: *Part11Morph, idx: usize) void {
+        self.scene_idx = idx % 3;
+        const sc = SCENES[self.scene_idx];
+        self.cam_mat = buildCameraMat(sc.rx, sc.ry, sc.rz);
+        self.scene_done = false;
+        @memset(&self.nodes, 0);
+        self.last_op4_cross = .{ 0, 128, 0 };
 
-        if (!self.is_sphere_phase) {
-            self.rot_x +%= 11;
-            self.rot_y +%= 15;
-            self.rot_z +%= 7;
-            self.renderMorphCubes();
-        } else {
-            self.sphere_u +%= 3;
-            self.sphere_v +%= 1;
-            self.renderTexturedSphere();
+        // Load exact 14 rig op pointers from 10c_part scene table
+        for (0..14) |k| {
+            self.rig_ptrs[k] = readU32BE(sc.rig_table + k * 8);
+            self.rig_ops[k] = readU32BE(sc.rig_table + k * 8 + 4);
+            self.spline_frames[k] = 0;
         }
+
+        // Render the exact Gouraud-shaded checkerboard 3D room/staircase backdrop once for this scene
+        @memset(&self.room_bg, self.pal11a[0]);
+        self.renderRoomMesh(sc.mesh_a_v, sc.mesh_a_f, sc.focal, sc.dx_off, sc.dy_off, sc.extra_dx, sc.extra_dy, sc.extra_dz);
+        if (sc.mesh_b_v) |mv| {
+            if (sc.mesh_b_f) |mf| {
+                self.renderRoomMesh(mv, mf, sc.focal, sc.dx_off, sc.dy_off, 0, 0, 0);
+            }
+        }
+        @memcpy(&self.canvas, &self.room_bg);
     }
 
-    fn renderMorphCubes(self: *Part11Morph) void {
-        @memset(&self.canvas, self.pal11a[0]);
+    fn renderRoomMesh(
+        self: *Part11Morph,
+        voff: usize,
+        foff: usize,
+        focal: i32,
+        dx_off: i32,
+        dy_off: i32,
+        tx: i32,
+        ty: i32,
+        tz: i32,
+    ) void {
+        const nv: usize = @min(MAX_ROOM_VERTS, @as(usize, readU32BE(voff)) + 1);
+        const nf_raw: usize = @as(usize, readU32BE(foff)) + 1;
+        const nq: usize = @min(MAX_ROOM_QUADS, nf_raw / 2);
 
-        // Smooth morph interpolation between the 4 formations every 256 VBLs
-        const f0: usize = (self.vbl >> 8) & 3;
-        const f1: usize = (f0 + 1) & 3;
-        const local_t: i32 = @intCast(self.vbl & 255);
-        // Hold for 128 VBLs, then smoothstep morph over 128 VBLs
-        const blend: i32 = if (local_t < 128)
-            0
-        else blk: {
-            const u = local_t - 128;
-            break :blk (u * u * (384 - 2 * u)) >> 14; // 0..256
-        };
-        const inv_blend: i32 = 256 - blend;
+        var sx: [MAX_ROOM_VERTS]i32 = undefined;
+        var sy: [MAX_ROOM_VERTS]i32 = undefined;
+        var rx_arr: [MAX_ROOM_VERTS]i32 = undefined;
+        var ry_arr: [MAX_ROOM_VERTS]i32 = undefined;
+        var rz_arr: [MAX_ROOM_VERTS]i32 = undefined;
 
-        const ax: i32 = @intCast(self.rot_x & 0x7FF);
-        const ay: i32 = @intCast(self.rot_y & 0x7FF);
-        const az: i32 = @intCast(self.rot_z & 0x7FF);
-        const sx: i32 = fixed.sinQ8(ax);
-        const cx: i32 = fixed.cosQ8(ax);
-        const sy: i32 = fixed.sinQ8(ay);
-        const cy: i32 = fixed.cosQ8(ay);
-        const sz: i32 = fixed.sinQ8(az);
-        const cz: i32 = fixed.cosQ8(az);
+        const m = self.cam_mat.m;
+        const cx_scr: i32 = 160 + dx_off;
+        const cy_scr: i32 = 128 + dy_off;
 
-        var px: [NUM_VERTS]i32 = undefined;
-        var py: [NUM_VERTS]i32 = undefined;
-        var pz: [NUM_VERTS]i32 = undefined;
-        var pcol: [NUM_VERTS]i32 = undefined;
+        // Exact 0x34f2 prescale (`* 0x164 >> 8`, `y += 0x46`) + 0x3c7a camera transform
+        for (0..nv) |i| {
+            const x0: i32 = ((@as(i32, readI16BE(voff + 4 + i * 6)) * 0x164) >> 8) + tx;
+            const y0: i32 = ((@as(i32, readI16BE(voff + 4 + i * 6 + 2)) * 0x164) >> 8) + 0x46 + ty;
+            const z0: i32 = ((@as(i32, readI16BE(voff + 4 + i * 6 + 4)) * 0x164) >> 8) + tz;
 
-        for (0..NUM_CUBES) |ci| {
-            const ox = (FORMATIONS[f0][ci][0] * inv_blend + FORMATIONS[f1][ci][0] * blend) >> 8;
-            const oy = (FORMATIONS[f0][ci][1] * inv_blend + FORMATIONS[f1][ci][1] * blend) >> 8;
-            const oz = (FORMATIONS[f0][ci][2] * inv_blend + FORMATIONS[f1][ci][2] * blend) >> 8;
+            const xr = (x0 * m[0] + y0 * m[1] + z0 * m[2]) >> 8;
+            const yr = (x0 * m[3] + y0 * m[4] + z0 * m[5]) >> 8;
+            const zr = (x0 * m[6] + y0 * m[7] + z0 * m[8]) >> 8;
 
-            // Subtle per-cube twist during morph
-            const twist: i32 = @intCast(((self.rot_y *% (ci + 1)) >> 1) & 0x7FF);
-            const st: i32 = fixed.sinQ8(twist);
-            const ct: i32 = fixed.cosQ8(twist);
+            rx_arr[i] = xr;
+            ry_arr[i] = yr;
+            rz_arr[i] = zr;
 
-            for (0..8) |vi| {
-                const lx0 = CUBE_VERTS[vi][0];
-                const ly0 = CUBE_VERTS[vi][1];
-                const lz0 = CUBE_VERTS[vi][2];
-
-                const lx = ((lx0 * ct - lz0 * st) >> 8) + ox;
-                const ly = ly0 + oy;
-                const lz = ((lx0 * st + lz0 * ct) >> 8) + oz;
-
-                // World 3D rotation
-                const x1 = (lx * cy + lz * sy) >> 8;
-                const z1 = (lz * cy - lx * sy) >> 8;
-                const y2 = (ly * cx - z1 * sx) >> 8;
-                const z2 = (ly * sx + z1 * cx) >> 8;
-                const x3 = (x1 * cz - y2 * sz) >> 8;
-                const y3 = (x1 * sz + y2 * cz) >> 8;
-
-                const idx = ci * 8 + vi;
-                const denom = z2 + 340;
-                px[idx] = 160 + @divTrunc(x3 * 270, denom);
-                py[idx] = 128 + @divTrunc(y3 * 270, denom);
-                pz[idx] = z2;
-
-                // Directional vertex Gouraud shade (light from upper-left-front)
-                const dot = (-x3 * 120 - y3 * 140 - z2 * 180) >> 10;
-                pcol[idx] = std.math.clamp(16 + dot, 2, 31);
-            }
+            const denom = @max(64, zr + 0x5DC);
+            sx[i] = cx_scr + @divTrunc(xr * focal, denom);
+            sy[i] = cy_scr + @divTrunc(yr * focal, denom);
         }
 
-        var quads: [NUM_QUADS]QuadDraw = undefined;
-        var qcount: usize = 0;
-
-        for (0..NUM_CUBES) |ci| {
-            const base = ci * 8;
-            for (CUBE_QUADS) |q| {
-                const v0 = base + q[0];
-                const v1 = base + q[1];
-                const v2 = base + q[2];
-                const v3 = base + q[3];
-                const cross = (px[v1] - px[v0]) * (py[v2] - py[v0]) - (py[v1] - py[v0]) * (px[v2] - px[v0]);
-                if (cross <= 0) continue;
-                quads[qcount] = .{
-                    .x = .{ px[v0], px[v1], px[v2], px[v3] },
-                    .y = .{ py[v0], py[v1], py[v2], py[v3] },
-                    .c = .{ pcol[v0], pcol[v1], pcol[v2], pcol[v3] },
-                    .z = pz[v0] + pz[v1] + pz[v2] + pz[v3],
-                };
-                qcount += 1;
-            }
+        // Gather quads and Z-sort back-to-front (exact 0x358a..0x3660)
+        var quads: [MAX_ROOM_QUADS]RoomQuad = undefined;
+        for (0..nq) |qi| {
+            const q0 = readU16BE(foff + 4 + qi * 8);
+            const q1 = readU16BE(foff + 4 + qi * 8 + 2);
+            const q2 = readU16BE(foff + 4 + qi * 8 + 4);
+            const q3 = readU16BE(foff + 4 + qi * 8 + 6);
+            const avg_z = (rz_arr[q0] + rz_arr[q1] + rz_arr[q2] + rz_arr[q3]) >> 2;
+            quads[qi] = .{
+                .idx = .{ q0, q1, q2, q3 },
+                .z = avg_z,
+                .checker = if ((qi & 1) != 0) 4 else 0, // exact 0x36f8 `andi.w #4, d0` checkerboard tint!
+            };
         }
 
-        // Painter's sort back-to-front (largest Z first)
         var i: usize = 1;
-        while (i < qcount) : (i += 1) {
+        while (i < nq) : (i += 1) {
             const key = quads[i];
             var j = i;
             while (j > 0 and quads[j - 1].z < key.z) : (j -= 1) {
@@ -243,13 +351,379 @@ pub const Part11Morph = struct {
             quads[j] = key;
         }
 
-        for (quads[0..qcount]) |q| {
-            self.drawGouraudTri(q.x[0], q.y[0], q.c[0], q.x[1], q.y[1], q.c[1], q.x[2], q.y[2], q.c[2]);
-            self.drawGouraudTri(q.x[0], q.y[0], q.c[0], q.x[2], q.y[2], q.c[2], q.x[3], q.y[3], q.c[3]);
+        // Exact 0x36c8..0x3734 Gouraud checkerboard quad lighting
+        for (quads[0..nq]) |q| {
+            const v0 = q.idx[0];
+            const v1 = q.idx[1];
+            const v2 = q.idx[2];
+            const v3 = q.idx[3];
+
+            // 2D view-space face cross product -> facing brightness
+            const dx1 = rx_arr[v1] - rx_arr[v0];
+            const dy1 = ry_arr[v1] - ry_arr[v0];
+            const dx2 = rx_arr[v3] - rx_arr[v0];
+            const dy2 = ry_arr[v3] - ry_arr[v0];
+            const area_abs: i32 = @intCast(@abs(dx1 * dy2 - dy1 * dx2));
+            const base_shade: i32 = @divTrunc(area_abs * 15, 4450) + 12 + q.checker;
+
+            var vc: [4]i32 = undefined;
+            for (0..4) |k| {
+                const vi = q.idx[k];
+                const r2: i32 = (rx_arr[vi] * rx_arr[vi] + ry_arr[vi] * ry_arr[vi] + rz_arr[vi] * rz_arr[vi]) >> 14;
+                const vig: i32 = @max(0, 32 - r2);
+                vc[k] = std.math.clamp((base_shade * vig) >> 5, 1, 31);
+            }
+
+            self.drawGouraudTri(&self.room_bg, sx[v0], sy[v0], vc[0], sx[v1], sy[v1], vc[1], sx[v2], sy[v2], vc[2]);
+            self.drawGouraudTri(&self.room_bg, sx[v0], sy[v0], vc[0], sx[v2], sy[v2], vc[2], sx[v3], sy[v3], vc[3]);
         }
     }
 
-    fn drawGouraudTri(self: *Part11Morph, x0_in: i32, y0_in: i32, c0_in: i32, x1_in: i32, y1_in: i32, c1_in: i32, x2_in: i32, y2_in: i32, c2_in: i32) void {
+    inline fn getNode(self: *const Part11Morph, byte_off: usize) [3]i32 {
+        const wi = byte_off >> 1;
+        return .{ self.nodes[wi], self.nodes[wi + 1], self.nodes[wi + 2] };
+    }
+    inline fn setNode(self: *Part11Morph, byte_off: usize, v: [3]i32) void {
+        const wi = byte_off >> 1;
+        self.nodes[wi] = @truncate(v[0]);
+        self.nodes[wi + 1] = @truncate(v[1]);
+        self.nodes[wi + 2] = @truncate(v[2]);
+    }
+
+    /// Executes the exact 6-opcode Luxo Lamp IK + Cubic Bézier Rig VM (`10c_part @ 0x2a32..0x3028`)
+    fn stepLampRig(self: *Part11Morph) void {
+        for (0..14) |k| {
+            const ptr = self.rig_ptrs[k];
+            switch (self.rig_ops[k]) {
+                0 => {
+                    // Exact Cubic Bézier spline evaluation (`0x2f9e..0x3028` + `0x288c` control-pt conversion)
+                    var cur = ptr;
+                    while (true) {
+                        if (readU16BE(cur) == 0x8888) {
+                            self.scene_done = true;
+                            break;
+                        }
+                        const dur = readU16BE(cur + 2);
+                        if (self.spline_frames[k] >= dur) {
+                            cur += 0x1E;
+                            self.rig_ptrs[k] = cur;
+                            self.spline_frames[k] = 0;
+                            continue;
+                        }
+                        const fr = self.spline_frames[k];
+                        self.spline_frames[k] = fr + 1;
+
+                        const t_idx: usize = @min(255, @divTrunc(@as(usize, fr) * 256, @max(@as(usize, 1), dur)));
+                        const b_off = 0x8A5A + t_idx * 8;
+                        const w0: i32 = readI16BE(b_off);
+                        const w1: i32 = readI16BE(b_off + 2);
+                        const w2: i32 = readI16BE(b_off + 4);
+                        const w3: i32 = readI16BE(b_off + 6);
+
+                        // Exact 0x288c pre-pass: c0 = p0, c1 = p0 + t0, c2 = p1 - t1, c3 = p1
+                        const p0 = [3]i32{ readI16BE(cur + 6), readI16BE(cur + 8), readI16BE(cur + 10) };
+                        const t0 = [3]i32{ readI16BE(cur + 12), readI16BE(cur + 14), readI16BE(cur + 16) };
+                        const t1 = [3]i32{ readI16BE(cur + 18), readI16BE(cur + 20), readI16BE(cur + 22) };
+                        const p1 = [3]i32{ readI16BE(cur + 24), readI16BE(cur + 26), readI16BE(cur + 28) };
+
+                        const c1 = [3]i32{ p0[0] + t0[0], p0[1] + t0[1], p0[2] + t0[2] };
+                        const c2 = [3]i32{ p1[0] - t1[0], p1[1] - t1[1], p1[2] - t1[2] };
+
+                        const out = [3]i32{
+                            (p0[0] * w0 + c1[0] * w1 + c2[0] * w2 + p1[0] * w3) >> 15,
+                            (p0[1] * w0 + c1[1] * w1 + c2[1] * w2 + p1[1] * w3) >> 15,
+                            (p0[2] * w0 + c1[2] * w1 + c2[2] * w2 + p1[2] * w3) >> 15,
+                        };
+                        const dst_off: usize = readU16BE(cur + 4);
+                        self.setNode(dst_off, out);
+                        break;
+                    }
+                },
+                1 => {
+                    // Exact 2-bone circle-intersection elbow IK (`0x2ed4..0x2f62`)
+                    const off0: usize = readU16BE(ptr);
+                    const off1: usize = readU16BE(ptr + 2);
+                    const l2_sq: i64 = readI16BE(ptr + 4);
+                    const l1_sq: i64 = readI16BE(ptr + 6);
+                    const dst: usize = readU16BE(ptr + 8);
+
+                    const p0 = self.getNode(off0);
+                    const p1 = self.getNode(off1);
+                    const dx: i64 = p1[0] - p0[0];
+                    const dy: i64 = p1[1] - p0[1];
+                    const d2: i64 = @max(1, dx * dx + dy * dy);
+                    const d5: i64 = l1_sq - l2_sq + d2;
+                    const two_d2: i64 = d2 * 2;
+
+                    const mx: i32 = @intCast(p0[0] + @divTrunc(dx * d5, two_d2));
+                    const my: i32 = @intCast(p0[1] + @divTrunc(dy * d5, two_d2));
+                    const dist: i64 = @max(1, isqrt(d2));
+                    const h2: i64 = @max(0, l1_sq - @divTrunc(d5 * d5, two_d2 * 2));
+                    const h: i64 = isqrt(h2);
+
+                    const ex: i32 = @intCast(mx + @divTrunc(dy * h, dist));
+                    const ey: i32 = @intCast(my + @divTrunc(-dx * h, dist));
+                    self.setNode(dst, .{ ex, ey, p0[2] });
+                },
+                2 => {
+                    // Exact orthonormal basis frame + cuboid local-to-world transform (`0x2ade..0x2cb0`)
+                    const orig_off: usize = readU16BE(ptr);
+                    const v_off: usize = readU16BE(ptr + 2);
+                    const v_cnt: usize = @as(usize, readU16BE(ptr + 4)) + 1;
+                    const u_off: usize = readU16BE(ptr + 6);
+                    const u_ref: i16 = readI16BE(ptr + 8);
+                    const v1_off: usize = readU16BE(ptr + 10);
+                    const v1_ref: i16 = readI16BE(ptr + 12);
+
+                    var u = self.getNode(u_off);
+                    if (u_ref >= 0) {
+                        const r = self.getNode(@intCast(u_ref));
+                        u = .{ u[0] - r[0], u[1] - r[1], u[2] - r[2] };
+                    }
+                    var v1 = self.getNode(v1_off);
+                    if (v1_ref >= 0) {
+                        const r = self.getNode(@intCast(v1_ref));
+                        v1 = .{ v1[0] - r[0], v1[1] - r[1], v1[2] - r[2] };
+                    }
+
+                    const u_len = @max(1, isqrt(@as(i64, u[0]) * u[0] + @as(i64, u[1]) * u[1] + @as(i64, u[2]) * u[2]));
+                    u = .{ @divTrunc(u[0] * 128, u_len), @divTrunc(u[1] * 128, u_len), @divTrunc(u[2] * 128, u_len) };
+                    self.setNode(u_off, u);
+
+                    // Cross W = normalize(u x v1)
+                    var w = [3]i32{
+                        u[1] * v1[2] - u[2] * v1[1],
+                        u[2] * v1[0] - u[0] * v1[2],
+                        u[0] * v1[1] - u[1] * v1[0],
+                    };
+                    const w_len = @max(1, isqrt(@as(i64, w[0]) * w[0] + @as(i64, w[1]) * w[1] + @as(i64, w[2]) * w[2]));
+                    w = .{ @divTrunc(w[0] * 128, w_len), @divTrunc(w[1] * 128, w_len), @divTrunc(w[2] * 128, w_len) };
+                    self.setNode(v1_off, w);
+
+                    // Third orthogonal axis T = (u x w) >> 7
+                    const t = [3]i32{
+                        (u[1] * w[2] - u[2] * w[1]) >> 7,
+                        (u[2] * w[0] - u[0] * w[2]) >> 7,
+                        (u[0] * w[1] - u[1] * w[0]) >> 7,
+                    };
+
+                    const orig = self.getNode(orig_off);
+                    for (0..v_cnt) |vi| {
+                        const bo = v_off + vi * 6;
+                        const lx: i32 = readI16BE(0x302A + bo);
+                        const ly: i32 = readI16BE(0x302A + bo + 2);
+                        const lz: i32 = readI16BE(0x302A + bo + 4);
+                        const wx = orig[0] + ((lx * u[0] + ly * w[0] + lz * t[0]) >> 7);
+                        const wy = orig[1] + ((lx * u[1] + ly * w[1] + lz * t[1]) >> 7);
+                        const wz = orig[2] + ((lx * u[2] + ly * w[2] + lz * t[2]) >> 7);
+                        self.setNode(bo, .{ wx, wy, wz });
+                    }
+                },
+                3 => {
+                    // Exact copy static lamp nodes from `0x302a` (`0x2aac..0x2adc`)
+                    var p = ptr;
+                    while (readU16BE(p) != 0x8888) : (p += 4) {
+                        const src: usize = readU16BE(p);
+                        const dst_raw: u16 = readU16BE(p + 2);
+                        const dst: usize = if (dst_raw == 0xFFFF) src else dst_raw;
+                        const v = [3]i32{
+                            readI16BE(0x302A + src),
+                            readI16BE(0x302A + src + 2),
+                            readI16BE(0x302A + src + 4),
+                        };
+                        self.setNode(dst, v);
+                    }
+                },
+                4 => {
+                    // Exact world orientation transform on all 40 lamp vertices (`0x2cb2..0x2eaa`)
+                    const orig_off: usize = readU16BE(ptr);
+                    const u_off: usize = readU16BE(ptr + 2);
+                    const u_ref: i16 = readI16BE(ptr + 4);
+                    const v1_off: usize = readU16BE(ptr + 6);
+                    const v1_ref: i16 = readI16BE(ptr + 8);
+
+                    var u = self.getNode(u_off);
+                    if (u_ref >= 0) {
+                        const r = self.getNode(@intCast(u_ref));
+                        u = .{ u[0] - r[0], u[1] - r[1], u[2] - r[2] };
+                    }
+                    var v1 = self.getNode(v1_off);
+                    if (v1_ref >= 0) {
+                        const r = self.getNode(@intCast(v1_ref));
+                        v1 = .{ v1[0] - r[0], v1[1] - r[1], v1[2] - r[2] };
+                    }
+
+                    const u_len = @max(1, isqrt(@as(i64, u[0]) * u[0] + @as(i64, u[1]) * u[1] + @as(i64, u[2]) * u[2]));
+                    u = .{ @divTrunc(u[0] * 128, u_len), @divTrunc(u[1] * 128, u_len), @divTrunc(u[2] * 128, u_len) };
+
+                    var w = [3]i32{
+                        u[1] * v1[2] - u[2] * v1[1],
+                        u[2] * v1[0] - u[0] * v1[2],
+                        u[0] * v1[1] - u[1] * v1[0],
+                    };
+                    var w2: i64 = @as(i64, w[0]) * w[0] + @as(i64, w[1]) * w[1] + @as(i64, w[2]) * w[2];
+                    if (w2 == 0) {
+                        w = self.last_op4_cross;
+                        w2 = @max(1, @as(i64, w[0]) * w[0] + @as(i64, w[1]) * w[1] + @as(i64, w[2]) * w[2]);
+                    } else {
+                        self.last_op4_cross = w;
+                    }
+                    const w_len = @max(1, isqrt(w2));
+                    w = .{ @divTrunc(w[0] * 128, w_len), @divTrunc(w[1] * 128, w_len), @divTrunc(w[2] * 128, w_len) };
+
+                    const t = [3]i32{
+                        (u[1] * w[2] - u[2] * w[1]) >> 7,
+                        (u[2] * w[0] - u[0] * w[2]) >> 7,
+                        (u[0] * w[1] - u[1] * w[0]) >> 7,
+                    };
+
+                    const orig = self.getNode(orig_off);
+                    for (0..40) |vi| {
+                        const bo = 18 + vi * 6;
+                        const p = self.getNode(bo);
+                        const dx = p[0] - orig[0];
+                        const dy = p[1] - orig[1];
+                        const dz = p[2] - orig[2];
+                        const wx = orig[0] + ((dx * u[0] + dy * t[0] + dz * w[0]) >> 7);
+                        const wy = orig[1] + ((dx * u[1] + dy * t[1] + dz * w[1]) >> 7);
+                        const wz = orig[2] + ((dx * u[2] + dy * t[2] + dz * w[2]) >> 7);
+                        self.setNode(bo, .{ wx, wy, wz });
+                    }
+                },
+                5 => {
+                    // Exact X/Z offset add (`0x2a90..0x2aaa`)
+                    var p = ptr;
+                    while (readU16BE(p) != 0x8888) : (p += 4) {
+                        const src: usize = readU16BE(p);
+                        const dst: usize = readU16BE(p + 2);
+                        const s = self.getNode(src);
+                        var d = self.getNode(dst);
+                        d[0] += s[0];
+                        d[2] += s[2];
+                        self.setNode(dst, d);
+                    }
+                },
+                else => {},
+            }
+        }
+    }
+
+    fn renderLampOverlay(self: *Part11Morph) void {
+        @memcpy(&self.canvas, &self.room_bg);
+
+        const sc = SCENES[self.scene_idx];
+        const m = self.cam_mat.m;
+        const cx_scr: i32 = 160 + sc.dx_off;
+        const cy_scr: i32 = 128 + sc.dy_off;
+
+        // Project all 40 live lamp vertices (`nodes[18..258]`) through exact scene camera (`0x05a0..0x064c`)
+        var px: [40]i32 = undefined;
+        var py: [40]i32 = undefined;
+        var pz: [40]i32 = undefined;
+        var vx: [40]i32 = undefined;
+        var vy: [40]i32 = undefined;
+
+        for (0..40) |i| {
+            const p = self.getNode(18 + i * 6);
+            const xr = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2]) >> 8;
+            const yr = (p[0] * m[3] + p[1] * m[4] + p[2] * m[5]) >> 8;
+            const zr = (p[0] * m[6] + p[1] * m[7] + p[2] * m[8]) >> 8;
+
+            vx[i] = xr;
+            vy[i] = yr;
+            pz[i] = zr;
+            const denom = @max(64, zr + 0x5DC);
+            px[i] = cx_scr + @divTrunc(xr * sc.focal, denom);
+            py[i] = cy_scr + @divTrunc(yr * sc.focal, denom);
+        }
+
+        // Parse exact 5-group lamp face table @ 0x3d00 (`0x3244..0x32f4`)
+        var draw_list: [32]LampQuad = undefined;
+        var draw_cnt: usize = 0;
+
+        var foff: usize = 0x3D00;
+        while (draw_cnt < 32) {
+            const grp_cnt = readI16BE(foff);
+            foff += 2;
+            if (grp_cnt < 0) break;
+            var fi: i32 = 0;
+            while (fi <= grp_cnt) : (fi += 1) {
+                const v0: usize = readU16BE(foff + 2);
+                const v1: usize = readU16BE(foff + 4);
+                const v2: usize = readU16BE(foff + 6);
+                const v3: usize = readU16BE(foff + 8);
+                const norm_div: i32 = @max(1, @as(i32, readI16BE(foff + 12)));
+                foff += 16;
+
+                if (v0 >= 40 or v1 >= 40 or v2 >= 40 or v3 >= 40) continue;
+
+                // Exact backface cull (`0x3262..0x328a`)
+                const cross_scr = (px[v1] - px[v0]) * (py[v2] - py[v0]) - (py[v1] - py[v0]) * (px[v2] - px[v0]);
+                if (cross_scr >= 0) continue;
+
+                // Exact view-space face shade (`0x32a0..0x32e0`)
+                const cross_v = (vx[v1] - vx[v0]) * (vy[v2] - vy[v0]) - (vy[v1] - vy[v0]) * (vx[v2] - vx[v0]);
+                const shade_raw = @divTrunc(-cross_v * 31, norm_div);
+                const shade: usize = @intCast(std.math.clamp(shade_raw, 1, 31));
+
+                draw_list[draw_cnt] = .{
+                    .x = .{ px[v0], px[v1], px[v2], px[v3] },
+                    .y = .{ py[v0], py[v1], py[v2], py[v3] },
+                    .z = (pz[v0] + pz[v1] + pz[v2] + pz[v3]) >> 2,
+                    .col = self.lamp_pal[shade],
+                };
+                draw_cnt += 1;
+            }
+        }
+
+        // Painter's sort back-to-front across all 5 lamp segments
+        var i: usize = 1;
+        while (i < draw_cnt) : (i += 1) {
+            const key = draw_list[i];
+            var j = i;
+            while (j > 0 and draw_list[j - 1].z < key.z) : (j -= 1) {
+                draw_list[j] = draw_list[j - 1];
+            }
+            draw_list[j] = key;
+        }
+
+        for (draw_list[0..draw_cnt]) |q| {
+            self.drawFlatTri(q.x[0], q.y[0], q.x[1], q.y[1], q.x[2], q.y[2], q.col);
+            self.drawFlatTri(q.x[0], q.y[0], q.x[2], q.y[2], q.x[3], q.y[3], q.col);
+        }
+    }
+
+    pub fn stepVbl(self: *Part11Morph, sync_word: u16) void {
+        self.vbl += 1;
+        self.is_sphere_phase = (sync_word >= 0x1C3C);
+
+        if (!self.is_sphere_phase) {
+            self.stepLampRig();
+            if (self.scene_done) {
+                self.loadScene((self.scene_idx + 1) % 3);
+                self.stepLampRig();
+            }
+            self.renderLampOverlay();
+        } else {
+            self.sphere_u +%= 3;
+            self.sphere_v +%= 1;
+            self.renderTexturedSphere();
+        }
+    }
+
+    fn drawGouraudTri(
+        self: *const Part11Morph,
+        dst: *[SRC_W * SRC_H]u32,
+        x0_in: i32,
+        y0_in: i32,
+        c0_in: i32,
+        x1_in: i32,
+        y1_in: i32,
+        c1_in: i32,
+        x2_in: i32,
+        y2_in: i32,
+        c2_in: i32,
+    ) void {
         var x0 = x0_in;
         var y0 = y0_in;
         var c0 = c0_in;
@@ -314,7 +788,7 @@ pub const Part11Morph = struct {
             const span = @max(1, rx - lx);
             const cx0 = @max(0, lx);
             const cx1 = @min(@as(i32, SRC_W - 1), rx);
-            const row = self.canvas[@as(usize, @intCast(y)) * SRC_W ..][0..SRC_W];
+            const row = dst[@as(usize, @intCast(y)) * SRC_W ..][0..SRC_W];
 
             var x = cx0;
             while (x <= cx1) : (x += 1) {
@@ -324,9 +798,55 @@ pub const Part11Morph = struct {
         }
     }
 
+    fn drawFlatTri(self: *Part11Morph, x0_in: i32, y0_in: i32, x1_in: i32, y1_in: i32, x2_in: i32, y2_in: i32, col: u32) void {
+        var x0 = x0_in;
+        var y0 = y0_in;
+        var x1 = x1_in;
+        var y1 = y1_in;
+        var x2 = x2_in;
+        var y2 = y2_in;
+
+        if (y0 > y1) {
+            std.mem.swap(i32, &x0, &x1);
+            std.mem.swap(i32, &y0, &y1);
+        }
+        if (y1 > y2) {
+            std.mem.swap(i32, &x1, &x2);
+            std.mem.swap(i32, &y1, &y2);
+        }
+        if (y0 > y1) {
+            std.mem.swap(i32, &x0, &x1);
+            std.mem.swap(i32, &y0, &y1);
+        }
+        if (y0 == y2) return;
+
+        const y_start = @max(0, y0);
+        const y_end = @min(@as(i32, SRC_H - 1), y2);
+        const dy02 = y2 - y0;
+        const dy01 = y1 - y0;
+        const dy12 = y2 - y1;
+
+        var y = y_start;
+        while (y <= y_end) : (y += 1) {
+            const xa = x0 + @divTrunc((x2 - x0) * (y - y0), dy02);
+            const xb = if (y < y1 and dy01 > 0)
+                x0 + @divTrunc((x1 - x0) * (y - y0), dy01)
+            else if (dy12 > 0)
+                x1 + @divTrunc((x2 - x1) * (y - y1), dy12)
+            else
+                x1;
+
+            const lx = @max(0, @min(xa, xb));
+            const rx = @min(@as(i32, SRC_W - 1), @max(xa, xb));
+            if (lx <= rx) {
+                const row = self.canvas[@as(usize, @intCast(y)) * SRC_W ..][0..SRC_W];
+                @memset(row[@intCast(lx) .. @as(usize, @intCast(rx)) + 1], col);
+            }
+        }
+    }
+
     fn renderTexturedSphere(self: *Part11Morph) void {
         @memset(&self.canvas, 0xFF00_0000);
-        // Oscillating sphere center (exact 10d @ 0x00c6..0x00f0 sine motion)
         const ox_ang: i32 = @intCast((self.vbl * 5) & 0x7FF);
         const oy_ang: i32 = @intCast((self.vbl * 7) & 0x7FF);
         const cx_off: i32 = 32 + ((@as(i32, fixed.sinQ8(ox_ang)) * 24) >> 8);
@@ -368,7 +888,7 @@ pub const Part11Morph = struct {
     }
 };
 
-test "Part11Morph renders both 3D morphing quads and textured Phong sphere" {
+test "Part11Morph executes authentic Natural Motion Luxo lamp rig + checkerboard stairs" {
     const allocator = std.testing.allocator;
     const p11 = try allocator.create(Part11Morph);
     defer allocator.destroy(p11);
@@ -377,15 +897,15 @@ test "Part11Morph renders both 3D morphing quads and textured Phong sphere" {
     const fb = try allocator.alloc(u32, SRC_W * SRC_H);
     defer allocator.free(fb);
 
-    // Phase 11A: Gouraud morphing quads
-    for (0..15) |_| p11.stepVbl(0x1900);
+    // Phase 11A: Natural Motion hopping desk lamp + checkerboard staircase room
+    for (0..60) |_| p11.stepVbl(0x1900);
     p11.render(fb, SRC_W, SRC_H);
     try std.testing.expect(!p11.is_sphere_phase);
-    var lit_a: usize = 0;
+    var lit_room: usize = 0;
     for (fb) |px| if (px != p11.pal11a[0]) {
-        lit_a += 1;
+        lit_room += 1;
     };
-    try std.testing.expect(lit_a > 4000);
+    try std.testing.expect(lit_room > 40_000);
 
     // Phase 11B: Textured Phong sphere
     for (0..10) |_| p11.stepVbl(0x1D00);
@@ -395,5 +915,5 @@ test "Part11Morph renders both 3D morphing quads and textured Phong sphere" {
     for (fb) |px| if ((px & 0x00FF_FFFF) != 0) {
         lit_b += 1;
     };
-    try std.testing.expect(lit_b > 15000);
+    try std.testing.expect(lit_b > 15_000);
 }

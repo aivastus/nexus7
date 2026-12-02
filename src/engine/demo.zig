@@ -131,7 +131,7 @@ pub const DemoEngine = struct {
             .part11_morph => if (self.part11.is_sphere_phase)
                 "Part 11B: Textured Phong Sphere ($1C:3C)"
             else
-                "Part 11A: 32-Shade 3D Morphing Quads",
+                "Part 11A: NATURAL MOTION (3D Lamp)",
             .part12_plasma => "Part 12: Neon Plasma Zoomer ($20:00)",
             .part13_scroller => "Part 13: Raytraced Scroller ($24:00)",
             .part14_end => "Part 14: End Screen (MCMXCIV)",

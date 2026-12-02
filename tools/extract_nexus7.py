@@ -796,6 +796,10 @@ def main() -> None:
                 c11_hi[ci] = v
     p11a_pal = [aga_hilo_to_24(c11_hi[i], c11_lo[i]) for i in range(32)]
     (ASSETS_DIR / "part11a_palette.bin").write_bytes(struct.pack("<32I", *p11a_pal))
+    # Full 10c_part code/data segment (38,816 bytes): all 4 room/staircase meshes, 21 Bezier splines,
+    # 256-entry Bezier basis table, 40-vert lamp geometry, 30-face table, and 32-shade lamp palette
+    p11c_rel = struct.unpack(">I", p11c[:4])[0]
+    (ASSETS_DIR / "part11a_data.bin").write_bytes(p11c[4:p11c_rel])
 
     p11d = dec_10d
     # 256x256 2-bit texture @ 0xf758..0x1f758
