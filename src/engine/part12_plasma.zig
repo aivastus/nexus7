@@ -1,44 +1,43 @@
-//! Nexus 7 — Part 12: "PLASMA ZOOM" (Infinite Midpoint-Displacement RGB Fractal Zoomer)
+//! Nexus 7 — Part 12: "PLASMA ZOOM" (128×86 Midpoint-Displacement RGB Fractal Zoomer)
 //! (`13_part_0a2c8e.bin`, sync `$20:00` – `$23:3F`)
 //!
 //! Reverse-engineered directly from `13_part_0a2c8e.bin` (4,000 bytes):
-//!   - Full-screen 12-bit RGB recursive fractal plasma zoomer (`13_part @ 0x0582..0x06a0`):
-//!     continuously zooms an `80×64` RGB grid outward from center, filling newly opened
-//!     vertical seams with `7/16` left/right neighbor averaging + `(prng & col_a)` and
-//!     newly opened horizontal seams with `7/16` top/bottom averaging + `(prng & col_b)`
-//!   - Exact dual 16-entry RGB12 cross-fading color ramps (`13_part + 0x08d6` & `0x08f6`),
-//!     smoothly transitioning across 14 keyframes (128 VBLs/segment: black → purple/indigo
-//!     → crimson/magenta → gold → cyan → white → black)
-//!   - Exact top-left `"PLASMA / ZOOM"` 2×64px AGA sprite label (`13_part + 0x0ab0` &
-//!     `0x0cd0`) with solid `#000000` backdrop (`sv==3`), `#EBEBEB` foreground (`sv==1`),
-//!     and `#8F8F8F` anti-aliased edge (`sv==2`), sliding in from outside the left edge
-//!     and back out on the exact `0x00e0..0x0134` parabola
+//!   - Exact `128×86` Copper-chunky full-RGB grid (`0x0652/0x069a`: 4×32=128 cols,
+//!     `0x05dc`: 86 rows of 3 PAL scanlines each)
+//!   - Exact 10-step low-discrepancy subdivision schedule from `13_part + 0x0924`:
+//!     `[5, 2, 7, 0, 4, 8, 3, 1, 6, 9]` inserting 6 mirrored column pairs (`0x094e`:
+//!     stride 10) and 4 mirrored row pairs (`0x095c`: stride 10) every frame —
+//!     uniformly zooming the entire `128×86` fractal outward with zero center seam
+//!   - Exact `13_part @ 0x059a..0x0684` midpoint-displacement RGB fill:
+//!     `((c0 + c1) * 7) >> 4 + (prng & col_a/col_b) >> 2` across the 14 dual neon
+//!     cross-fading RGB12 ramps (`0x8d6` & `0x8f6`, 128 VBLs per segment)
+//!   - Exact top-left `"PLASMA / ZOOM"` 2×64px AGA sprite label (`0xab0` & `0xcd0`)
+//!     sliding in from outside the left edge to `hx = 34` and off-left at the end
 
 const std = @import("std");
 
 const RAMPS_RAW = @embedFile("part12_ramps.bin"); // 32 u32 LE (16 ramp A + 16 ramp B)
 const SPR_RAW = @embedFile("part12_sprites.bin"); // 128*32 u8 (0..3)
 
-pub const GRID_W: usize = 80;
-pub const GRID_H: usize = 64;
+// Exact 13_part Copper-chunky grid dimensions (`0x0652/0x069a` & `0x05dc`)
+pub const GRID_W: usize = 128;
+pub const GRID_H: usize = 86;
 const GRID_N: usize = GRID_W * GRID_H;
+
+// Exact 10-entry low-discrepancy subdivision offset table from `13_part @ 0x0924` & `0x093a`
+const PHASE_SEQ = [10]usize{ 5, 2, 7, 0, 4, 8, 3, 1, 6, 9 };
 
 pub const Part12Plasma = struct {
     ramp_a: [16]u32,
     ramp_b: [16]u32,
 
-    // Full-RGB fractal plasma grid (exact 12-bit RGB channels scaled 0..255)
     grid_r: [GRID_N]u8,
     grid_g: [GRID_N]u8,
     grid_b: [GRID_N]u8,
-    tmp_r: [GRID_N]u8,
-    tmp_g: [GRID_N]u8,
-    tmp_b: [GRID_N]u8,
 
     col_a: u32 = 0xFF00_0000,
     col_b: u32 = 0xFF00_0000,
     vbl: u32 = 0,
-    zoom_phase: u32 = 0,
     rng_a: u32 = 0x1357_9BDF,
     rng_b: u32 = 0x2468_ACE1,
     rng_c: u32 = 0x9E37_79B9,
@@ -55,11 +54,7 @@ pub const Part12Plasma = struct {
         @memset(&self.grid_r, 0);
         @memset(&self.grid_g, 0);
         @memset(&self.grid_b, 0);
-        @memset(&self.tmp_r, 0);
-        @memset(&self.tmp_g, 0);
-        @memset(&self.tmp_b, 0);
         self.vbl = 0;
-        self.zoom_phase = 0;
         self.col_a = self.ramp_a[0];
         self.col_b = self.ramp_b[0];
         self.rng_a = 0x1357_9BDF;
@@ -91,33 +86,29 @@ pub const Part12Plasma = struct {
         return @intCast(@min(@as(u32, 255), decayed + inject));
     }
 
-    fn splitColumns(self: *Part12Plasma, split_col_dist: usize) void {
-        // Expand columns symmetrically outward from center (GRID_W / 2) at distance `split_col_dist`,
-        // filling the two newly opened vertical seams using `col_a` (exact 13_part @ 0x0588)
-        const mid: usize = GRID_W / 2;
+    fn splitColumnPair(self: *Part12Plasma, dist: usize) void {
+        const mid: usize = GRID_W / 2; // 64
         const ma_r: u32 = (self.col_a >> 16) & 0xFF;
         const ma_g: u32 = (self.col_a >> 8) & 0xFF;
         const ma_b: u32 = self.col_a & 0xFF;
 
-        const r_seam: usize = @min(GRID_W - 2, mid + split_col_dist);
-        const l_seam: usize = if (mid > split_col_dist + 1) mid - split_col_dist else 1;
+        const r_seam: usize = @min(GRID_W - 2, mid + dist);
+        const l_seam: usize = if (mid > dist + 1) mid - 1 - dist else 1;
 
         for (0..GRID_H) |y| {
             const row = y * GRID_W;
-            // Shift right half outward from r_seam -> GRID_W-1
+
             var x: usize = GRID_W - 1;
             while (x > r_seam) : (x -= 1) {
                 self.grid_r[row + x] = self.grid_r[row + x - 1];
                 self.grid_g[row + x] = self.grid_g[row + x - 1];
                 self.grid_b[row + x] = self.grid_b[row + x - 1];
             }
-            // Fill right seam via exact midpoint-displacement + col_a injection
             const rn1 = self.nextRng();
             self.grid_r[row + r_seam] = plasmaBlend(self.grid_r[row + r_seam - 1], self.grid_r[row + r_seam + 1], ma_r, rn1);
             self.grid_g[row + r_seam] = plasmaBlend(self.grid_g[row + r_seam - 1], self.grid_g[row + r_seam + 1], ma_g, rn1 >> 8);
             self.grid_b[row + r_seam] = plasmaBlend(self.grid_b[row + r_seam - 1], self.grid_b[row + r_seam + 1], ma_b, rn1 >> 16);
 
-            // Shift left half outward from l_seam -> 0
             x = 0;
             while (x < l_seam) : (x += 1) {
                 self.grid_r[row + x] = self.grid_r[row + x + 1];
@@ -131,18 +122,15 @@ pub const Part12Plasma = struct {
         }
     }
 
-    fn splitRows(self: *Part12Plasma, split_row_dist: usize) void {
-        // Expand rows symmetrically outward from center (GRID_H / 2) at distance `split_row_dist`,
-        // filling the two newly opened horizontal seams using `col_b` (exact 13_part @ 0x064c)
-        const mid: usize = GRID_H / 2;
+    fn splitRowPair(self: *Part12Plasma, dist: usize) void {
+        const mid: usize = GRID_H / 2; // 43
         const mb_r: u32 = (self.col_b >> 16) & 0xFF;
         const mb_g: u32 = (self.col_b >> 8) & 0xFF;
         const mb_b: u32 = self.col_b & 0xFF;
 
-        const b_seam: usize = @min(GRID_H - 2, mid + split_row_dist);
-        const t_seam: usize = if (mid > split_row_dist + 1) mid - split_row_dist else 1;
+        const b_seam: usize = @min(GRID_H - 2, mid + dist);
+        const t_seam: usize = if (mid > dist + 1) mid - 1 - dist else 1;
 
-        // Shift bottom half outward from b_seam -> GRID_H-1
         var y: usize = GRID_H - 1;
         while (y > b_seam) : (y -= 1) {
             const dst = y * GRID_W;
@@ -160,7 +148,6 @@ pub const Part12Plasma = struct {
             self.grid_b[b_seam * GRID_W + x] = plasmaBlend(self.grid_b[up], self.grid_b[dn], mb_b, rn >> 16);
         }
 
-        // Shift top half outward from t_seam -> 0
         y = 0;
         while (y < t_seam) : (y += 1) {
             const dst = y * GRID_W;
@@ -183,31 +170,31 @@ pub const Part12Plasma = struct {
         self.vbl += 1;
 
         // Exact 128-VBL cross-fade across the 14-step dual neon ramps (13_part @ 0x017a..0x01fa)
-        // Start slightly into ramp 0->1 so deep violet/purple blooms immediately just like Amiga!
-        const t_ramp = self.vbl + 40;
-        const seg: usize = @min(14, t_ramp >> 7);
-        const frac: u32 = t_ramp & 127;
+        const seg: usize = @min(14, self.vbl >> 7);
+        const frac: u32 = self.vbl & 127;
         self.col_a = lerpColor(self.ramp_a[seg], self.ramp_a[seg + 1], frac);
         self.col_b = lerpColor(self.ramp_b[seg], self.ramp_b[seg + 1], frac);
 
-        // Exact 10-step cyclic seam-insertion sequence (matching 13_part @ 0x020e..0x0232 cyclic tables!)
-        // Opens multiple evenly spaced vertical & horizontal fractal seams per frame so the
-        // entire screen smoothly zooms infinitely outward with rich recursive RGB plasma clouds!
-        const col_offsets = [10]usize{ 1, 13, 5, 25, 9, 19, 3, 29, 15, 7 };
-        const row_offsets = [10]usize{ 1, 11, 4, 21, 7, 15, 2, 24, 12, 6 };
+        // Exact 13_part @ 0x0924..0x0964: 6 evenly-spaced column pairs + 4 evenly-spaced row pairs
+        // stepping through PHASE_SEQ = [5, 2, 7, 0, 4, 8, 3, 1, 6, 9] at stride 10!
+        const p = PHASE_SEQ[self.vbl % 10];
 
-        const idx = @as(usize, self.zoom_phase % 10);
-        self.zoom_phase += 1;
-
-        self.splitColumns(col_offsets[idx]);
-        self.splitColumns(col_offsets[(idx + 5) % 10]);
-        self.splitRows(row_offsets[idx]);
-        self.splitRows(row_offsets[(idx + 5) % 10]);
+        // Insert from outermost to innermost so each inner split shifts outer bands cleanly!
+        var k: usize = 6;
+        while (k > 0) {
+            k -= 1;
+            self.splitColumnPair(p + k * 10);
+        }
+        var j: usize = 4;
+        while (j > 0) {
+            j -= 1;
+            self.splitRowPair(p + j * 10);
+        }
     }
 
     pub fn render(self: *const Part12Plasma, out_fb: []u32, width: usize, height: usize) void {
         // Exact top-left "PLASMA / ZOOM" sprite slide-in from outside LEFT edge (13_part @ 0x00e0..0x0134):
-        //   Rests at hx = 34 (exact ~5% left margin matching real Amiga output) and slides off-left at end!
+        //   Rests at hx = 34 and glides back off-left at end!
         const rest_hx: i32 = 34;
         var spr_visible = false;
         var spr_x_off: i32 = -128;
@@ -215,8 +202,8 @@ pub const Part12Plasma = struct {
         const abs_dt: u32 = @intCast(@abs(dt_signed));
         if (abs_dt < 0x307) {
             if (abs_dt >= 0x2A3) {
-                const u: i32 = @intCast(abs_dt - 0x2A3); // 0..100
-                const slide: i32 = (u * u) >> 5; // 0..312
+                const u: i32 = @intCast(abs_dt - 0x2A3);
+                const slide: i32 = (u * u) >> 5;
                 const x_pos = rest_hx - slide;
                 if (x_pos > -128) {
                     spr_visible = true;
@@ -228,7 +215,7 @@ pub const Part12Plasma = struct {
             }
         }
 
-        // Authentic crisp nearest-neighbor Amiga Copper-chunky 80x64 fractal cells
+        // Exact 128x86 Amiga Copper-chunky grid rendering
         for (0..height) |dy| {
             const gy = (dy * GRID_H) / height;
             const sy = (dy * 256) / height;
@@ -265,7 +252,7 @@ pub const Part12Plasma = struct {
     }
 };
 
-test "Part12Plasma generates full-screen RGB midpoint-displacement fractal plasma" {
+test "Part12Plasma generates exact 128x86 RGB midpoint-displacement fractal plasma" {
     const allocator = std.testing.allocator;
     const p12 = try allocator.create(Part12Plasma);
     defer allocator.destroy(p12);
