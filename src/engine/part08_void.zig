@@ -28,6 +28,7 @@ const PB_FONT_RAW = @embedFile("part08_phaseb_font.bin"); // 17 * 32 * 15 u8 (0.
 const PB_WIDTHS_RAW = @embedFile("part08_phaseb_widths.bin"); // 34 u16 LE (draw_w, adv_w)
 
 pub const SRC_W: usize = 320;
+pub const HIRES_W: usize = 640;
 pub const SRC_H: usize = 256;
 const CLUSTER_N: usize = 96; // exact 0x60 x 0x60 chunky shadebob buffer ($2400 bytes)
 const WALK_STEPS: usize = 5849;
@@ -68,7 +69,8 @@ pub const Part08Void = struct {
     density: [CLUSTER_N * CLUSTER_N]u8,
 
     // Phase B state ("USE YOUR PERCEPTION TO PENETRATE THE VOID OF YOUR MIND")
-    pb_text_layer: [SRC_W * SRC_H]u8,
+    // Full native HIRES 640x256 text layer preserves every anti-aliased #8F8F8F shaded pixel!
+    pb_text_layer: [HIRES_W * SRC_H]u8,
     pb_bolts_fb: [SRC_W * SRC_H]u8,
     pb_draw_w: [17]u16,
     pb_adv_w: [17]u16,
@@ -151,25 +153,22 @@ pub const Part08Void = struct {
     }
 
     fn stampPhaseBLine(self: *Part08Void, line: []const u8, base_y: usize) void {
-        // Compute line width in authentic HIRES pixels (scaled 0.72x cleanly into 320px LORES)
+        // Exact 08_part @ 0x0d2e..0x0d5c centering in full 640px HIRES sprite space
         var total_w: usize = 0;
         for (line) |ch| {
             if (ch == ' ') {
-                total_w += 14;
+                total_w += 18;
             } else if (std.mem.indexOfScalar(u8, PB_ALPHA, ch)) |ci| {
                 total_w += self.pb_adv_w[ci] + 4;
             }
         }
         if (total_w >= 4) total_w -= 4;
 
-        // Render centered in 320px screen width using 2:3 horizontal scale so "to penetrate" fits cleanly
-        const scaled_w = (total_w * 2) / 3;
-        var pen_h: usize = 0;
-        const start_x: usize = if (SRC_W > scaled_w) (SRC_W - scaled_w) / 2 else 0;
+        var pen_x: usize = if (HIRES_W > total_w) (HIRES_W - total_w) / 2 else 0;
 
         for (line) |ch| {
             if (ch == ' ') {
-                pen_h += 14;
+                pen_x += 18;
                 continue;
             }
             const ci = std.mem.indexOfScalar(u8, PB_ALPHA, ch) orelse continue;
@@ -177,20 +176,16 @@ pub const Part08Void = struct {
             for (0..15) |gy| {
                 const dy = base_y + gy;
                 if (dy >= SRC_H) break;
-                const dst_row = self.pb_text_layer[dy * SRC_W ..][0..SRC_W];
+                const dst_row = self.pb_text_layer[dy * HIRES_W ..][0..HIRES_W];
                 const gbase = (ci * 15 + gy) * 32;
                 for (0..dw) |gx| {
                     const v = PB_FONT_RAW[gbase + gx];
-                    if (v != 0) {
-                        const sx = start_x + ((pen_h + gx) * 2) / 3;
-                        if (sx < SRC_W) {
-                            // Prefer brighter pixel when two HIRES subpixels merge
-                            if (v == 1 or dst_row[sx] == 0) dst_row[sx] = v;
-                        }
+                    if (v != 0 and pen_x + gx < HIRES_W) {
+                        dst_row[pen_x + gx] = v;
                     }
                 }
             }
-            pen_h += self.pb_adv_w[ci] + 4;
+            pen_x += self.pb_adv_w[ci] + 4;
         }
     }
 
@@ -464,20 +459,21 @@ pub const Part08Void = struct {
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;
             const row_off = sy * SRC_W;
+            const hrow_off = sy * HIRES_W;
             const dst_row = out_fb[dy * width .. (dy + 1) * width];
             const show_text_row = (sy < reveal_y_max);
 
             for (0..width) |dx| {
-                const sx = (dx * SRC_W) / width;
-                const off = row_off + sx;
                 if (show_text_row) {
-                    const tv = self.pb_text_layer[off];
+                    const hx = (dx * HIRES_W) / width;
+                    const tv = self.pb_text_layer[hrow_off + hx];
                     if (tv != 0) {
                         dst_row[dx] = PB_TEXT_PAL[tv & 3];
                         continue;
                     }
                 }
-                dst_row[dx] = PB_BLUE_PAL[self.pb_bolts_fb[off] & 7];
+                const sx = (dx * SRC_W) / width;
+                dst_row[dx] = PB_BLUE_PAL[self.pb_bolts_fb[row_off + sx] & 7];
             }
         }
     }

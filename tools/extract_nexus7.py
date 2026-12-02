@@ -701,20 +701,22 @@ def main() -> None:
     (ASSETS_DIR / "part08_caption.bin").write_bytes(p08_cap)
 
     # Part 8 Phase B ("USE YOUR PERCEPTION TO PENETRATE THE VOID OF YOUR MIND"):
-    # 17 glyphs ('acdefhimnoprstuvy'), each 32x15 chunky u8 (0..3) from 08_part + 0x6628 (0x44 bytes/plane, 0x88/row)
-    p08_pb_font = bytearray(17 * 32 * 15)
-    for ci in range(17):
-        for y in range(15):
-            w0 = struct.unpack(">I", p08[0x6628 + y * 0x88 + ci * 4 : 0x6628 + y * 0x88 + ci * 4 + 4])[0]
-            w1 = struct.unpack(">I", p08[0x6628 + y * 0x88 + 0x44 + ci * 4 : 0x6628 + y * 0x88 + 0x44 + ci * 4 + 4])[0]
-            for x in range(32):
-                b0 = (w0 >> (31 - x)) & 1
-                b1 = (w1 >> (31 - x)) & 1
-                p08_pb_font[(ci * 15 + y) * 32 + x] = b0 | (b1 << 1)
-    (ASSETS_DIR / "part08_phaseb_font.bin").write_bytes(p08_pb_font)
     # 17 (draw_width, advance_width) pairs @ 08_part + 0x0cd4
     p08_pb_widths = struct.unpack(">34H", p08[0x0CD4:0x0D18])
     (ASSETS_DIR / "part08_phaseb_widths.bin").write_bytes(struct.pack("<34H", *p08_pb_widths))
+    # 17 glyphs ('acdefhimnoprstuvy'), right-aligned for 68020 BFINS (`bits (dw-1)..0`), 32x15 chunky u8 (0..3)
+    p08_pb_font = bytearray(17 * 32 * 15)
+    for ci in range(17):
+        dw = min(32, p08_pb_widths[ci * 2])
+        for y in range(15):
+            w0 = struct.unpack(">I", p08[0x6628 + y * 0x88 + ci * 4 : 0x6628 + y * 0x88 + ci * 4 + 4])[0]
+            w1 = struct.unpack(">I", p08[0x6628 + y * 0x88 + 0x44 + ci * 4 : 0x6628 + y * 0x88 + 0x44 + ci * 4 + 4])[0]
+            for x in range(dw):
+                sh = dw - 1 - x
+                b0 = (w0 >> sh) & 1
+                b1 = (w1 >> sh) & 1
+                p08_pb_font[(ci * 15 + y) * 32 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part08_phaseb_font.bin").write_bytes(p08_pb_font)
 
     # 11. Part 9 (16-Frame Motion-Blurred Bicubic Texture Warper: 10a_part_08b166)
     p09_w = unpacked["10a_part_08b166"]
@@ -882,19 +884,21 @@ def main() -> None:
 
     # 16. Part 14 (End Screen: "nexus 7 / andromeda / in mcmxciv" + Andromeda Triangle: 15_part_0c1e06)
     p14 = unpacked["15_part_0c1e06"]
-    # 28 glyphs ('abcdefghijklmnopqrstuvwxyz.7'), each 32x15 chunky u8 (0..3) from 0x4b28
+    p14_widths = struct.unpack(">28H", p14[0x3F58 : 0x3F58 + 56])
+    (ASSETS_DIR / "part14_widths.bin").write_bytes(struct.pack("<28H", *p14_widths))
+    # 28 glyphs ('abcdefghijklmnopqrstuvwxyz.7'), right-aligned for 68020 BFINS (`bits (dw-1)..0`), 32x15 chunky u8 (0..3)
     p14_glyphs = bytearray(28 * 32 * 15)
     for ci in range(28):
+        dw = min(32, p14_widths[ci])
         for y in range(15):
             w0 = struct.unpack(">I", p14[0x4B28 + y * 0xE0 + ci * 4 : 0x4B28 + y * 0xE0 + ci * 4 + 4])[0]
             w1 = struct.unpack(">I", p14[0x4B28 + y * 0xE0 + 0x70 + ci * 4 : 0x4B28 + y * 0xE0 + 0x70 + ci * 4 + 4])[0]
-            for x in range(32):
-                b0 = (w0 >> (31 - x)) & 1
-                b1 = (w1 >> (31 - x)) & 1
+            for x in range(dw):
+                sh = dw - 1 - x
+                b0 = (w0 >> sh) & 1
+                b1 = (w1 >> sh) & 1
                 p14_glyphs[(ci * 15 + y) * 32 + x] = b0 | (b1 << 1)
     (ASSETS_DIR / "part14_font.bin").write_bytes(p14_glyphs)
-    p14_widths = struct.unpack(">28H", p14[0x3F58 : 0x3F58 + 56])
-    (ASSETS_DIR / "part14_widths.bin").write_bytes(struct.pack("<28H", *p14_widths))
     p14_pal = struct.unpack(">4I", p14[0x3F06:0x3F16])
     (ASSETS_DIR / "part14_palette.bin").write_bytes(struct.pack("<4I", *p14_pal))
     p14_tri = struct.unpack(">16h", p14[0x3E5E:0x3E7E])

@@ -21,6 +21,7 @@ const PAL_RAW = @embedFile("part14_palette.bin"); // 4 u32 LE
 const TRI_RAW = @embedFile("part14_triangle.bin"); // 16 i16 LE (8 vertices)
 
 pub const SRC_W: usize = 320;
+pub const HIRES_W: usize = 640;
 pub const SRC_H: usize = 256;
 const ALPHA = "abcdefghijklmnopqrstuvwxyz.7";
 
@@ -38,10 +39,10 @@ pub const Part14End = struct {
     tri_x: [8]i32,
     tri_y: [8]i32,
 
-    // 8 precomputed radial starburst frames + static logo/text layer
+    // 8 precomputed radial starburst frames + static logo + full HIRES 640x256 text layer
     starburst: [8][SRC_W * SRC_H]u8,
     tri_mask: [SRC_W * SRC_H]u8,
-    text_layer: [SRC_W * SRC_H]u8,
+    text_layer: [HIRES_W * SRC_H]u8,
     beam_layer: [SRC_W * SRC_H]u8,
 
     beams: [15]Beam,
@@ -126,29 +127,29 @@ pub const Part14End = struct {
         var total_w: usize = 0;
         for (line) |ch| {
             if (ch == ' ') {
-                total_w += 14;
+                total_w += 18;
             } else if (std.mem.indexOfScalar(u8, ALPHA, ch)) |ci| {
                 total_w += self.widths[ci] + 4;
             }
         }
         if (total_w >= 4) total_w -= 4;
-        var pen_x: usize = if (SRC_W > total_w) (SRC_W - total_w) / 2 else 0;
+        var pen_x: usize = if (HIRES_W > total_w) (HIRES_W - total_w) / 2 else 0;
 
         for (line) |ch| {
             if (ch == ' ') {
-                pen_x += 14;
+                pen_x += 18;
                 continue;
             }
             const ci = std.mem.indexOfScalar(u8, ALPHA, ch) orelse continue;
-            const gw: usize = self.widths[ci];
+            const gw: usize = @min(32, self.widths[ci]);
             for (0..15) |gy| {
                 const dy = base_y + gy;
                 if (dy >= SRC_H) break;
-                const dst_row = self.text_layer[dy * SRC_W ..][0..SRC_W];
+                const dst_row = self.text_layer[dy * HIRES_W ..][0..HIRES_W];
                 const gbase = (ci * 15 + gy) * 32;
-                for (0..@min(gw, 32)) |gx| {
+                for (0..gw) |gx| {
                     const v = FONT_RAW[gbase + gx];
-                    if (v != 0 and pen_x + gx < SRC_W) {
+                    if (v != 0 and pen_x + gx < HIRES_W) {
                         dst_row[pen_x + gx] = v;
                     }
                 }
@@ -282,16 +283,19 @@ pub const Part14End = struct {
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;
             const row_off = sy * SRC_W;
+            const hrow_off = sy * HIRES_W;
             const dst_row = out_fb[dy * width .. (dy + 1) * width];
 
             for (0..width) |dx| {
-                const sx = (dx * SRC_W) / width;
-                const off = row_off + sx;
-
-                const tv = self.text_layer[off];
+                const hx = (dx * HIRES_W) / width;
+                const tv = self.text_layer[hrow_off + hx];
                 if (tv != 0) {
                     dst_row[dx] = c_text[tv & 3];
-                } else if (self.tri_mask[off] != 0) {
+                    continue;
+                }
+                const sx = (dx * SRC_W) / width;
+                const off = row_off + sx;
+                if (self.tri_mask[off] != 0) {
                     dst_row[dx] = c_tri;
                 } else {
                     const bv = self.beam_layer[off];
