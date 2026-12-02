@@ -80,9 +80,10 @@ const SCENES = [3]SceneCfg{
         .mesh_a_f = 0x63B2,
         .mesh_b_v = 0x460C,
         .mesh_b_f = 0x59E2,
-        .extra_dx = 200,
+        // Cumulative translation after 0x422 (-150,0,-500) + 0x39e (+200,-100,+1000)
+        .extra_dx = 50,
         .extra_dy = -100,
-        .extra_dz = 1000,
+        .extra_dz = 500,
     },
     .{
         .rig_table = 0x29B8,
@@ -142,32 +143,44 @@ fn agaHiLoToRgb(hi: u16, lo: u16) u32 {
     return 0xFF00_0000 | (r << 16) | (g << 8) | b;
 }
 
-/// Exact 68k zero-multiply 3x3 rotation matrix from `10c_part @ 0x3b44..0x3c44`
+/// Exact verbatim 68020 zero-multiply 3x3 rotation matrix from `10c_part @ 0x3b44..0x3c50`
 fn buildCameraMat(rx_in: i32, ry_in: i32, rz_in: i32) Mat3 {
-    // 68k indices are byte offsets into 2048-entry i16 table (so word index = val >> 1)
-    const d0: i32 = (rx_in >> 1) & 0x7FF;
-    const d1: i32 = (ry_in >> 1) & 0x7FF;
-    const d2: i32 = (rz_in >> 1) & 0x7FF;
+    // Inputs are byte offsets into 2048-entry i16 sine table (mask 0xffe -> word index >> 1)
+    var d0: i32 = (rx_in >> 1) & 0x7FF;
+    var d1: i32 = (ry_in >> 1) & 0x7FF;
+    var d2: i32 = (rz_in >> 1) & 0x7FF;
 
-    const sx: i32 = fixed.sinQ8(d0);
-    const cx: i32 = fixed.cosQ8(d0);
-    const sy: i32 = fixed.sinQ8(d1);
-    const cy: i32 = fixed.cosQ8(d1);
-    const sz: i32 = fixed.sinQ8(d2);
-    const cz: i32 = fixed.cosQ8(d2);
+    var d3: i32 = (d0 - d1) & 0x7FF;
+    var d4: i32 = (d0 + d2) & 0x7FF;
+    var d5: i32 = (d0 - d2) & 0x7FF;
 
-    // Exact trig-identity expansion matching 0x3b9e..0x3c42 (Euler X, Y, Z)
-    const r00 = (cy * cz) >> 8;
-    const r01 = (-cy * sz) >> 8;
-    const r02 = -sy;
+    const a3: i32 = d3;
+    const a4: i32 = d4;
+    const a5: i32 = d5;
 
-    const r10 = (((sx * sy) >> 8) * cz + cx * sz) >> 8;
-    const r11 = (((-sx * sy) >> 8) * sz + cx * cz) >> 8;
-    const r12 = (sx * cy) >> 8;
+    const d6: i32 = (d3 - d2) & 0x7FF;
+    d3 = (d3 + d2) & 0x7FF;
+    d4 = (d4 + d1) & 0x7FF;
+    d5 = (d5 + d1) & 0x7FF;
+    d0 = (d0 + d1) & 0x7FF;
+    const a6: i32 = d1;
+    d1 = (d1 - d2) & 0x7FF;
+    d2 = (d2 + a6) & 0x7FF;
 
-    const r20 = (((cx * sy) >> 8) * cz - sx * sz) >> 8;
-    const r21 = (((-cx * sy) >> 8) * sz - sx * cz) >> 8;
-    const r22 = (cx * cy) >> 8;
+    const s = fixed.sinQ8;
+    const c = fixed.cosQ8;
+
+    const r00: i32 = (@as(i32, c(d2)) + @as(i32, c(d1))) >> 1;
+    const r01: i32 = (@as(i32, s(d1)) - @as(i32, s(d2))) >> 1;
+    const r02: i32 = -@as(i32, s(a6));
+
+    const r10: i32 = (((@as(i32, c(d4)) + @as(i32, c(d5)) - @as(i32, c(d3)) - @as(i32, c(d6))) >> 1) + @as(i32, s(a4)) - @as(i32, s(a5))) >> 1;
+    const r11: i32 = (((@as(i32, s(d5)) + @as(i32, s(d3)) - @as(i32, s(d4)) - @as(i32, s(d6))) >> 1) + @as(i32, c(a4)) + @as(i32, c(a5))) >> 1;
+    const r12: i32 = (-@as(i32, s(d0)) - @as(i32, s(a3))) >> 1;
+
+    const r20: i32 = (((@as(i32, s(d4)) + @as(i32, s(d5)) - @as(i32, s(d3)) - @as(i32, s(d6))) >> 1) + @as(i32, c(a5)) - @as(i32, c(a4))) >> 1;
+    const r21: i32 = (((@as(i32, c(d4)) - @as(i32, c(d5)) - @as(i32, c(d3)) + @as(i32, c(d6))) >> 1) + @as(i32, s(a4)) + @as(i32, s(a5))) >> 1;
+    const r22: i32 = (@as(i32, c(d0)) + @as(i32, c(a3))) >> 1;
 
     return .{ .m = .{ r00, r01, r02, r10, r11, r12, r20, r21, r22 } };
 }
@@ -191,6 +204,7 @@ pub const Part11Morph = struct {
 
     // Live lamp node workspace (`a4` @ 0x869c in 68k, stored as i16 words)
     nodes: [MAX_NODES_WORDS]i16 = @splat(0),
+    lamp_face_norm: [32]i32 = @splat(2048),
     last_op4_cross: [3]i32 = .{ 0, 128, 0 },
 
     vbl: u32 = 0,
@@ -220,6 +234,48 @@ pub const Part11Morph = struct {
                 const idx = tex_v * 8 + shade;
                 const boost: usize = @min(31, shade * 3 + tex_v * 4);
                 self.pal11b[idx] = self.pal11a[boost];
+            }
+        }
+
+        // Precompute exact 3D face normal magnitudes (`norm_div`) for all 30 lamp faces (`10c_part @ 0x04d4..0x0552`)
+        var foff: usize = 0x3D00;
+        var fidx: usize = 0;
+        while (fidx < 32) {
+            const grp_cnt = readI16BE(foff);
+            foff += 2;
+            if (grp_cnt < 0) break;
+            var fi: i32 = 0;
+            while (fi <= grp_cnt and fidx < 32) : (fi += 1) {
+                const v0: usize = readU16BE(foff + 2);
+                const v1: usize = readU16BE(foff + 4);
+                const v2: usize = readU16BE(foff + 6);
+                const init_div: i32 = readI16BE(foff + 12);
+                foff += 16;
+
+                // Base lamp vertices live at 0x303C (0x302A + 18)
+                const p0 = [3]i64{
+                    readI16BE(0x303C + v0 * 6),
+                    readI16BE(0x303C + v0 * 6 + 2),
+                    readI16BE(0x303C + v0 * 6 + 4),
+                };
+                const p1 = [3]i64{
+                    readI16BE(0x303C + v1 * 6),
+                    readI16BE(0x303C + v1 * 6 + 2),
+                    readI16BE(0x303C + v1 * 6 + 4),
+                };
+                const p2 = [3]i64{
+                    readI16BE(0x303C + v2 * 6),
+                    readI16BE(0x303C + v2 * 6 + 2),
+                    readI16BE(0x303C + v2 * 6 + 4),
+                };
+                const e1 = [3]i64{ p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+                const e2 = [3]i64{ p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+                const nx = e1[1] * e2[2] - e1[2] * e2[1];
+                const ny = e1[2] * e2[0] - e1[0] * e2[2];
+                const nz = e1[0] * e2[1] - e1[1] * e2[0];
+                const area = isqrt(nx * nx + ny * ny + nz * nz);
+                self.lamp_face_norm[fidx] = @max(1, area + init_div);
+                fidx += 1;
             }
         }
 
@@ -642,18 +698,20 @@ pub const Part11Morph = struct {
         var draw_cnt: usize = 0;
 
         var foff: usize = 0x3D00;
-        while (draw_cnt < 32) {
+        var fidx: usize = 0;
+        while (draw_cnt < 32 and fidx < 32) {
             const grp_cnt = readI16BE(foff);
             foff += 2;
             if (grp_cnt < 0) break;
             var fi: i32 = 0;
-            while (fi <= grp_cnt) : (fi += 1) {
+            while (fi <= grp_cnt and fidx < 32) : (fi += 1) {
                 const v0: usize = readU16BE(foff + 2);
                 const v1: usize = readU16BE(foff + 4);
                 const v2: usize = readU16BE(foff + 6);
                 const v3: usize = readU16BE(foff + 8);
-                const norm_div: i32 = @max(1, @as(i32, readI16BE(foff + 12)));
+                const norm_div: i32 = self.lamp_face_norm[fidx];
                 foff += 16;
+                fidx += 1;
 
                 if (v0 >= 40 or v1 >= 40 or v2 >= 40 or v3 >= 40) continue;
 
