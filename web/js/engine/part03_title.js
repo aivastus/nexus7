@@ -1,0 +1,117 @@
+/**
+ * Nexus 7 — Part 03: "NEXUS 7" Archmage Title Picture
+ * (`05_part_076dd0.bin`, sync `$07:0A` – `$07:3F`)
+ *
+ * Exact port of `src/engine/part03_title.zig`:
+ *   - 320×256 256-color (8-bitplane AGA) title artwork fading down from pure
+ *     white over 64 VBLs (`016c`).
+ *   - At `$07:33`, applies growing per-scanline Copper `BPLCON1` horizontal
+ *     shatter jitter (`±0..±32` LoRes pixels via 3×16-bit PRNG `0114..016a`)
+ *     while fading cleanly to black over 64 VBLs (`0198`).
+ */
+
+import { packAbgr, clamp, readU32LE } from './fixed.js';
+
+export const SRC_W = 320;
+export const SRC_H = 256;
+
+export class Part03Title {
+  /** @param {Record<string, Uint8Array>} assets */
+  constructor(assets) {
+    this.pixels = assets['part03_title_pixels.bin'];
+
+    const palBytes = assets['part03_palette.bin'];
+    this.targetPalRgb = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      this.targetPalRgb[i] = readU32LE(palBytes, i * 4);
+    }
+
+    this.lineShift = new Int16Array(SRC_H);
+    this.livePal = new Uint32Array(256);
+    this.lineRgb = new Uint32Array(SRC_W);
+    this.prng = new Uint16Array(3);
+    this.reset();
+  }
+
+  reset() {
+    this.fadeIn = 0;
+    this.fadeOut = 64;
+    this.lineShift.fill(0);
+    this.prng[0] = 0xFDEA;
+    this.prng[1] = 0x0921;
+    this.prng[2] = 0xD1A9;
+    this._applyFade(0xFF, 0);
+  }
+
+  stepVbl(syncWord) {
+    if (this.fadeIn <= 64) {
+      this._applyFade(0xFF, this.fadeIn);
+      this.fadeIn++;
+    }
+    if (syncWord >= 0x0733 && this.fadeOut >= 0) {
+      this._updateShatterLines();
+      this._applyFade(0x00, this.fadeOut);
+      this.fadeOut--;
+    }
+  }
+
+  _updateShatterLines() {
+    const amp = 64 - this.fadeOut;
+    let d0 = this.prng[0];
+    let d1 = this.prng[1];
+    let d2 = this.prng[2];
+
+    for (let y = 0; y < SRC_H; y++) {
+      const raw = (d0 & 0x3F) - 32;
+      this.lineShift[y] = (raw * amp) >> 6;
+
+      let s = d1 + d0; d1 = s & 0xFFFF; let x = s >>> 16;
+      s = d2 + d1 + x; d2 = s & 0xFFFF; x = s >>> 16;
+      s = d0 + d2 + x; d0 = s & 0xFFFF;
+    }
+
+    this.prng[0] = d0;
+    this.prng[1] = d1;
+    this.prng[2] = d2;
+  }
+
+  _applyFade(baseChannel, tIn) {
+    const t = tIn > 64 ? 64 : tIn;
+    const target = this.targetPalRgb;
+    const live = this.livePal;
+    for (let i = 0; i < 256; i++) {
+      const c = target[i];
+      const tr = (c >>> 16) & 0xFF;
+      const tg = (c >>> 8) & 0xFF;
+      const tb = c & 0xFF;
+      const r = clamp((((tr - baseChannel) * t) >> 6) + baseChannel, 0, 255);
+      const g = clamp((((tg - baseChannel) * t) >> 6) + baseChannel, 0, 255);
+      const b = clamp((((tb - baseChannel) * t) >> 6) + baseChannel, 0, 255);
+      live[i] = packAbgr(r, g, b);
+    }
+  }
+
+  render(outFb, width, height) {
+    const pixels = this.pixels;
+    const pal = this.livePal;
+    const bgCol = pal[0];
+    const lineRgb = this.lineRgb;
+    const stepX = ((SRC_W << 16) / (width || 1)) >>> 0;
+
+    for (let dy = 0; dy < height; dy++) {
+      const sy = ((dy * SRC_H) / height) | 0;
+      const rowOff = sy * SRC_W;
+      const shift = this.lineShift[sy];
+      for (let sx = 0; sx < SRC_W; sx++) {
+        const srcX = sx - shift;
+        lineRgb[sx] = (srcX >= 0 && srcX < SRC_W) ? pal[pixels[rowOff + srcX]] : bgCol;
+      }
+      const dstBase = dy * width;
+      let sxFp = 0;
+      for (let dx = 0; dx < width; dx++) {
+        outFb[dstBase + dx] = lineRgb[sxFp >>> 16];
+        sxFp = (sxFp + stepX) >>> 0;
+      }
+    }
+  }
+}

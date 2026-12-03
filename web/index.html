@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexus 7 — Andromeda (1994) Pure-JS AGA Port</title>
+  <link id="nexus7-style-link" rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="nexus7-root">
+    <div id="nexus7-stage">
+      <canvas id="nexus7-canvas" width="640" height="256"></canvas>
+      <div id="nexus7-overlay">
+        <h1>NEXUS 7</h1>
+        <p>ANDROMEDA &middot; AMIGA AGA (1994) &middot; PURE JAVASCRIPT PORT</p>
+        <button id="nexus7-start-btn" disabled>LOADING ASSETS&hellip;</button>
+        <p id="nexus7-status">Fetching 56 binary assets&hellip;</p>
+      </div>
+      <div id="nexus7-hud" class="hidden">
+        <div class="n7-group">
+          <span id="nexus7-sync" class="n7-sync">$00:00</span>
+          <button id="nexus7-prev" class="n7-btn" title="Previous Stage ([)">&laquo;</button>
+          <select id="nexus7-stage-select" class="n7-select" aria-label="Jump to stage"></select>
+          <button id="nexus7-next" class="n7-btn" title="Next Stage (])">&raquo;</button>
+        </div>
+        <div class="n7-group">
+          <button id="nexus7-pause" class="n7-btn">Pause</button>
+          <button id="nexus7-mute" class="n7-btn">Mute</button>
+          <button id="nexus7-fs" class="n7-btn">Fullscreen</button>
+          <span class="n7-hint">Click canvas or H: HUD &middot; Space: Pause &middot; [ / ]: Stage &middot; F: Fullscreen &middot; R: Restart</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

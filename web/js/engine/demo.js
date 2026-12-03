@@ -1,0 +1,311 @@
+/**
+ * Nexus 7 — Master Demo Engine (`DemoEngine`)
+ *
+ * Exact port of `src/engine/demo.zig`:
+ *   Drives the authentic ProTracker music (`assets/nexus7.mod`) and all 14
+ *   reverse-engineered AGA demo parts locked to the 50 Hz PAL VBL and the
+ *   original `(songPos << 8) | row` sync word (`$6f8`).
+ *
+ * Notice `stepVbl(externalSyncWord?)` accepts an optional sync word pushed from
+ * the Web Audio `AudioWorklet` (so visuals lock tightly to the real-time audio
+ * thread) OR defaults to `this.music.syncWord()` when running in single-thread
+ * / headless verification mode.
+ */
+
+import { initFixedLut } from './fixed.js';
+import { ModPlayer, PAL_VBL_HZ } from './mod_player.js';
+import { Part01Intro } from './part01_intro.js';
+import { Part02Voxel } from './part02_voxel.js';
+import { Part03Title } from './part03_title.js';
+import { Part04Sphere } from './part04_sphere.js';
+import { Part05Gouraud } from './part05_gouraud.js';
+import { Part06Crack } from './part06_crack.js';
+import { Part07Beams } from './part07_beams.js';
+import { Part08Void } from './part08_void.js';
+import { Part09Warper } from './part09_warper.js';
+import { Part10Flash } from './part10_flash.js';
+import { Part11Morph } from './part11_morph.js';
+import { Part12Plasma } from './part12_plasma.js';
+import { Part13Scroller } from './part13_scroller.js';
+import { Part14End } from './part14_end.js';
+
+export { PAL_VBL_HZ };
+
+/** Exact 16 top-level stage identifiers (18 visual scenes including 8B & 11B). */
+export const ActiveStage = Object.freeze({
+  PART1_INTRO: 'part1_intro',
+  PART2_GLITCH: 'part2_glitch',
+  PART2_VOXEL: 'part2_voxel',
+  PART3_TITLE: 'part3_title',
+  PART4_SPHERE: 'part4_sphere',
+  PART5_GOURAUD: 'part5_gouraud',
+  PART6_CRACK: 'part6_crack',
+  PART7_BEAMS: 'part7_beams',
+  PART8_VOID: 'part8_void',
+  PART9_WARPER: 'part9_warper',
+  PART10_FLASH: 'part10_flash',
+  PART11_MORPH: 'part11_morph',
+  PART12_PLASMA: 'part12_plasma',
+  PART13_SCROLLER: 'part13_scroller',
+  PART14_FLY: 'part14_fly',
+  PART14_END: 'part14_end',
+});
+
+/** Ordered list of all 18 selectable scenes for UI/keyboard navigation. */
+export const STAGE_MENU = Object.freeze([
+  { id: 'part1_intro',   pos: 0x00, row: 0x00, label: '01/18 Opening Credits' },
+  { id: 'part2_glitch',  pos: 0x04, row: 0x3A, label: '02/18 Glitch Collapse' },
+  { id: 'part2_voxel',   pos: 0x05, row: 0x00, label: '03/18 Voxel Landscape' },
+  { id: 'part3_title',   pos: 0x07, row: 0x0A, label: '04/18 Nexus 7 Title' },
+  { id: 'part4_sphere',  pos: 0x08, row: 0x00, label: '05/18 Golden-Ring Sphere' },
+  { id: 'part5_gouraud', pos: 0x0A, row: 0x00, label: '06/18 Gouraud Pulse' },
+  { id: 'part6_crack',   pos: 0x0C, row: 0x22, label: '07/18 Jagged Crack Shutter' },
+  { id: 'part7_beams',   pos: 0x0C, row: 0x3C, label: '08/18 Volumetric Beams' },
+  { id: 'part8_void',    pos: 0x0F, row: 0x00, label: '09/18 SHADE CLUSTER' },
+  { id: 'part8_percept', pos: 0x12, row: 0x32, label: '10/18 USE YOUR PERCEPTION' },
+  { id: 'part9_warper',  pos: 0x13, row: 0x16, label: '11/18 Bicubic Warper' },
+  { id: 'part10_flash',  pos: 0x18, row: 0x00, label: '12/18 3-Beat Reveal' },
+  { id: 'part11_morph',  pos: 0x18, row: 0x0C, label: '13/18 NATURAL MOTION' },
+  { id: 'part11_ball',   pos: 0x1C, row: 0x3C, label: '14/18 Celtic Swirl Ball' },
+  { id: 'part12_plasma', pos: 0x20, row: 0x00, label: '15/18 PLASMA ZOOM' },
+  { id: 'part13_scroller', pos: 0x24, row: 0x00, label: '16/18 Raytraced Scroller' },
+  { id: 'part14_fly',    pos: 0x27, row: 0x2E, label: '17/18 Flying 3D Triangle' },
+  { id: 'part14_end',    pos: 0x27, row: 0x3F, label: '18/18 End Screen' },
+]);
+
+export class DemoEngine {
+  /**
+   * @param {Record<string, Uint8Array>} assets - Map of all 56 extracted asset buffers.
+   * @param {number} [sampleRate=44100] - Audio sample rate for the built-in `ModPlayer`.
+   */
+  constructor(assets, sampleRate = 44100) {
+    initFixedLut(assets['sin_lut.bin']);
+    this.assets = assets;
+    this.music = new ModPlayer(assets['nexus7.mod'], sampleRate);
+
+    this.part1 = new Part01Intro(assets);
+    this.part2 = new Part02Voxel(assets);
+    this.part3 = new Part03Title(assets);
+    this.part4 = new Part04Sphere(assets);
+    this.part5 = new Part05Gouraud(assets);
+    this.part6 = new Part06Crack(assets);
+    this.part7 = new Part07Beams(assets);
+    this.part8 = new Part08Void(assets);
+    this.part9 = new Part09Warper(assets);
+    this.part10 = new Part10Flash(assets);
+    this.part11 = new Part11Morph(assets);
+    this.part12 = new Part12Plasma(assets);
+    this.part13 = new Part13Scroller(assets);
+    this.part14 = new Part14End(assets);
+
+    this.paused = false;
+    this.endReached = false;
+    this.vblCount = 0;
+    this.lastSyncWord = 0;
+    this.prevStage = ActiveStage.PART1_INTRO;
+  }
+
+  syncWord() {
+    return this.lastSyncWord;
+  }
+
+  /** Exact master sequencer music-sync handoffs from `artifact/nexus7.exe` (`0x15a..0x402`). */
+  stageForSyncWord(sw) {
+    if (this.endReached) return ActiveStage.PART14_END;
+    if (sw < 0x043A) return ActiveStage.PART1_INTRO;
+    if (sw < 0x0500) return ActiveStage.PART2_GLITCH;
+    if (sw < 0x070A) return ActiveStage.PART2_VOXEL;
+    if (sw < 0x0800) return ActiveStage.PART3_TITLE;
+    if (sw < 0x0A00) return ActiveStage.PART4_SPHERE;
+    if (sw < 0x0C22) return ActiveStage.PART5_GOURAUD;
+    if (sw < 0x0C3C) return ActiveStage.PART6_CRACK;
+    if (sw < 0x0F00) return ActiveStage.PART7_BEAMS;
+    if (sw < 0x1316) return ActiveStage.PART8_VOID;
+    if (sw < 0x1800) return ActiveStage.PART9_WARPER;
+    if (sw < 0x180C) return ActiveStage.PART10_FLASH;
+    if (sw < 0x2000) return ActiveStage.PART11_MORPH;
+    if (sw < 0x2400) return ActiveStage.PART12_PLASMA;
+    if (sw < 0x272E) return ActiveStage.PART13_SCROLLER;
+    if (sw < 0x273F) return ActiveStage.PART14_FLY;
+    return ActiveStage.PART14_END;
+  }
+
+  currentStage() {
+    return this.stageForSyncWord(this.lastSyncWord);
+  }
+
+  activePartLabel() {
+    switch (this.prevStage) {
+      case ActiveStage.PART1_INTRO: return '01/18: Opening Credits (DLTA Vortex)';
+      case ActiveStage.PART2_GLITCH: return '02/18: Glitch Collapse ($04:3A)';
+      case ActiveStage.PART2_VOXEL: return '03/18: Voxel Landscape + Logo ($05:00)';
+      case ActiveStage.PART3_TITLE: return '04/18: Nexus 7 Title ($07:0A)';
+      case ActiveStage.PART4_SPHERE: return '05/18: Golden-Ring Sphere ($08:00)';
+      case ActiveStage.PART5_GOURAUD:
+        return this.part5.useMesh2
+          ? '06/18: Gouraud Pulse — Mesh 2 ($0A:00)'
+          : '06/18: Gouraud Pulse — Torus ($0A:00)';
+      case ActiveStage.PART6_CRACK: return '07/18: Jagged Crack Shutter ($0C:22)';
+      case ActiveStage.PART7_BEAMS: return '08/18: Volumetric Light Beams ($0C:3C)';
+      case ActiveStage.PART8_VOID:
+        return this.part8.inPhaseB
+          ? '10/18: USE YOUR PERCEPTION ($12:32)'
+          : '09/18: SHADE CLUSTER ($0F:00)';
+      case ActiveStage.PART9_WARPER: return '11/18: Bicubic Motion-Blur Warper ($13:16)';
+      case ActiveStage.PART10_FLASH: return '12/18: 3-Beat Title Reveal ($18:00)';
+      case ActiveStage.PART11_MORPH:
+        return this.part11.isSpherePhase
+          ? '14/18: Celtic Swirl Ball ($1C:3C)'
+          : '13/18: NATURAL MOTION (3D Lamp) ($18:0C)';
+      case ActiveStage.PART12_PLASMA: return '15/18: PLASMA ZOOM ($20:00)';
+      case ActiveStage.PART13_SCROLLER: return '16/18: Raytraced Scroller ($24:00)';
+      case ActiveStage.PART14_FLY: return '17/18: Flying 3D Triangle ($27:2E)';
+      case ActiveStage.PART14_END: return '18/18: End Screen (NEXUS 7 / MCMXCIV)';
+      default: return 'Nexus 7';
+    }
+  }
+
+  resetStage(stage) {
+    switch (stage) {
+      case ActiveStage.PART1_INTRO: break;
+      case ActiveStage.PART2_GLITCH: this.part2.glitchVbl = 0; break;
+      case ActiveStage.PART2_VOXEL: this.part2.reset(); break;
+      case ActiveStage.PART3_TITLE: this.part3.reset(); break;
+      case ActiveStage.PART4_SPHERE: this.part4.reset(); break;
+      case ActiveStage.PART5_GOURAUD: this.part5.reset(); break;
+      case ActiveStage.PART6_CRACK: this.part6.reset(); break;
+      case ActiveStage.PART7_BEAMS: this.part7.reset(); break;
+      case ActiveStage.PART8_VOID: this.part8.reset(); break;
+      case ActiveStage.PART9_WARPER: this.part9.reset(); break;
+      case ActiveStage.PART10_FLASH: this.part10.reset(); break;
+      case ActiveStage.PART11_MORPH: this.part11.reset(); break;
+      case ActiveStage.PART12_PLASMA: this.part12.reset(); break;
+      case ActiveStage.PART13_SCROLLER: this.part13.reset(); break;
+      case ActiveStage.PART14_FLY: this.part14.resetFly(); break;
+      case ActiveStage.PART14_END: this.part14.reset(); break;
+    }
+  }
+
+  /**
+   * Jumps directly to any stage (or special subpart `'part8_percept'` / `'part11_ball'`)
+   * and returns `{ pos, row }` so an external AudioWorklet can seek in lockstep.
+   */
+  jumpToStage(stageId) {
+    if (stageId === 'part8_percept') {
+      this.endReached = false;
+      this.music.seek(0x12, 0x32);
+      this.lastSyncWord = 0x1232;
+      this.part8.reset();
+      this.part8.inPhaseB = true;
+      this.prevStage = ActiveStage.PART8_VOID;
+      return { pos: 0x12, row: 0x32 };
+    }
+    if (stageId === 'part11_ball') {
+      this.endReached = false;
+      this.music.seek(0x1C, 0x3C);
+      this.lastSyncWord = 0x1C3C;
+      this.part11.reset();
+      this.part11.isSpherePhase = true;
+      this.prevStage = ActiveStage.PART11_MORPH;
+      return { pos: 0x1C, row: 0x3C };
+    }
+
+    const targets = {
+      [ActiveStage.PART1_INTRO]: [0x00, 0x00],
+      [ActiveStage.PART2_GLITCH]: [0x04, 0x3A],
+      [ActiveStage.PART2_VOXEL]: [0x05, 0x00],
+      [ActiveStage.PART3_TITLE]: [0x07, 0x0A],
+      [ActiveStage.PART4_SPHERE]: [0x08, 0x00],
+      [ActiveStage.PART5_GOURAUD]: [0x0A, 0x00],
+      [ActiveStage.PART6_CRACK]: [0x0C, 0x22],
+      [ActiveStage.PART7_BEAMS]: [0x0C, 0x3C],
+      [ActiveStage.PART8_VOID]: [0x0F, 0x00],
+      [ActiveStage.PART9_WARPER]: [0x13, 0x16],
+      [ActiveStage.PART10_FLASH]: [0x18, 0x00],
+      [ActiveStage.PART11_MORPH]: [0x18, 0x0C],
+      [ActiveStage.PART12_PLASMA]: [0x20, 0x00],
+      [ActiveStage.PART13_SCROLLER]: [0x24, 0x00],
+      [ActiveStage.PART14_FLY]: [0x27, 0x2E],
+      [ActiveStage.PART14_END]: [0x27, 0x3F],
+    };
+    const [pos, row] = targets[stageId] || [0, 0];
+
+    this.endReached = stageId === ActiveStage.PART14_END;
+    this.music.seek(pos, row);
+    this.lastSyncWord = (pos << 8) | row;
+
+    if (stageId === ActiveStage.PART1_INTRO) {
+      this.part1.reset();
+    } else if (stageId === ActiveStage.PART2_GLITCH && this.part1.vblTick < 128) {
+      for (let i = 0; i < 128; i++) this.part1.stepVbl();
+    }
+
+    this.resetStage(stageId);
+    this.prevStage = this.stageForSyncWord(this.lastSyncWord);
+    return { pos, row };
+  }
+
+  /**
+   * Advances the active visual part by one 50 Hz PAL VBL tick.
+   * @param {number} [externalSyncWord] - Optional `(songPos << 8) | row` from Web Audio thread.
+   */
+  stepVbl(externalSyncWord) {
+    if (this.paused) return;
+    this.vblCount++;
+
+    const sw = externalSyncWord !== undefined ? externalSyncWord : this.music.syncWord();
+    this.lastSyncWord = sw;
+    if (sw >= 0x273F) this.endReached = true;
+
+    const stage = this.stageForSyncWord(sw);
+    if (stage !== this.prevStage) {
+      this.resetStage(stage);
+      this.prevStage = stage;
+    }
+
+    switch (stage) {
+      case ActiveStage.PART1_INTRO: this.part1.stepVbl(); break;
+      case ActiveStage.PART2_GLITCH: this.part2.stepGlitchVbl(); break;
+      case ActiveStage.PART2_VOXEL: this.part2.stepVoxelVbl(sw); break;
+      case ActiveStage.PART3_TITLE: this.part3.stepVbl(sw); break;
+      case ActiveStage.PART4_SPHERE: this.part4.stepVbl(); break;
+      case ActiveStage.PART5_GOURAUD: this.part5.stepVbl(); break;
+      case ActiveStage.PART6_CRACK: this.part6.stepVbl(); break;
+      case ActiveStage.PART7_BEAMS: this.part7.stepVbl(); break;
+      case ActiveStage.PART8_VOID: this.part8.stepVbl(sw); break;
+      case ActiveStage.PART9_WARPER: this.part9.stepVbl(sw); break;
+      case ActiveStage.PART10_FLASH: this.part10.stepVbl(sw); break;
+      case ActiveStage.PART11_MORPH: this.part11.stepVbl(sw); break;
+      case ActiveStage.PART12_PLASMA: this.part12.stepVbl(); break;
+      case ActiveStage.PART13_SCROLLER: this.part13.stepVbl(); break;
+      case ActiveStage.PART14_FLY: this.part14.stepFlyVbl(); break;
+      case ActiveStage.PART14_END: this.part14.stepVbl(); break;
+    }
+  }
+
+  /**
+   * Renders the current frame into a little-endian Canvas2D `Uint32Array` (`0xAABBGGRR`).
+   * Uses `this.prevStage` (last reset + stepped stage) so high-refresh renders never flash
+   * an un-stepped stage between audio callbacks and the next 50 Hz VBL tick.
+   */
+  render(outFb, width, height) {
+    switch (this.prevStage) {
+      case ActiveStage.PART1_INTRO: this.part1.render(outFb, width, height); break;
+      case ActiveStage.PART2_GLITCH: this.part2.renderGlitch(this.part1, outFb, width, height); break;
+      case ActiveStage.PART2_VOXEL: this.part2.renderVoxel(outFb, width, height); break;
+      case ActiveStage.PART3_TITLE: this.part3.render(outFb, width, height); break;
+      case ActiveStage.PART4_SPHERE: this.part4.render(outFb, width, height); break;
+      case ActiveStage.PART5_GOURAUD: this.part5.render(outFb, width, height); break;
+      case ActiveStage.PART6_CRACK: this.part6.render(outFb, width, height); break;
+      case ActiveStage.PART7_BEAMS: this.part7.render(outFb, width, height); break;
+      case ActiveStage.PART8_VOID: this.part8.render(outFb, width, height); break;
+      case ActiveStage.PART9_WARPER: this.part9.render(outFb, width, height); break;
+      case ActiveStage.PART10_FLASH: this.part10.render(outFb, width, height); break;
+      case ActiveStage.PART11_MORPH: this.part11.render(outFb, width, height); break;
+      case ActiveStage.PART12_PLASMA: this.part12.render(outFb, width, height); break;
+      case ActiveStage.PART13_SCROLLER: this.part13.render(outFb, width, height); break;
+      case ActiveStage.PART14_FLY: this.part14.renderFly(outFb, width, height); break;
+      case ActiveStage.PART14_END: this.part14.render(outFb, width, height); break;
+    }
+  }
+}

@@ -1,0 +1,966 @@
+/**
+ * Nexus 7 — Part 11: "NATURAL MOTION" (Hopping 3D Lamp + Staircase) & Celtic Swirl Sphere
+ * (`10c_part_095700.bin` + `10d_decrunched.bin`, sync `$18:0C` – `$1F:3F`)
+ *
+ * Exact port of `src/engine/part11_morph.zig`:
+ *   - **Subpart 11A (`$18:0C` – `$1C:3B`, `10c_part` — "NATURAL MOTION")**:
+ *     * Renders the exact 3 pre-scaled 3D Gouraud checkerboard room/staircase scenes
+ *       (`0x40b0/0x533e` Scene 1 stairs, `0x460c/0x59e2 + 0x4ed8` Scene 2 room,
+ *       `0x4a00/0x5e5e + 0x4ed8` Scene 3 room) with exact camera angles, focal lengths,
+ *       painter's Z-sort, alternating checkerboard tint (`+0`/`+4`), radial-vignette
+ *       vertex lighting (`0x36c8..0x3734`), and 32-shade ice-blue-to-white palette.
+ *     * Executes the exact 6-opcode articulated Luxo-style Desk Lamp rig VM
+ *       (`0x2a32..0x3028`) directly on the original 21 cubic Bézier spline chains,
+ *       exact 2-bone circle-intersection elbow IK (`0x2ed4`), exact 40-vertex 5-cuboid
+ *       lamp geometry (`0x302a`), exact 30-face table (`0x3d00`), and 32-shade warm
+ *       brown-to-cream AGA palette (`0x94e8`).
+ *     * Authentic 68EC020 static room pre-render blackouts (20/45/44 VBLs) and clean
+ *       Scene 3 exit to black until `$1C:3C`.
+ *   - **Subpart 11B (`$1C:3C` – `$1F:3F`, `10d_decrunched.bin`)**:
+ *     * Exact `104×104` Q8.8 UV Celtic swirl sphere (`tex0`/`tex90`), 8-bank Phong
+ *       shading, Bit-4 glossy burgundy nebula environment reflection map, 2-VBL
+ *       double-buffered surface updates, and `DIWSTRT = $2b81` (`-1` scanline) crop.
+ */
+
+import {
+  sinQ8,
+  cosQ8,
+  packAbgr,
+  abgrR,
+  abgrG,
+  abgrB,
+  divTrunc,
+  clamp,
+  isqrt,
+  readI16LE,
+  readU16BE,
+  readI16BE,
+  readU32BE,
+  readAbgrPalette,
+} from './fixed.js';
+
+const SRC_W = 320;
+const SRC_H = 256;
+const MAX_ROOM_VERTS = 256;
+const MAX_ROOM_QUADS = 256;
+const MAX_NODES_WORDS = 256; // 512 bytes covers all lamp nodes + 40 verts
+const BLACK_ABGR = 0xFF000000;
+
+/** Exact 3 scenes from `10c_part @ 0x034e`, `0x039e`, and `0x0422`. */
+const SCENES = [
+  {
+    rigTable: 0x28D4,
+    rx: 0x00F0, ry: 0x0000, rz: 0x0000,
+    focal: 0x02BC, // 700
+    dxOff: -2, dyOff: 0,
+    meshAV: 0x40B0, meshAF: 0x533E,
+    meshBV: -1, meshBF: -1,
+    extraDx: 0, extraDy: 0, extraDz: 0,
+  },
+  {
+    rigTable: 0x2946,
+    rx: 0x0140, ry: 0x00F0, rz: 0x0000,
+    focal: 0x0258, // 600
+    dxOff: 0, dyOff: 30,
+    meshAV: 0x4ED8, meshAF: 0x63B2,
+    meshBV: 0x460C, meshBF: 0x59E2,
+    // Cumulative translation after 0x422 (-150,0,-500) + 0x39e (+200,-100,+1000)
+    extraDx: 50, extraDy: -100, extraDz: 500,
+  },
+  {
+    rigTable: 0x29B8,
+    rx: 0x00F0, ry: 0x0890, rz: 0x0000,
+    focal: 0x02BC, // 700
+    dxOff: -24, dyOff: 0,
+    meshAV: 0x4ED8, meshAF: 0x63B2,
+    meshBV: 0x4A00, meshBF: 0x5E5E,
+    extraDx: -150, extraDy: 0, extraDz: -500,
+  },
+];
+
+/** Exact 18-entry 3-word floor-impact spin table from `10d @ 0x0e4c`: `[du, dv, dRoll]`. */
+const SPIN_TBL = [
+  [5, -3, 0],   [5, -6, 1],  [5, -6, 1],  [10, 3, 1],
+  [10, 3, 1],   [10, 3, 1],  [8, 6, -1],  [8, 6, -1],
+  [-4, 2, -1],  [-5, -3, 1], [5, -5, 1],  [5, -9, -1],
+  [3, 4, -1],   [-3, 4, 0],  [-8, -6, -1], [-6, 4, 1],
+  [5, 11, -1],  [6, -7, 1],
+];
+
+function agaHiLoToAbgr(hi, lo) {
+  const r = (((hi >>> 8) & 0xF) << 4) | ((lo >>> 8) & 0xF);
+  const g = (((hi >>> 4) & 0xF) << 4) | ((lo >>> 4) & 0xF);
+  const b = ((hi & 0xF) << 4) | (lo & 0xF);
+  return packAbgr(r, g, b);
+}
+
+/** Exact verbatim 68020 zero-multiply 3×3 rotation matrix from `10c_part @ 0x3b44..0x3c50`. */
+function buildCameraMat(rxIn, ryIn, rzIn) {
+  let d0 = (rxIn >> 1) & 0x7FF;
+  let d1 = (ryIn >> 1) & 0x7FF;
+  let d2 = (rzIn >> 1) & 0x7FF;
+
+  let d3 = (d0 - d1) & 0x7FF;
+  let d4 = (d0 + d2) & 0x7FF;
+  let d5 = (d0 - d2) & 0x7FF;
+
+  const a3 = d3;
+  const a4 = d4;
+  const a5 = d5;
+
+  const d6 = (d3 - d2) & 0x7FF;
+  d3 = (d3 + d2) & 0x7FF;
+  d4 = (d4 + d1) & 0x7FF;
+  d5 = (d5 + d1) & 0x7FF;
+  d0 = (d0 + d1) & 0x7FF;
+  const a6 = d1;
+  d1 = (d1 - d2) & 0x7FF;
+  d2 = (d2 + a6) & 0x7FF;
+
+  const r00 = (cosQ8(d2) + cosQ8(d1)) >> 1;
+  const r01 = (sinQ8(d1) - sinQ8(d2)) >> 1;
+  const r02 = -sinQ8(a6);
+
+  const r10 = (((cosQ8(d4) + cosQ8(d5) - cosQ8(d3) - cosQ8(d6)) >> 1) + sinQ8(a4) - sinQ8(a5)) >> 1;
+  const r11 = (((sinQ8(d5) + sinQ8(d3) - sinQ8(d4) - sinQ8(d6)) >> 1) + cosQ8(a4) + cosQ8(a5)) >> 1;
+  const r12 = (-sinQ8(d0) - sinQ8(a3)) >> 1;
+
+  const r20 = (((sinQ8(d4) + sinQ8(d5) - sinQ8(d3) - sinQ8(d6)) >> 1) + cosQ8(a5) - cosQ8(a4)) >> 1;
+  const r21 = (((cosQ8(d4) - cosQ8(d5) - cosQ8(d3) + cosQ8(d6)) >> 1) + sinQ8(a4) + sinQ8(a5)) >> 1;
+  const r22 = (cosQ8(d0) + cosQ8(a3)) >> 1;
+
+  return [r00, r01, r02, r10, r11, r12, r20, r21, r22];
+}
+
+function lerpAbgr(c0, c1, t) {
+  const inv = 128 - t;
+  const r = (abgrR(c0) * inv + abgrR(c1) * t) >>> 7;
+  const g = (abgrG(c0) * inv + abgrG(c1) * t) >>> 7;
+  const b = (abgrB(c0) * inv + abgrB(c1) * t) >>> 7;
+  return packAbgr(r, g, b);
+}
+
+export class Part11Morph {
+  /** @param {Record<string, Uint8Array>} assets */
+  constructor(assets) {
+    this.data11a = assets['part11a_data.bin'];
+    this.tex11b = assets['part11b_texture.bin'];
+    this.bg11b = assets['part11b_bg.bin'];
+    this.sph11b = assets['part11b_sphere.bin'];
+
+    this.pal11a = readAbgrPalette(assets['part11a_palette.bin'], 32, 0);
+
+    // Extract exact 32-shade warm brown-to-cream Luxo lamp palette from `10c_part @ 0x94e8`
+    this.lampPal = new Uint32Array(32);
+    for (let i = 0; i < 32; i++) {
+      const w = readU32BE(this.data11a, 0x94E8 + i * 4);
+      this.lampPal[i] = agaHiLoToAbgr((w >>> 16) & 0xFFFF, w & 0xFFFF);
+    }
+
+    // Load exact 10d initial silver palette, target Celtic swirl palette, and burgundy bg
+    const pal11bRaw = assets['part11b_palettes.bin'];
+    this.pal11bSilver = readAbgrPalette(pal11bRaw, 32, 0);
+    this.pal11bColor = readAbgrPalette(pal11bRaw, 32, 32 * 4);
+    this.bg11bPal = readAbgrPalette(pal11bRaw, 4, 64 * 4);
+
+    // Precompute exact 3D face normal magnitudes (`norm_div`) for all 30 lamp faces (`10c_part @ 0x04d4..0x0552`)
+    this.lampFaceNorm = new Int32Array(32);
+    this.lampFaceNorm.fill(2048);
+    let foff = 0x3D00;
+    let fidx = 0;
+    while (fidx < 32) {
+      const grpCnt = readI16BE(this.data11a, foff);
+      foff += 2;
+      if (grpCnt < 0) break;
+      for (let fi = 0; fi <= grpCnt && fidx < 32; fi++) {
+        const v0 = readU16BE(this.data11a, foff + 2);
+        const v1 = readU16BE(this.data11a, foff + 4);
+        const v2 = readU16BE(this.data11a, foff + 6);
+        const initDiv = readI16BE(this.data11a, foff + 12);
+        foff += 16;
+
+        const p0x = readI16BE(this.data11a, 0x303C + v0 * 6);
+        const p0y = readI16BE(this.data11a, 0x303C + v0 * 6 + 2);
+        const p0z = readI16BE(this.data11a, 0x303C + v0 * 6 + 4);
+        const p1x = readI16BE(this.data11a, 0x303C + v1 * 6);
+        const p1y = readI16BE(this.data11a, 0x303C + v1 * 6 + 2);
+        const p1z = readI16BE(this.data11a, 0x303C + v1 * 6 + 4);
+        const p2x = readI16BE(this.data11a, 0x303C + v2 * 6);
+        const p2y = readI16BE(this.data11a, 0x303C + v2 * 6 + 2);
+        const p2z = readI16BE(this.data11a, 0x303C + v2 * 6 + 4);
+
+        const e1x = p1x - p0x, e1y = p1y - p0y, e1z = p1z - p0z;
+        const e2x = p2x - p0x, e2y = p2y - p0y, e2z = p2z - p0z;
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const area = isqrt(nx * nx + ny * ny + nz * nz);
+        this.lampFaceNorm[fidx] = Math.max(1, area + initDiv);
+        fidx++;
+      }
+    }
+
+    // Load exact 104×104 Q8.8 (u, v) sphere UV table (`10d_decrunched @ 0xd518..0xf758`)
+    const uvRaw = assets['part11b_uv.bin'];
+    this.sphU16 = new Int16Array(104 * 104);
+    this.sphV16 = new Int16Array(104 * 104);
+    for (let i = 0; i < 104 * 104; i++) {
+      this.sphU16[i] = readI16LE(uvRaw, i * 4);
+      this.sphV16[i] = readI16LE(uvRaw, i * 4 + 2);
+    }
+
+    // Build exact 90°-rotated copy of 128×128 Celtic texture (`10d @ 0x0692..0x06e8`)
+    this.tex90 = new Uint8Array(128 * 128);
+    for (let v = 0; v < 128; v++) {
+      for (let u = 0; u < 128; u++) {
+        this.tex90[(v << 7) | u] = this.tex11b[((127 - u) << 7) | ((v + 64) & 127)];
+      }
+    }
+
+    // Unpack exact 352×306 Bitplane-1 environment reflection map (`10d @ 0x08ac..0x08de`)
+    const envRaw = assets['part11b_env.bin'];
+    this.envPairs = new Uint8Array(6732 * 8);
+    let epIdx = 0;
+    for (let wi = 0; wi < 6732; wi++) {
+      const w = readU16BE(envRaw, wi * 2);
+      for (let k = 0; k < 8; k++) {
+        this.envPairs[epIdx++] = (w >>> (14 - k * 2)) & 3;
+      }
+    }
+
+    this.roomBg = new Uint32Array(SRC_W * SRC_H);
+    this.canvas = new Uint32Array(SRC_W * SRC_H);
+    this.nodes = new Int16Array(MAX_NODES_WORDS);
+    this.rigPtrs = new Int32Array(14);
+    this.rigOps = new Uint32Array(14);
+    this.splineFrames = new Uint16Array(14);
+
+    // Scratch buffers for sphere Phong palette banks (8 × 32)
+    this.banks = new Uint32Array(8 * 32);
+    this.bgLive = new Uint32Array(4);
+
+    this.reset();
+  }
+
+  reset() {
+    this.vbl = 0;
+    this.sphereVbl = 0;
+    this.isSpherePhase = false;
+    this.sphereU = 0;
+    this.sphereV = 0;
+    this.sphereDu = 5;
+    this.sphereDv = -3;
+    this.sphereRoll = 0;
+    this.sphereDroll = 0;
+    this.sphereYOff = 0;
+    this.sphereYPer = 112;
+    this.sphereSpinIdx = 0;
+    this.pendRoll = 0;
+    this.pendSu = 0;
+    this.pendSv = 0;
+    this.pendEfc = 0x52AC;
+    this.dispRoll = 0;
+    this.dispSu = 0;
+    this.dispSv = 0;
+    this.dispEfc = 0x52AC;
+    this.allScenesDone = false;
+    this.sceneBlackVbls = 20; // ~0.4s black while 68EC020 renders Scene 1 Gouraud staircase
+    this.loadScene(0);
+  }
+
+  loadScene(idx) {
+    this.sceneIdx = idx % 3;
+    const sc = SCENES[this.sceneIdx];
+    this.camMat = buildCameraMat(sc.rx, sc.ry, sc.rz);
+    this.sceneDone = false;
+    this.nodes.fill(0);
+    this.lastOp4Cross = [0, 128, 0];
+
+    for (let k = 0; k < 14; k++) {
+      this.rigPtrs[k] = readU32BE(this.data11a, sc.rigTable + k * 8);
+      this.rigOps[k] = readU32BE(this.data11a, sc.rigTable + k * 8 + 4);
+      this.splineFrames[k] = 0;
+    }
+
+    // Render static Gouraud checkerboard 3D room/staircase backdrop once for this scene
+    this.roomBg.fill(this.pal11a[0]);
+    this.renderRoomMesh(sc.meshAV, sc.meshAF, sc.focal, sc.dxOff, sc.dyOff, sc.extraDx, sc.extraDy, sc.extraDz);
+    if (sc.meshBV >= 0 && sc.meshBF >= 0) {
+      this.renderRoomMesh(sc.meshBV, sc.meshBF, sc.focal, sc.dxOff, sc.dyOff, 0, 0, 0);
+    }
+    this.canvas.set(this.roomBg);
+  }
+
+  renderRoomMesh(voff, foff, focal, dxOff, dyOff, tx, ty, tz) {
+    const data = this.data11a;
+    const nv = Math.min(MAX_ROOM_VERTS, readU32BE(data, voff) + 1);
+    const nfRaw = readU32BE(data, foff) + 1;
+    const nq = Math.min(MAX_ROOM_QUADS, nfRaw >>> 1);
+
+    const sx = new Int32Array(nv);
+    const sy = new Int32Array(nv);
+    const rxArr = new Int32Array(nv);
+    const ryArr = new Int32Array(nv);
+    const rzArr = new Int32Array(nv);
+
+    const m = this.camMat;
+    // Exact `10c_part` center: `0x05ae` `176` + `DDFSTRT=$30` (-16) + `BPLCON1=$55` (+5) = `165`.
+    const cxScr = 165 + dxOff;
+    const cyScr = 128 + dyOff;
+
+    for (let i = 0; i < nv; i++) {
+      const x0 = ((readI16BE(data, voff + 4 + i * 6) * 0x164) >> 8) + tx;
+      const y0 = ((readI16BE(data, voff + 4 + i * 6 + 2) * 0x164) >> 8) + 0x46 + ty;
+      const z0 = ((readI16BE(data, voff + 4 + i * 6 + 4) * 0x164) >> 8) + tz;
+
+      const xr = (x0 * m[0] + y0 * m[1] + z0 * m[2]) >> 8;
+      const yr = (x0 * m[3] + y0 * m[4] + z0 * m[5]) >> 8;
+      const zr = (x0 * m[6] + y0 * m[7] + z0 * m[8]) >> 8;
+
+      rxArr[i] = xr;
+      ryArr[i] = yr;
+      rzArr[i] = zr;
+
+      const denom = Math.max(64, zr + 0x5DC);
+      sx[i] = cxScr + divTrunc(xr * focal, denom);
+      sy[i] = cyScr + divTrunc(yr * focal, denom);
+    }
+
+    const quads = new Array(nq);
+    for (let qi = 0; qi < nq; qi++) {
+      const q0 = readU16BE(data, foff + 4 + qi * 8);
+      const q1 = readU16BE(data, foff + 4 + qi * 8 + 2);
+      const q2 = readU16BE(data, foff + 4 + qi * 8 + 4);
+      const q3 = readU16BE(data, foff + 4 + qi * 8 + 6);
+      const avgZ = (rzArr[q0] + rzArr[q1] + rzArr[q2] + rzArr[q3]) >> 2;
+      quads[qi] = { q0, q1, q2, q3, z: avgZ, checker: (qi & 1) !== 0 ? 4 : 0 };
+    }
+
+    // Painter's insertion sort back-to-front (largest Z first)
+    for (let i = 1; i < nq; i++) {
+      const key = quads[i];
+      let j = i;
+      while (j > 0 && quads[j - 1].z < key.z) {
+        quads[j] = quads[j - 1];
+        j--;
+      }
+      quads[j] = key;
+    }
+
+    const vc = new Int32Array(4);
+    for (let qi = 0; qi < nq; qi++) {
+      const q = quads[qi];
+      const v0 = q.q0, v1 = q.q1, v2 = q.q2, v3 = q.q3;
+      const dx1 = rxArr[v1] - rxArr[v0];
+      const dy1 = ryArr[v1] - ryArr[v0];
+      const dx2 = rxArr[v3] - rxArr[v0];
+      const dy2 = ryArr[v3] - ryArr[v0];
+      const areaAbs = Math.abs(dx1 * dy2 - dy1 * dx2);
+      const baseShade = divTrunc(areaAbs * 15, 4450) + 12 + q.checker;
+
+      const idxArr = [v0, v1, v2, v3];
+      for (let k = 0; k < 4; k++) {
+        const vi = idxArr[k];
+        const r2 = (rxArr[vi] * rxArr[vi] + ryArr[vi] * ryArr[vi] + rzArr[vi] * rzArr[vi]) >> 14;
+        const vig = Math.max(0, 32 - r2);
+        vc[k] = clamp((baseShade * vig) >> 5, 1, 31);
+      }
+
+      this.drawGouraudTri(this.roomBg, sx[v0], sy[v0], vc[0], sx[v1], sy[v1], vc[1], sx[v2], sy[v2], vc[2]);
+      this.drawGouraudTri(this.roomBg, sx[v0], sy[v0], vc[0], sx[v2], sy[v2], vc[2], sx[v3], sy[v3], vc[3]);
+    }
+  }
+
+  getNode(byteOff) {
+    const wi = byteOff >>> 1;
+    return [this.nodes[wi], this.nodes[wi + 1], this.nodes[wi + 2]];
+  }
+
+  setNode(byteOff, v0, v1, v2) {
+    const wi = byteOff >>> 1;
+    this.nodes[wi] = v0;
+    this.nodes[wi + 1] = v1;
+    this.nodes[wi + 2] = v2;
+  }
+
+  /** Executes the exact 6-opcode Luxo Lamp IK + Cubic Bézier Rig VM (`10c_part @ 0x2a32..0x3028`). */
+  stepLampRig() {
+    const data = this.data11a;
+    for (let k = 0; k < 14; k++) {
+      const ptr = this.rigPtrs[k];
+      const op = this.rigOps[k];
+
+      if (op === 0) {
+        // Exact Cubic Bézier spline evaluation (`0x2f9e..0x3028`)
+        let cur = ptr;
+        while (true) {
+          if (readU16BE(data, cur) === 0x8888) {
+            this.sceneDone = true;
+            break;
+          }
+          const dur = readU16BE(data, cur + 2);
+          if (this.splineFrames[k] >= dur) {
+            cur += 0x1E;
+            this.rigPtrs[k] = cur;
+            this.splineFrames[k] = 0;
+            continue;
+          }
+          const fr = this.splineFrames[k];
+          this.splineFrames[k] = fr + 1;
+
+          const tIdx = Math.min(255, Math.trunc((fr * 256) / Math.max(1, dur)));
+          const bOff = 0x8A5A + tIdx * 8;
+          const w0 = readI16BE(data, bOff);
+          const w1 = readI16BE(data, bOff + 2);
+          const w2 = readI16BE(data, bOff + 4);
+          const w3 = readI16BE(data, bOff + 6);
+
+          const p0x = readI16BE(data, cur + 6),  p0y = readI16BE(data, cur + 8),  p0z = readI16BE(data, cur + 10);
+          const t0x = readI16BE(data, cur + 12), t0y = readI16BE(data, cur + 14), t0z = readI16BE(data, cur + 16);
+          const t1x = readI16BE(data, cur + 18), t1y = readI16BE(data, cur + 20), t1z = readI16BE(data, cur + 22);
+          const p1x = readI16BE(data, cur + 24), p1y = readI16BE(data, cur + 26), p1z = readI16BE(data, cur + 28);
+
+          const c1x = p0x + t0x, c1y = p0y + t0y, c1z = p0z + t0z;
+          const c2x = p1x - t1x, c2y = p1y - t1y, c2z = p1z - t1z;
+
+          const ox = (p0x * w0 + c1x * w1 + c2x * w2 + p1x * w3) >> 15;
+          const oy = (p0y * w0 + c1y * w1 + c2y * w2 + p1y * w3) >> 15;
+          const oz = (p0z * w0 + c1z * w1 + c2z * w2 + p1z * w3) >> 15;
+          this.setNode(readU16BE(data, cur + 4), ox, oy, oz);
+          break;
+        }
+      } else if (op === 1) {
+        // Exact 2-bone circle-intersection elbow IK (`0x2ed4..0x2f62`)
+        const off0 = readU16BE(data, ptr);
+        const off1 = readU16BE(data, ptr + 2);
+        const l2Sq = readI16BE(data, ptr + 4);
+        const l1Sq = readI16BE(data, ptr + 6);
+        const dst = readU16BE(data, ptr + 8);
+
+        const p0 = this.getNode(off0);
+        const p1 = this.getNode(off1);
+        const dx = p1[0] - p0[0];
+        const dy = p1[1] - p0[1];
+        const d2 = Math.max(1, dx * dx + dy * dy);
+        const d5 = l1Sq - l2Sq + d2;
+        const twoD2 = d2 * 2;
+
+        const mx = p0[0] + Math.trunc((dx * d5) / twoD2);
+        const my = p0[1] + Math.trunc((dy * d5) / twoD2);
+        const dist = Math.max(1, isqrt(d2));
+        const h2 = Math.max(0, l1Sq - Math.trunc((d5 * d5) / (twoD2 * 2)));
+        const h = isqrt(h2);
+
+        const ex = mx + Math.trunc((dy * h) / dist);
+        const ey = my + Math.trunc((-dx * h) / dist);
+        this.setNode(dst, ex, ey, p0[2]);
+      } else if (op === 2) {
+        // Exact orthonormal basis frame + cuboid local-to-world transform (`0x2ade..0x2cb0`)
+        const origOff = readU16BE(data, ptr);
+        const vOff = readU16BE(data, ptr + 2);
+        const vCnt = readU16BE(data, ptr + 4) + 1;
+        const uOff = readU16BE(data, ptr + 6);
+        const uRef = readI16BE(data, ptr + 8);
+        const v1Off = readU16BE(data, ptr + 10);
+        const v1Ref = readI16BE(data, ptr + 12);
+
+        let u = this.getNode(uOff);
+        if (uRef >= 0) {
+          const r = this.getNode(uRef);
+          u = [u[0] - r[0], u[1] - r[1], u[2] - r[2]];
+        }
+        let v1 = this.getNode(v1Off);
+        if (v1Ref >= 0) {
+          const r = this.getNode(v1Ref);
+          v1 = [v1[0] - r[0], v1[1] - r[1], v1[2] - r[2]];
+        }
+
+        const uLen = Math.max(1, isqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]));
+        u = [divTrunc(u[0] * 128, uLen), divTrunc(u[1] * 128, uLen), divTrunc(u[2] * 128, uLen)];
+        this.setNode(uOff, u[0], u[1], u[2]);
+
+        let w = [
+          u[1] * v1[2] - u[2] * v1[1],
+          u[2] * v1[0] - u[0] * v1[2],
+          u[0] * v1[1] - u[1] * v1[0],
+        ];
+        const wLen = Math.max(1, isqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]));
+        w = [divTrunc(w[0] * 128, wLen), divTrunc(w[1] * 128, wLen), divTrunc(w[2] * 128, wLen)];
+        this.setNode(v1Off, w[0], w[1], w[2]);
+
+        const t = [
+          (u[1] * w[2] - u[2] * w[1]) >> 7,
+          (u[2] * w[0] - u[0] * w[2]) >> 7,
+          (u[0] * w[1] - u[1] * w[0]) >> 7,
+        ];
+
+        const orig = this.getNode(origOff);
+        for (let vi = 0; vi < vCnt; vi++) {
+          const bo = vOff + vi * 6;
+          const lx = readI16BE(data, 0x302A + bo);
+          const ly = readI16BE(data, 0x302A + bo + 2);
+          const lz = readI16BE(data, 0x302A + bo + 4);
+          const wx = orig[0] + ((lx * u[0] + ly * w[0] + lz * t[0]) >> 7);
+          const wy = orig[1] + ((lx * u[1] + ly * w[1] + lz * t[1]) >> 7);
+          const wz = orig[2] + ((lx * u[2] + ly * w[2] + lz * t[2]) >> 7);
+          this.setNode(bo, wx, wy, wz);
+        }
+      } else if (op === 3) {
+        // Exact copy static lamp nodes from `0x302a` (`0x2aac..0x2adc`)
+        let p = ptr;
+        while (readU16BE(data, p) !== 0x8888) {
+          const src = readU16BE(data, p);
+          const dstRaw = readU16BE(data, p + 2);
+          const dst = dstRaw === 0xFFFF ? src : dstRaw;
+          this.setNode(
+            dst,
+            readI16BE(data, 0x302A + src),
+            readI16BE(data, 0x302A + src + 2),
+            readI16BE(data, 0x302A + src + 4)
+          );
+          p += 4;
+        }
+      } else if (op === 4) {
+        // Exact world orientation transform on all 40 lamp vertices (`0x2cb2..0x2eaa`)
+        const origOff = readU16BE(data, ptr);
+        const uOff = readU16BE(data, ptr + 2);
+        const uRef = readI16BE(data, ptr + 4);
+        const v1Off = readU16BE(data, ptr + 6);
+        const v1Ref = readI16BE(data, ptr + 8);
+
+        let u = this.getNode(uOff);
+        if (uRef >= 0) {
+          const r = this.getNode(uRef);
+          u = [u[0] - r[0], u[1] - r[1], u[2] - r[2]];
+        }
+        let v1 = this.getNode(v1Off);
+        if (v1Ref >= 0) {
+          const r = this.getNode(v1Ref);
+          v1 = [v1[0] - r[0], v1[1] - r[1], v1[2] - r[2]];
+        }
+
+        const uLen = Math.max(1, isqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]));
+        u = [divTrunc(u[0] * 128, uLen), divTrunc(u[1] * 128, uLen), divTrunc(u[2] * 128, uLen)];
+
+        let w = [
+          u[1] * v1[2] - u[2] * v1[1],
+          u[2] * v1[0] - u[0] * v1[2],
+          u[0] * v1[1] - u[1] * v1[0],
+        ];
+        let w2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        if (w2 === 0) {
+          w = this.lastOp4Cross;
+          w2 = Math.max(1, w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        } else {
+          this.lastOp4Cross = w;
+        }
+        const wLen = Math.max(1, isqrt(w2));
+        w = [divTrunc(w[0] * 128, wLen), divTrunc(w[1] * 128, wLen), divTrunc(w[2] * 128, wLen)];
+
+        const t = [
+          (u[1] * w[2] - u[2] * w[1]) >> 7,
+          (u[2] * w[0] - u[0] * w[2]) >> 7,
+          (u[0] * w[1] - u[1] * w[0]) >> 7,
+        ];
+
+        const orig = this.getNode(origOff);
+        for (let vi = 0; vi < 40; vi++) {
+          const bo = 18 + vi * 6;
+          const p = this.getNode(bo);
+          const dx = p[0] - orig[0];
+          const dy = p[1] - orig[1];
+          const dz = p[2] - orig[2];
+          const wx = orig[0] + ((dx * u[0] + dy * t[0] + dz * w[0]) >> 7);
+          const wy = orig[1] + ((dx * u[1] + dy * t[1] + dz * w[1]) >> 7);
+          const wz = orig[2] + ((dx * u[2] + dy * t[2] + dz * w[2]) >> 7);
+          this.setNode(bo, wx, wy, wz);
+        }
+      } else if (op === 5) {
+        // Exact X/Z offset add (`0x2a90..0x2aaa`)
+        let p = ptr;
+        while (readU16BE(data, p) !== 0x8888) {
+          const src = readU16BE(data, p);
+          const dst = readU16BE(data, p + 2);
+          const s = this.getNode(src);
+          const d = this.getNode(dst);
+          this.setNode(dst, d[0] + s[0], d[1], d[2] + s[2]);
+          p += 4;
+        }
+      }
+    }
+  }
+
+  renderLampOverlay() {
+    this.canvas.set(this.roomBg);
+
+    const data = this.data11a;
+    const sc = SCENES[this.sceneIdx];
+    const m = this.camMat;
+    const cxScr = 165 + sc.dxOff;
+    const cyScr = 128 + sc.dyOff;
+
+    const px = new Int32Array(40);
+    const py = new Int32Array(40);
+    const pz = new Int32Array(40);
+    const vx = new Int32Array(40);
+    const vy = new Int32Array(40);
+
+    for (let i = 0; i < 40; i++) {
+      const p = this.getNode(18 + i * 6);
+      const xr = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2]) >> 8;
+      const yr = (p[0] * m[3] + p[1] * m[4] + p[2] * m[5]) >> 8;
+      const zr = (p[0] * m[6] + p[1] * m[7] + p[2] * m[8]) >> 8;
+
+      vx[i] = xr;
+      vy[i] = yr;
+      pz[i] = zr;
+      const denom = Math.max(64, zr + 0x5DC);
+      px[i] = cxScr + divTrunc(xr * sc.focal, denom);
+      py[i] = cyScr + divTrunc(yr * sc.focal, denom);
+    }
+
+    const drawList = [];
+    let foff = 0x3D00;
+    let fidx = 0;
+    while (drawList.length < 32 && fidx < 32) {
+      const grpCnt = readI16BE(data, foff);
+      foff += 2;
+      if (grpCnt < 0) break;
+      for (let fi = 0; fi <= grpCnt && fidx < 32; fi++) {
+        const v0 = readU16BE(data, foff + 2);
+        const v1 = readU16BE(data, foff + 4);
+        const v2 = readU16BE(data, foff + 6);
+        const v3 = readU16BE(data, foff + 8);
+        const normDiv = this.lampFaceNorm[fidx];
+        foff += 16;
+        fidx++;
+
+        if (v0 >= 40 || v1 >= 40 || v2 >= 40 || v3 >= 40) continue;
+
+        const crossScr = (px[v1] - px[v0]) * (py[v2] - py[v0]) - (py[v1] - py[v0]) * (px[v2] - px[v0]);
+        if (crossScr >= 0) continue;
+
+        const crossV = (vx[v1] - vx[v0]) * (vy[v2] - vy[v0]) - (vy[v1] - vy[v0]) * (vx[v2] - vx[v0]);
+        const shade = clamp(divTrunc(-crossV * 31, normDiv), 1, 31);
+
+        drawList.push({
+          x0: px[v0], x1: px[v1], x2: px[v2], x3: px[v3],
+          y0: py[v0], y1: py[v1], y2: py[v2], y3: py[v3],
+          z: (pz[v0] + pz[v1] + pz[v2] + pz[v3]) >> 2,
+          col: this.lampPal[shade],
+        });
+      }
+    }
+
+    // Painter's sort back-to-front
+    for (let i = 1; i < drawList.length; i++) {
+      const key = drawList[i];
+      let j = i;
+      while (j > 0 && drawList[j - 1].z < key.z) {
+        drawList[j] = drawList[j - 1];
+        j--;
+      }
+      drawList[j] = key;
+    }
+
+    for (let i = 0; i < drawList.length; i++) {
+      const q = drawList[i];
+      this.drawFlatTri(q.x0, q.y0, q.x1, q.y1, q.x2, q.y2, q.col);
+      this.drawFlatTri(q.x0, q.y0, q.x2, q.y2, q.x3, q.y3, q.col);
+    }
+  }
+
+  stepVbl(syncWord) {
+    this.vbl++;
+    this.isSpherePhase = syncWord >= 0x1C3C;
+
+    if (!this.isSpherePhase) {
+      if (this.allScenesDone) return;
+      if (this.sceneBlackVbls > 0) {
+        this.sceneBlackVbls--;
+        return;
+      }
+      this.stepLampRig();
+      if (this.sceneDone) {
+        if (this.sceneIdx + 1 < SCENES.length) {
+          // Authentic 68EC020 static Gouraud room pre-render blackout (~45 VBLs 1->2, ~44 VBLs 2->3)
+          this.sceneBlackVbls = this.sceneIdx === 0 ? 45 : 44;
+          this.loadScene(this.sceneIdx + 1);
+        } else {
+          // Scene 3 finished: exit cleanly to black until `$1C:3C`
+          this.allScenesDone = true;
+        }
+        return;
+      }
+      this.renderLampOverlay();
+    } else {
+      this.renderTexturedSphere();
+      this.sphereVbl++;
+    }
+  }
+
+  drawGouraudTri(dst, x0, y0, c0, x1, y1, c1, x2, y2, c2) {
+    let t;
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = c0; c0 = c1; c1 = t; }
+    if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; t = c1; c1 = c2; c2 = t; }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = c0; c0 = c1; c1 = t; }
+    if (y0 === y2) return;
+
+    const yStart = Math.max(0, y0);
+    const yEnd = Math.min(SRC_H - 1, y2);
+    const dy02 = y2 - y0;
+    const dy01 = y1 - y0;
+    const dy12 = y2 - y1;
+    const pal = this.pal11a;
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const xa = x0 + divTrunc((x2 - x0) * (y - y0), dy02);
+      const ca = c0 + divTrunc((c2 - c0) * (y - y0), dy02);
+
+      let xb, cb;
+      if (y < y1 && dy01 > 0) {
+        xb = x0 + divTrunc((x1 - x0) * (y - y0), dy01);
+        cb = c0 + divTrunc((c1 - c0) * (y - y0), dy01);
+      } else if (dy12 > 0) {
+        xb = x1 + divTrunc((x2 - x1) * (y - y1), dy12);
+        cb = c1 + divTrunc((c2 - c1) * (y - y1), dy12);
+      } else {
+        xb = x1;
+        cb = c1;
+      }
+
+      let lx = xa, rx = xb, lc = ca, rc = cb;
+      if (lx > rx) { t = lx; lx = rx; rx = t; t = lc; lc = rc; rc = t; }
+      if (rx < 0 || lx >= SRC_W) continue;
+
+      const span = Math.max(1, rx - lx);
+      const cx0 = Math.max(0, lx);
+      const cx1 = Math.min(SRC_W - 1, rx);
+      const rowBase = y * SRC_W;
+
+      for (let x = cx0; x <= cx1; x++) {
+        const ci = clamp(lc + divTrunc((rc - lc) * (x - lx), span), 1, 31);
+        dst[rowBase + x] = pal[ci];
+      }
+    }
+  }
+
+  drawFlatTri(x0, y0, x1, y1, x2, y2, col) {
+    let t;
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (y0 === y2) return;
+
+    const yStart = Math.max(0, y0);
+    const yEnd = Math.min(SRC_H - 1, y2);
+    const dy02 = y2 - y0;
+    const dy01 = y1 - y0;
+    const dy12 = y2 - y1;
+    const canvas = this.canvas;
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const xa = x0 + divTrunc((x2 - x0) * (y - y0), dy02);
+      let xb;
+      if (y < y1 && dy01 > 0) {
+        xb = x0 + divTrunc((x1 - x0) * (y - y0), dy01);
+      } else if (dy12 > 0) {
+        xb = x1 + divTrunc((x2 - x1) * (y - y1), dy12);
+      } else {
+        xb = x1;
+      }
+
+      const lx = Math.max(0, Math.min(xa, xb));
+      const rx = Math.min(SRC_W - 1, Math.max(xa, xb));
+      if (lx <= rx) {
+        const rowBase = y * SRC_W;
+        canvas.fill(col, rowBase + lx, rowBase + rx + 1);
+      }
+    }
+  }
+
+  renderTexturedSphere() {
+    const d5 = this.sphereVbl;
+    const colorT = d5 <= 0xE1 ? 0 : (d5 < 0x102 ? (d5 - 0xE1) * 4 : 128);
+
+    const bgLive = this.bgLive;
+    for (let i = 0; i < 4; i++) {
+      bgLive[i] = lerpAbgr(BLACK_ABGR, this.bg11bPal[i], colorT);
+    }
+
+    // `10d @ 0x1074`: `DIWSTRT = $2b81` (1 scanline above standard PAL `$2c` -> shift up by 1 row).
+    const canvas = this.canvas;
+    const bg11b = this.bg11b;
+    for (let sy = 0; sy < SRC_H; sy++) {
+      const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
+      const dstBase = sy * SRC_W;
+      const srcBase = srcY * SRC_W;
+      for (let sx = 0; sx < SRC_W; sx++) {
+        canvas[dstBase + sx] = bgLive[bg11b[srcBase + sx] & 3];
+      }
+    }
+
+    // Build live 8-bank × 32-color Phong palette (`10d @ 0x0ab0..0x0b16`)
+    const banks = this.banks;
+    for (let bank = 0; bank < 8; bank++) {
+      const bright = bank === 0 ? 0 : (128 - (7 - bank) * 18);
+      const bOff = bank * 32;
+      for (let c = 0; c < 32; c++) {
+        const base = lerpAbgr(this.pal11bSilver[c], this.pal11bColor[c], colorT);
+        const r = (abgrR(base) * bright) >>> 7;
+        const g = (abgrG(base) * bright) >>> 7;
+        const b = (abgrB(base) * bright) >>> 7;
+        banks[bOff + c] = packAbgr(r, g, b);
+      }
+    }
+
+    // Exact 10d @ 0x0150..0x01b8 snappy ping-pong X + parabolic gravity Y bounce physics
+    const xm = (d5 % 176) - 88;
+    const xRaw = Math.abs(xm);
+    const cxOff = xRaw * 2 - 32;
+
+    const per = this.sphereYPer;
+    const halfPer = per >>> 1;
+    const ym = ((d5 + this.sphereYOff) % per) - halfPer;
+    const ySq = ym * ym;
+    if (ySq === 0) {
+      if (d5 >= 0x428) {
+        this.sphereYOff = 0;
+        this.sphereYPer = 112;
+      } else {
+        this.sphereYOff = 28;
+        this.sphereYPer = 56;
+      }
+    }
+    let cyOffRaw = (ySq >> 2) - 32;
+    if (cyOffRaw === 0xA4) {
+      const sp = SPIN_TBL[this.sphereSpinIdx % SPIN_TBL.length];
+      this.sphereDu = sp[0];
+      this.sphereDv = sp[1];
+      this.sphereDroll = sp[2];
+      this.sphereSpinIdx++;
+    }
+    if (cyOffRaw > 0x102) cyOffRaw = 0x102;
+
+    // Exact `10d @ 0x009a..0x01d0` VBL IRQ updates
+    const rollVbl = this.sphereRoll & 0x7F;
+    this.sphereRoll = (this.sphereRoll + this.sphereDroll) | 0;
+
+    const uIdx = (this.sphereU & 0xFFE) >> 1;
+    const vIdx = (this.sphereV & 0xFFE) >> 1;
+    this.sphereU = (this.sphereU + this.sphereDu) | 0;
+    this.sphereV = (this.sphereV + this.sphereDv) | 0;
+
+    const sUVbl = sinQ8(uIdx);
+    const sVVbl = sinQ8(vIdx);
+    const efcVbl = 0x52AC + cyOffRaw * 176 + xRaw;
+
+    // 2-VBL double-buffered sphere surface render (`10d @ 0x0044..0x0088`)
+    if (d5 === 0) {
+      this.pendRoll = rollVbl; this.pendSu = sUVbl; this.pendSv = sVVbl; this.pendEfc = efcVbl;
+      this.dispRoll = rollVbl; this.dispSu = sUVbl; this.dispSv = sVVbl; this.dispEfc = efcVbl;
+    } else if ((d5 & 1) === 1) {
+      this.dispRoll = this.pendRoll; this.dispSu = this.pendSu; this.dispSv = this.pendSv; this.dispEfc = this.pendEfc;
+      this.pendRoll = rollVbl; this.pendSu = sUVbl; this.pendSv = sVVbl; this.pendEfc = efcVbl;
+    }
+
+    const rollCur = this.dispRoll;
+    const sU = this.dispSu;
+    const sV = this.dispSv;
+    const efc = this.dispEfc;
+
+    const flip180 = (rollCur & 64) === 0;
+    const rot90 = (rollCur & 63) < 32;
+    const angIdx = (rollCur & 31) * 16;
+    const sinA = sinQ8(angIdx);
+    const cosA = cosQ8(angIdx);
+
+    const baseTex = rot90 ? 0 : 64 * 128;
+    const d2Off = rot90
+      ? ((64 - sV) & 127) + (sU << 7)
+      : ((64 + sU) & 127) + (sV << 7);
+    const texSrc = rot90 ? this.tex90 : this.tex11b;
+
+    const cyOff = cyOffRaw - 1;
+    const sph11b = this.sph11b;
+    const sphU16 = this.sphU16;
+    const sphV16 = this.sphV16;
+    const envPairs = this.envPairs;
+    const envLen = envPairs.length;
+
+    for (let sy = 0; sy < 208; sy++) {
+      const dyI = sy + cyOff;
+      if (dyI < 0 || dyI >= SRC_H) continue;
+      const dstBase = dyI * SRC_W;
+      const srow = sy * 256;
+      const topHalf = sy < 104;
+      const byTop = topHalf ? (sy >> 1) : (103 - (sy >> 1));
+      const uvRow = byTop * 104;
+      const useNeg = (!topHalf) !== flip180;
+
+      for (let sx = 0; sx < 208; sx++) {
+        const shade = sph11b[srow + sx] & 7;
+        if (shade === 0) continue;
+        const dxI = sx + cxOff;
+        if (dxI < 0 || dxI >= SRC_W) continue;
+
+        const bxTop = topHalf ? (sx >> 1) : (103 - (sx >> 1));
+        const uvU = sphU16[uvRow + bxTop];
+        let tv = 0;
+        let eb = 0;
+        if (uvU !== -32768) {
+          const uvV = sphV16[uvRow + bxTop];
+          const uRot = (uvU * cosA - uvV * sinA) >> 16;
+          const vRot = (uvU * sinA + uvV * cosA) >> 16;
+          const uvLin = (vRot << 7) + uRot;
+          const tidxI = useNeg
+            ? baseTex + d2Off - 129 - uvLin
+            : baseTex + d2Off + uvLin;
+          tv = texSrc[tidxI & 16383] & 15;
+
+          const eoff = (uvV >> 8) * 176 + (uvU >> 9);
+          const eidx = topHalf ? (efc + eoff) : (efc - 177 - eoff);
+          if (eidx >= 0 && eidx < envLen) {
+            eb = (envPairs[eidx] >>> (1 - (sx & 1))) & 1;
+          }
+        }
+        canvas[dstBase + dxI] = banks[(shade << 5) | tv | (eb << 4)];
+      }
+    }
+  }
+
+  render(outFb, width, height) {
+    const canvas = this.canvas;
+    if (!this.isSpherePhase) {
+      if (this.allScenesDone || this.sceneBlackVbls > 0) {
+        outFb.fill(BLACK_ABGR, 0, width * height);
+        return;
+      }
+      // Exact 10c_part Copper window: 192-row viewport with 32px pure black letterbox top & bottom
+      for (let dy = 0; dy < height; dy++) {
+        const sy = ((dy * SRC_H) / height) | 0;
+        const dstBase = dy * width;
+        if (sy < 32 || sy >= 224) {
+          outFb.fill(BLACK_ABGR, dstBase, dstBase + width);
+          continue;
+        }
+        const srcBase = (sy - 32) * SRC_W;
+        for (let dx = 0; dx < width; dx++) {
+          const sx = ((dx * SRC_W) / width) | 0;
+          outFb[dstBase + dx] = canvas[srcBase + sx];
+        }
+      }
+      return;
+    }
+
+    for (let dy = 0; dy < height; dy++) {
+      const sy = ((dy * SRC_H) / height) | 0;
+      const srcBase = sy * SRC_W;
+      const dstBase = dy * width;
+      for (let dx = 0; dx < width; dx++) {
+        const sx = ((dx * SRC_W) / width) | 0;
+        outFb[dstBase + dx] = canvas[srcBase + sx];
+      }
+    }
+  }
+}

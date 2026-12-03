@@ -1,0 +1,387 @@
+/**
+ * Nexus 7 — Part 01: Opening Credits & DLTA Vortex
+ * (`04_part_0728e6.bin` + `01_part_000faa.bin`, sync `$00:00` – `$04:1E`)
+ *
+ * Exact port of `src/engine/part01_intro.zig`:
+ *   - 704×136 4-bitplane double-buffered DLTA background animation (alternating
+ *     Stream 0 [planes 0–1] and Stream 1 [planes 2–3] every PAL VBL).
+ *   - 39-glyph 32×38×2bpp proportional font flying from deterministic 68k PRNG
+ *     scatter positions (`$0eec`, seed `$0fda`) into centered credits words.
+ *   - 64-entry 24-bit AGA palette with exact 129-step fade curve (`$02b0`).
+ */
+
+import {
+  packAbgr, clamp, divTrunc,
+  readU16LE, readI16BE, readU32LE, readU32BE,
+} from './fixed.js';
+
+const SRC_W = 704;
+const SRC_H = 136;
+export const PART01_SRC_W = SRC_W;
+export const PART01_SRC_H = SRC_H;
+const ROW_BYTES = 88;
+const INTERLEAVED_STRIDE = ROW_BYTES * 2; // 0xB0 = 176 bytes
+const HALF_BUF_BYTES = INTERLEAVED_STRIDE * SRC_H; // 0x5D80 = 23,936 bytes
+const FRAME_BUF_BYTES = HALF_BUF_BYTES * 2; // 0xBB00 = 47,872 bytes
+const DLTA_STREAM1_OFFSET = 0x22CDC;
+
+const FONT_STRIDE = 156; // 39 glyphs * 4 bytes (32px wide)
+const FONT_H = 38;
+const CHARSET = 'abcdefghijklmnopqrstuvwxyz1234567890.,-';
+
+const GLYPH_WIDTHS = new Uint8Array([
+  0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x04, // a..i
+  0x14, 0x14, 0x14, 0x15, 0x15, 0x14, 0x14, 0x14, 0x14, // j..r
+  0x15, 0x14, 0x14, 0x14, 0x14, 0x15, 0x14, 0x15, 0x08, // s..z, 1
+  0x15, 0x14, 0x14, 0x15, 0x14, 0x14, 0x15, 0x14, 0x14, // 2..0
+  0x04, 0x06, 0x0C,                                     // . , -
+]);
+
+const CREDITS = [
+  { y: 0x28, spacing: 0x37, text: 'andromeda' },
+  { y: 0x28, spacing: 0x28, text: 'dr.jekyll' },
+  { y: 0x28, spacing: 0x28, text: 'mr.hyde' },
+  { y: 0x28, spacing: 0x28, text: 'interphace' },
+  { y: 0x28, spacing: 0x28, text: 'archmage' },
+  { y: 0x28, spacing: 0x28, text: 'view' },
+];
+
+const BLACK_ABGR = packAbgr(0, 0, 0);
+
+function glyphIndex(ch) {
+  const idx = CHARSET.indexOf(ch);
+  return idx >= 0 ? idx : 0;
+}
+
+function matchTag4(buf, pos, a, b, c, d) {
+  return pos + 4 <= buf.length &&
+    buf[pos] === a && buf[pos + 1] === b && buf[pos + 2] === c && buf[pos + 3] === d;
+}
+
+/** Alpha-blends two XRGB8888 colors by `alpha128 / 128`, returning ABGR32. */
+function blendRgbToAbgr(fromRgb, toRgb, alpha128) {
+  const a = alpha128 > 128 ? 128 : alpha128;
+  const inv = 128 - a;
+  const r0 = (fromRgb >>> 16) & 0xFF;
+  const g0 = (fromRgb >>> 8) & 0xFF;
+  const b0 = fromRgb & 0xFF;
+  const r1 = (toRgb >>> 16) & 0xFF;
+  const g1 = (toRgb >>> 8) & 0xFF;
+  const b1 = toRgb & 0xFF;
+  const r = (r0 * inv + r1 * a) >>> 7;
+  const g = (g0 * inv + g1 * a) >>> 7;
+  const b = (b0 * inv + b1 * a) >>> 7;
+  return packAbgr(r, g, b);
+}
+
+/** Alpha-blends an ABGR32 color toward an XRGB8888 target by `alpha128 / 128`. */
+function blendAbgrToRgb(fromAbgr, toRgb, alpha128) {
+  const a = alpha128 > 128 ? 128 : alpha128;
+  const inv = 128 - a;
+  const r0 = fromAbgr & 0xFF;
+  const g0 = (fromAbgr >>> 8) & 0xFF;
+  const b0 = (fromAbgr >>> 16) & 0xFF;
+  const r1 = (toRgb >>> 16) & 0xFF;
+  const g1 = (toRgb >>> 8) & 0xFF;
+  const b1 = toRgb & 0xFF;
+  const r = (r0 * inv + r1 * a) >>> 7;
+  const g = (g0 * inv + g1 * a) >>> 7;
+  const b = (b0 * inv + b1 * a) >>> 7;
+  return packAbgr(r, g, b);
+}
+
+export class Part01Intro {
+  /** @param {Record<string, Uint8Array>} assets */
+  constructor(assets) {
+    this.initFrames = assets['part01_init.bin'];
+    this.dltaStreams = assets['part01_dlta.bin'];
+    this.fontData = assets['part01_font.bin'];
+
+    const fadeBytes = assets['part01_fade_curve.bin'];
+    this.fadeCurve = new Uint16Array(129);
+    for (let i = 0; i < 129; i++) {
+      this.fadeCurve[i] = readU16LE(fadeBytes, i * 2);
+    }
+
+    const palBytes = assets['part01_palettes.bin'];
+    this.fgTarget = new Uint32Array(3);
+    for (let i = 0; i < 3; i++) {
+      this.fgTarget[i] = readU32LE(palBytes, i * 4);
+    }
+    this.bgTarget = new Uint32Array(16);
+    for (let i = 0; i < 16; i++) {
+      this.bgTarget[i] = readU32LE(palBytes, (3 + i) * 4);
+    }
+
+    // Double-buffered 704×136×4bpp background frames (exact layout of $43c0 & $fec0)
+    this.bgBufs = [new Uint8Array(FRAME_BUF_BYTES), new Uint8Array(FRAME_BUF_BYTES)];
+    this.textOverlay = new Uint8Array(SRC_W * SRC_H);
+    this.palette64 = new Uint32Array(64);
+    this.lineRgb = new Uint32Array(SRC_W);
+
+    this.wordLetters = [];
+    this._initCreditsScatter();
+    this.reset();
+  }
+
+  reset() {
+    this.frontIdx = 0;
+    this.bgBufs[0].set(this.initFrames.subarray(0, FRAME_BUF_BYTES));
+    this.bgBufs[1].set(this.initFrames.subarray(FRAME_BUF_BYTES, FRAME_BUF_BYTES * 2));
+    this.textOverlay.fill(0);
+    this.stream0Pos = 0;
+    this.stream1Pos = DLTA_STREAM1_OFFSET;
+    this.vblTick = 0;
+    this.halfStepToggle = false;
+    this.wordIdx = 0;
+    this.wordTick = 0;
+    this.creditsDone = false;
+    this._updatePalettes();
+  }
+
+  /** Replicates exact 68k PRNG ($0eec, seed $0fda) and word centering ($0c5a..$0cf8). */
+  _initCreditsScatter() {
+    let d0 = 0xAEC2, d1 = 0x3F2B, d2 = 0xE9AD, d3 = 0xA39E;
+    const nextRand = () => {
+      let s = d1 + d0; d1 = s & 0xFFFF; let x = s >>> 16;
+      s = d2 + d1 + x; d2 = s & 0xFFFF; x = s >>> 16;
+      s = d3 + d2 + x; d3 = s & 0xFFFF; x = s >>> 16;
+      s = d0 + d3 + x; d0 = s & 0xFFFF;
+      return d0;
+    };
+
+    const randDx = new Int32Array(47);
+    const randDy = new Int32Array(47);
+    for (let i = 0; i < 47; i++) {
+      randDx[i] = (nextRand() % 0xC8) - 0x64;
+      randDy[i] = (nextRand() % 0x50) - 0x28;
+    }
+
+    let rIdx = 0;
+    this.wordLetters = CREDITS.map((cred) => {
+      let totalW = 0;
+      for (let i = 0; i < cred.text.length; i++) {
+        totalW += GLYPH_WIDTHS[glyphIndex(cred.text[i])] + cred.spacing;
+      }
+      totalW -= cred.spacing;
+
+      let curX = divTrunc(704 - totalW, 2);
+      const letters = [];
+      for (let i = 0; i < cred.text.length; i++) {
+        const g = glyphIndex(cred.text[i]);
+        const sx = clamp(curX + randDx[rIdx], 0, 0x28F);
+        const sy = clamp(cred.y + randDy[rIdx], 0, 0x61);
+        rIdx++;
+        letters.push({ glyphIdx: g, startX: sx, startY: sy, targetX: curX, targetY: cred.y });
+        curX += GLYPH_WIDTHS[g] + cred.spacing;
+      }
+      return letters;
+    });
+  }
+
+  /** Advances Part 1 by one 50Hz PAL VBL (`04_part_0728e6.bin @ $0100`). */
+  stepVbl() {
+    this.vblTick = (this.vblTick + 1) >>> 0;
+    this.halfStepToggle = !this.halfStepToggle;
+
+    const backIdx = 1 - this.frontIdx;
+    if (this.halfStepToggle) {
+      this.stream0Pos = this._applyDltaHalf(
+        this.bgBufs[backIdx].subarray(0, HALF_BUF_BYTES),
+        this.stream0Pos,
+        0
+      );
+    } else {
+      this.stream1Pos = this._applyDltaHalf(
+        this.bgBufs[backIdx].subarray(HALF_BUF_BYTES, FRAME_BUF_BYTES),
+        this.stream1Pos,
+        DLTA_STREAM1_OFFSET
+      );
+      this.frontIdx = backIdx;
+    }
+
+    if (this.vblTick >= 0x190 && !this.creditsDone) {
+      this._stepCredits();
+    }
+    this._updatePalettes();
+  }
+
+  _applyDltaHalf(dstHalf, pos, streamStart) {
+    const dlta = this.dltaStreams;
+    // "ENDP" = 0x45, 0x4E, 0x44, 0x50 ; "DLTA" = 0x44, 0x4C, 0x54, 0x41
+    if (matchTag4(dlta, pos, 0x45, 0x4E, 0x44, 0x50)) {
+      pos = streamStart;
+    }
+    while (pos + 4 <= dlta.length && !matchTag4(dlta, pos, 0x44, 0x4C, 0x54, 0x41)) {
+      pos += 2;
+    }
+    if (pos + 4 > dlta.length) return streamStart;
+    pos += 4; // skip "DLTA"
+
+    while (pos + 4 <= dlta.length && !matchTag4(dlta, pos, 0x44, 0x4C, 0x54, 0x41)) {
+      const offRaw = readI16BE(dlta, pos);
+      const cntRaw = readI16BE(dlta, pos + 2);
+      pos += 4;
+
+      let dstOff = offRaw > 0 ? offRaw : 0;
+      if (cntRaw < 0) {
+        const runLen = -cntRaw;
+        const b0 = dlta[pos];
+        const b1 = dlta[pos + 1];
+        pos += 2;
+        for (let k = 0; k < runLen; k++) {
+          if (dstOff + ROW_BYTES < dstHalf.length) {
+            dstHalf[dstOff] = b0;
+            dstHalf[dstOff + ROW_BYTES] = b1;
+          }
+          dstOff += INTERLEAVED_STRIDE;
+        }
+      } else {
+        for (let k = 0; k < cntRaw; k++) {
+          const b0 = dlta[pos];
+          const b1 = dlta[pos + 1];
+          pos += 2;
+          if (dstOff + ROW_BYTES < dstHalf.length) {
+            dstHalf[dstOff] = b0;
+            dstHalf[dstOff + ROW_BYTES] = b1;
+          }
+          dstOff += INTERLEAVED_STRIDE;
+        }
+      }
+    }
+
+    if (
+      matchTag4(dlta, pos, 0x44, 0x4C, 0x54, 0x41) &&
+      matchTag4(dlta, pos + 4, 0x45, 0x4E, 0x44, 0x50)
+    ) {
+      return streamStart;
+    }
+    return pos;
+  }
+
+  _stepCredits() {
+    this.wordTick++;
+    if (this.wordTick > 0x132) {
+      this.wordTick = 1;
+      this.wordIdx++;
+      if (this.wordIdx >= CREDITS.length) {
+        this.creditsDone = true;
+        this.textOverlay.fill(0);
+        return;
+      }
+    }
+
+    if (this.wordTick <= 0x80) {
+      this.textOverlay.fill(0);
+      const t = this.wordTick;
+      const letters = this.wordLetters[this.wordIdx];
+      for (let i = 0; i < letters.length; i++) {
+        const la = letters[i];
+        const x = la.startX + divTrunc((la.targetX - la.startX) * t, 128);
+        const y = la.startY + divTrunc((la.targetY - la.startY) * t, 128);
+        this._blitGlyph(la.glyphIdx, x, y);
+      }
+    }
+  }
+
+  _blitGlyph(glyphIdx, dstX, dstY) {
+    const gOff = glyphIdx * 4;
+    const font = this.fontData;
+    const overlay = this.textOverlay;
+    for (let gy = 0; gy < FONT_H; gy++) {
+      const py = dstY + gy;
+      if (py < 0 || py >= SRC_H) continue;
+      const p0 = readU32BE(font, (gy * 2) * FONT_STRIDE + gOff);
+      const p1 = readU32BE(font, (gy * 2 + 1) * FONT_STRIDE + gOff);
+      const rowBase = py * SRC_W;
+      for (let gx = 0; gx < 32; gx++) {
+        const px = dstX + gx;
+        if (px < 0 || px >= SRC_W) continue;
+        const shift = 31 - gx;
+        const val = ((p0 >>> shift) & 1) | (((p1 >>> shift) & 1) << 1);
+        if (val !== 0) overlay[rowBase + px] |= val;
+      }
+    }
+  }
+
+  _updatePalettes() {
+    const bgAlpha = this.fadeCurve[this.vblTick < 128 ? this.vblTick : 128];
+    const pal = this.palette64;
+    for (let bg = 0; bg < 16; bg++) {
+      pal[bg] = blendRgbToAbgr(0x000000, this.bgTarget[bg], bgAlpha);
+    }
+
+    let textAlpha = 0;
+    if (this.vblTick >= 0x190 && !this.creditsDone) {
+      if (this.wordTick <= 0x80) {
+        textAlpha = this.fadeCurve[this.wordTick];
+      } else if (this.wordTick < 0xF2) {
+        textAlpha = 128;
+      } else {
+        const drop = (this.wordTick - 0xF2) * 2;
+        const rem = drop < 128 ? 128 - drop : 0;
+        textAlpha = this.fadeCurve[rem < 128 ? rem : 128];
+      }
+    }
+
+    for (let fgI = 0; fgI < 3; fgI++) {
+      const fgCol = this.fgTarget[fgI];
+      const base = (fgI + 1) * 16;
+      for (let bg = 0; bg < 16; bg++) {
+        pal[base + bg] = blendAbgrToRgb(pal[bg], fgCol, textAlpha);
+      }
+    }
+  }
+
+  /**
+   * Renders the active 704×136 cinemascope frame into an ABGR32 framebuffer.
+   * @param {Uint32Array} outFb
+   * @param {number} width
+   * @param {number} height
+   */
+  render(outFb, width, height) {
+    outFb.fill(BLACK_ABGR, 0, width * height);
+
+    const dstW = width;
+    const dstH = Math.min(height, ((dstW * (SRC_H * 2)) / SRC_W) | 0);
+    const yOffset = ((height - dstH) / 2) | 0;
+
+    const front = this.bgBufs[this.frontIdx];
+    const pal = this.palette64;
+    const overlay = this.textOverlay;
+    const lineRgb = this.lineRgb;
+    const stepFp = ((SRC_W << 16) / (dstW || 1)) >>> 0;
+
+    for (let dy = 0; dy < dstH; dy++) {
+      const sy = ((dy * SRC_H) / dstH) | 0;
+      const half0Row = sy * INTERLEAVED_STRIDE;
+      const half1Row = HALF_BUF_BYTES + half0Row;
+      const txtBase = sy * SRC_W;
+
+      let x = 0;
+      for (let bx = 0; bx < ROW_BYTES; bx++) {
+        const p0 = front[half0Row + bx];
+        const p1 = front[half0Row + ROW_BYTES + bx];
+        const p2 = front[half1Row + bx];
+        const p3 = front[half1Row + ROW_BYTES + bx];
+
+        for (let shift = 7; shift >= 0; shift--) {
+          const bgIdx =
+            ((p0 >>> shift) & 1) |
+            (((p1 >>> shift) & 1) << 1) |
+            (((p2 >>> shift) & 1) << 2) |
+            (((p3 >>> shift) & 1) << 3);
+          lineRgb[x] = pal[(overlay[txtBase + x] << 4) | bgIdx];
+          x++;
+        }
+      }
+
+      const dstBase = (yOffset + dy) * width;
+      let sxFp = 0;
+      for (let dx = 0; dx < dstW; dx++) {
+        outFb[dstBase + dx] = lineRgb[sxFp >>> 16];
+        sxFp = (sxFp + stepFp) >>> 0;
+      }
+    }
+  }
+}

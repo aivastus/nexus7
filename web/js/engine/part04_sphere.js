@@ -1,0 +1,237 @@
+/**
+ * Nexus 7 — Part 04: Golden-Ring Hollow 3D Sphere
+ * (`09_part_08a38c.bin` + `06_part_07fea0.bin`, sync `$08:00` – `$09:3F`)
+ *
+ * Exact port of `src/engine/part04_sphere.zig`:
+ *   - 320×256 4-color starry nebula fading in from black over 50 VBLs (`0246`).
+ *   - Bouncing 208×200 radius-100 hollow 5-ring sphere (`SPH_CX = 100`, matching
+ *     `part04_sphere_shade.bin` `x = [0..199]`), exact right-handed latitude rings
+ *     and polar caps (`0x07d8..0x0802`), zero-multiply trig rotation (`0d82..0ea4`).
+ *   - Exact 2-frame `x_raw` shift register (`0x072e`: `$06ea/$06ec`) and 4-buffer
+ *     sphere axis pipeline (`0x07a8`), exiting cleanly off-screen at `bounce_t == 0x28`.
+ */
+
+import {
+  sinQ8, cosQ8, packAbgr, xrgbToAbgr, divTrunc, isqrt, readU32LE,
+} from './fixed.js';
+
+export const SRC_W = 320;
+export const SRC_H = 256;
+const SPH_W = 208;
+const SPH_H = 200;
+const SPH_CX = 100;
+const SPH_CY = 100;
+const SPH_R2 = 10000;
+
+function inRingBand(h) {
+  const ah = h < 0 ? -h : h;
+  return ah >= 85 || (ah >= 48 && ah <= 63) || (ah >= 11 && ah <= 26);
+}
+
+export class Part04Sphere {
+  /** @param {Record<string, Uint8Array>} assets */
+  constructor(assets) {
+    this.bgPixels = assets['part04_bg.bin'];
+    this.sphereShade = assets['part04_sphere_shade.bin'];
+
+    const palBytes = assets['part04_palette.bin'];
+    this.frontPal = new Uint32Array(16);
+    for (let i = 0; i < 16; i++) {
+      this.frontPal[i] = xrgbToAbgr(readU32LE(palBytes, i * 4));
+    }
+    this.backRingCol = xrgbToAbgr(readU32LE(palBytes, 16 * 4));
+    this.bgTargetRgb = new Uint32Array(4);
+    for (let i = 0; i < 4; i++) {
+      this.bgTargetRgb[i] = readU32LE(palBytes, (17 + i) * 4);
+    }
+
+    // Precompute exact hemisphere Z table (`-1` outside circle)
+    this.dzLut = new Int8Array(SPH_W * SPH_H);
+    for (let sy = 0; sy < SPH_H; sy++) {
+      const dy = sy - SPH_CY;
+      for (let sx = 0; sx < SPH_W; sx++) {
+        const dx = sx - SPH_CX;
+        const r2 = dx * dx + dy * dy;
+        this.dzLut[sy * SPH_W + sx] = r2 <= SPH_R2 ? isqrt(SPH_R2 - r2) : -1;
+      }
+    }
+
+    this.canvas = new Uint32Array(SRC_W * SRC_H);
+    this.bgPal = new Uint32Array(4);
+    this.axisRing = [[0, 0, 256], [0, 0, 256], [0, 0, 256], [0, 0, 256]];
+    this.reset();
+  }
+
+  reset() {
+    this.fadeVbl = 0;
+    this.vblTick = 0;
+    this.bounceT = 0;
+    this.bounceAmp = 256;
+    this.vx = 3;
+    this.bouncePeriod = 30;
+    this.xRaw = 0x02E4;
+    this.xD1 = 0x02E4;
+    this.xD2 = 0x02E4;
+    this.yRaw = 0x0164;
+    this.dispX = 0x02E4;
+    this.dispY = 0x0164;
+    this.angX = 0x0200;
+    this.angY = 0x00F1;
+    this.angZ = 0x0190;
+    this.canvas.fill(packAbgr(0, 0, 0));
+    this._updateBgFade();
+
+    const initAx = this._computeRotationAxis();
+    for (let i = 0; i < 4; i++) {
+      this.axisRing[i][0] = initAx[0];
+      this.axisRing[i][1] = initAx[1];
+      this.axisRing[i][2] = initAx[2];
+    }
+    this.axisWr = 0;
+    this.axisX = initAx[0];
+    this.axisY = initAx[1];
+    this.axisZ = initAx[2];
+  }
+
+  stepVbl() {
+    // 1. Background 50-VBL fade-in (`0246..0318`)
+    if (this.fadeVbl <= 50) {
+      this._updateBgFade();
+      this.fadeVbl++;
+    }
+
+    // 2. Exact `0x00bc..0x00c0` Copper display snapshot
+    this.dispX = this.xD2;
+    this.dispY = this.yRaw;
+    const rdIdx = (this.axisWr + 1) & 3;
+    this.axisX = this.axisRing[rdIdx][0];
+    this.axisY = this.axisRing[rdIdx][1];
+    this.axisZ = this.axisRing[rdIdx][2];
+
+    // 3. Exact `0x072e..0x073e` x_raw shift register (`$06e6 -> $06ea -> $06ec`)
+    this.xD2 = this.xD1;
+    this.xD1 = this.xRaw;
+
+    // 4. Write next rotated axis into 4-buffer ring
+    const nextAx = this._computeRotationAxis();
+    this.axisRing[this.axisWr][0] = nextAx[0];
+    this.axisRing[this.axisWr][1] = nextAx[1];
+    this.axisRing[this.axisWr][2] = nextAx[2];
+    this.axisWr = (this.axisWr + 1) & 3;
+    this.angX = (this.angX + 0x1E) & 0xFFFF;
+    this.angY = (this.angY + 0x0A) & 0xFFFF;
+    this.angZ = (this.angZ + 0x06) & 0xFFFF;
+
+    // 5. Exact parabolic bounce (`010e..0192`)
+    const t = this.bounceT;
+    const T = this.bouncePeriod;
+    this.yRaw = (((t * t - T * T) * this.bounceAmp) >> 9) + 0x0104;
+
+    this.bounceAmp--;
+    if (this.bounceAmp < 0x64) this.bounceAmp = 0x64;
+
+    if (this.vblTick < 0x352) {
+      this.bounceT++;
+      if (this.bounceT === this.bouncePeriod) {
+        this.bouncePeriod = 0x1C;
+        this.bounceT = -0x1C;
+      }
+    } else if (this.bounceT < 0x28) {
+      // Exact `09_part @ 0x00ea`: hold off-screen bottom once bounceT reaches 0x28
+      this.bounceT++;
+    }
+
+    this.xRaw += this.vx;
+    if (this.xRaw <= 0x02E4 || this.xRaw >= 0x0357) {
+      this.vx = -this.vx;
+    }
+
+    this.vblTick = (this.vblTick + 1) & 0x7FFF;
+  }
+
+  _updateBgFade() {
+    const t = this.fadeVbl < 50 ? this.fadeVbl : 50;
+    for (let i = 0; i < 4; i++) {
+      const c = this.bgTargetRgb[i];
+      const r = divTrunc(((c >>> 16) & 0xFF) * t, 50);
+      const g = divTrunc(((c >>> 8) & 0xFF) * t, 50);
+      const b = divTrunc((c & 0xFF) * t, 50);
+      this.bgPal[i] = packAbgr(r, g, b);
+    }
+  }
+
+  _computeRotationAxis() {
+    const a = (this.angX & 0xFFE) >>> 1;
+    const b = (this.angY & 0xFFE) >>> 1;
+    const c = (this.angZ & 0xFFE) >>> 1;
+
+    const a3 = a - b, a4 = a + c, a5 = a - c;
+    const d0 = a + b;
+    const d3 = a - b + c, d4 = a + b + c, d5 = a + b - c, d6 = a - b - c;
+
+    const ax = (((sinQ8(d4) + sinQ8(d5) - sinQ8(d3) - sinQ8(d6)) >> 1) + cosQ8(a5) - cosQ8(a4)) >> 1;
+    const ay = (((cosQ8(d4) - cosQ8(d5) - cosQ8(d3) + cosQ8(d6)) >> 1) + sinQ8(a4) + sinQ8(a5)) >> 1;
+    const az = (cosQ8(d0) + cosQ8(a3)) >> 1;
+    return [ax, ay, az];
+  }
+
+  render(outFb, width, height) {
+    const canvas = this.canvas;
+    const bgPx = this.bgPixels;
+    const bgPal = this.bgPal;
+    for (let i = 0; i < SRC_W * SRC_H; i++) {
+      canvas[i] = bgPal[bgPx[i]];
+    }
+
+    const leftX = this.dispX - 0x02E3;
+    const topY = this.dispY - 100;
+    const ax = this.axisX;
+    const ay = this.axisY;
+    const az = this.axisZ;
+    const dzLut = this.dzLut;
+    const shadeArr = this.sphereShade;
+    const frontPal = this.frontPal;
+    const backCol = this.backRingCol;
+
+    const syStart = topY < 0 ? Math.min(SPH_H, -topY) : 0;
+    const syEnd = topY + SPH_H > SRC_H ? Math.max(0, SRC_H - topY) : SPH_H;
+
+    for (let sy = syStart; sy < syEnd; sy++) {
+      const dstRow = (topY + sy) * SRC_W;
+      const yTerm = (sy - SPH_CY) * ay;
+      const lutRow = sy * SPH_W;
+
+      for (let sx = 0; sx < SPH_W; sx++) {
+        const dz = dzLut[lutRow + sx];
+        if (dz < 0) continue;
+        const screenX = leftX + sx;
+        if (screenX < 0 || screenX >= SRC_W) continue;
+
+        const xyDot = (sx - SPH_CX) * ax + yTerm;
+        const zTerm = dz * az;
+        const hFront = (xyDot - zTerm) >> 8;
+        if (inRingBand(hFront)) {
+          const sh = shadeArr[lutRow + sx];
+          canvas[dstRow + screenX] = sh > 0 ? frontPal[sh] : backCol;
+        } else {
+          const hBack = (xyDot + zTerm) >> 8;
+          if (inRingBand(hBack)) {
+            canvas[dstRow + screenX] = backCol;
+          }
+        }
+      }
+    }
+
+    const stepX = ((SRC_W << 16) / (width || 1)) >>> 0;
+    for (let dy = 0; dy < height; dy++) {
+      const sy = ((dy * SRC_H) / height) | 0;
+      const srcBase = sy * SRC_W;
+      const dstBase = dy * width;
+      let sxFp = 0;
+      for (let dx = 0; dx < width; dx++) {
+        outFb[dstBase + dx] = canvas[srcBase + (sxFp >>> 16)];
+        sxFp = (sxFp + stepX) >>> 0;
+      }
+    }
+  }
+}

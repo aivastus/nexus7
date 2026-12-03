@@ -1,0 +1,320 @@
+/**
+ * Nexus 7 — Part 06: Jagged Crack Shutter + 18 Volumetric Light Beams
+ * (`11_part_0a16c6.bin`, sync `$0C:22` – `$0C:3B`)
+ *
+ * Exact port of `src/engine/part06_crack.zig`:
+ *   - Tears the 320×256 starry nebula open along the exact 8-segment jagged
+ *     vertical crack (`0x042c`), opening half-width `progress >> 3` (`0..63` px).
+ *   - 18 volumetric light beams (`0x0d54..0x1006`, 9 left / 9 right) projected
+ *     from `(160, 128)` to the `[0..335] × [0..255]` border and XOR-filled into
+ *     3 additive light bitplanes (`BLTCON1 = $0012`) using the exact 64-entry
+ *     strobing width LUT (`0x0450`) and 4-word addx PRNG (`0x1008`, seed `0x1028`).
+ *   - Fades all 32 AGA palette entries smoothly to pure `#ffffff` white (`120a..12ea`).
+ */
+
+import { packAbgr, clamp, divTrunc, readU32LE } from './fixed.js';
+
+export const SRC_W = 320;
+export const SRC_H = 256;
+const BUF_W = 336;
+const BUF_X_OFF = 16;
+
+const CRACK_PTS = [
+  [160, 0], [190, 32], [158, 64], [147, 96], [166, 128],
+  [180, 160], [146, 192], [139, 224], [158, 256],
+];
+
+const BEAM_WIDTH_LUT = [
+  [0, 0], [-2, 2], [-4, 4], [-6, 6], [-8, 8], [-10, 10], [-12, 12], [-14, 14],
+  [-15, 15], [-16, 16], [-16, 17], [-17, 18], [-17, 18], [-17, 18], [-16, 17], [-15, 16],
+  [-14, 15], [-12, 13], [-10, 12], [-8, 10], [0, 0], [0, 0], [0, 0], [-10, 10],
+  [0, 0], [0, 0], [0, 0], [-12, 12], [0, 0], [0, 0], [0, 0], [-14, 14],
+  [0, 0], [0, 0], [0, 0], [-16, 16], [-18, 18], [-23, 23], [-24, 24], [-25, 25],
+  [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25],
+  [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25],
+  [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25], [-25, 25],
+];
+
+function castRayToBorder(px, py) {
+  const ox = 160, oy = 128;
+  const dx = px - ox, dy = py - oy;
+  let qx, qy;
+
+  if (dy === 0) {
+    qy = oy;
+    qx = dx < 0 ? 0 : (dx > 0 ? 0x14F : ox);
+    return [qx, qy];
+  } else if (dy < 0) {
+    qx = ox + divTrunc(dx * oy, -dy);
+    qy = 0;
+  } else {
+    qx = ox + divTrunc(dx * (255 - oy), dy);
+    qy = 255;
+  }
+
+  if (qx < 0) {
+    qy = oy + divTrunc((qy - oy) * ox, -(qx - ox));
+    qx = 0;
+  } else if (qx > 0x14F) {
+    qy = oy + divTrunc((qy - oy) * (0x14F - ox), qx - ox);
+    qx = 0x14F;
+  }
+  return [clamp(qx, 0, 0x14F), clamp(qy, 0, 255)];
+}
+
+export class Part06Crack {
+  /** @param {Record<string, Uint8Array>} assets */
+  constructor(assets) {
+    this.bgPixels = assets['part04_bg.bin'];
+
+    const palBytes = assets['part06_palette.bin'];
+    this.targetPalRgb = new Uint32Array(32);
+    for (let i = 0; i < 32; i++) {
+      this.targetPalRgb[i] = readU32LE(palBytes, i * 4);
+    }
+
+    this.crackX = new Int32Array(SRC_H);
+    for (let seg = 0; seg < 8; seg++) {
+      const [x0, y0] = CRACK_PTS[seg];
+      const [x1, y1] = CRACK_PTS[seg + 1];
+      const dy = y1 - y0;
+      for (let k = 0; k < dy; k++) {
+        const y = y0 + k;
+        if (y < SRC_H) {
+          this.crackX[y] = x0 + divTrunc((x1 - x0) * k, dy);
+        }
+      }
+    }
+
+    this.edgeBuf = [
+      new Uint8Array(SRC_H * BUF_W),
+      new Uint8Array(SRC_H * BUF_W),
+      new Uint8Array(SRC_H * BUF_W),
+    ];
+    this.beamMask = new Uint8Array(SRC_W * SRC_H);
+    this.canvas = new Uint32Array(SRC_W * SRC_H);
+    this.livePal = new Uint32Array(32);
+    this.prng = new Uint16Array(4);
+    this.beams = Array.from({ length: 18 }, () => ({
+      life: 0, plane: 0, segIdx: 0, phase: 0, age: 0,
+    }));
+
+    this.reset();
+  }
+
+  reset() {
+    this.progress = 0;
+    this.prng[0] = 0x20F6;
+    this.prng[1] = 0xFEFF;
+    this.prng[2] = 0x8903;
+    this.prng[3] = 0xFE23;
+    for (let i = 0; i < 18; i++) {
+      const b = this.beams[i];
+      b.life = 0; b.plane = 0; b.segIdx = 0; b.phase = 0; b.age = 0;
+    }
+    this.edgeBuf[0].fill(0);
+    this.edgeBuf[1].fill(0);
+    this.edgeBuf[2].fill(0);
+    this.beamMask.fill(0);
+    this.canvas.fill(packAbgr(0, 0, 0));
+    this._updatePalette();
+  }
+
+  _nextRand() {
+    const p = this.prng;
+    let d0 = p[0], d1 = p[1], d2 = p[2], d3 = p[3];
+    let s = d1 + d0; d1 = s & 0xFFFF; let x = s >>> 16;
+    s = d2 + d1 + x; d2 = s & 0xFFFF; x = s >>> 16;
+    s = d3 + d2 + x; d3 = s & 0xFFFF; x = s >>> 16;
+    s = d0 + d3 + x; d0 = s & 0xFFFF;
+    p[0] = d0; p[1] = d1; p[2] = d2; p[3] = d3;
+    return d0;
+  }
+
+  _plotXorEdge(plane, x0In, y0In, x1In, y1In) {
+    let x0 = clamp(x0In, 0, BUF_W - 1);
+    let y0 = clamp(y0In, 0, SRC_H - 1);
+    let x1 = clamp(x1In, 0, BUF_W - 1);
+    let y1 = clamp(y1In, 0, SRC_H - 1);
+    if (y0 > y1) {
+      let t = x0; x0 = x1; x1 = t;
+      t = y0; y0 = y1; y1 = t;
+    }
+    const dy = y1 - y0;
+    if (dy <= 0) return;
+
+    const buf = this.edgeBuf[plane];
+    const stepFp = divTrunc((x1 - x0) << 16, dy);
+    let xFp = x0 << 16;
+    for (let y = y0; y < y1; y++) {
+      xFp = (xFp + stepFp) | 0;
+      const xi = clamp(xFp >> 16, 0, BUF_W - 1);
+      buf[y * BUF_W + xi] ^= 1;
+    }
+  }
+
+  _plotRightBorderEdge(plane, y0In, y1In) {
+    let y0 = clamp(y0In, 0, SRC_H - 1);
+    let y1 = clamp(y1In, 0, SRC_H - 1);
+    if (y0 > y1) { const t = y0; y0 = y1; y1 = t; }
+    const buf = this.edgeBuf[plane];
+    for (let y = y0; y < y1; y++) {
+      buf[y * BUF_W + (BUF_W - 1)] ^= 1;
+    }
+  }
+
+  _stepBeams() {
+    this.edgeBuf[0].fill(0);
+    this.edgeBuf[1].fill(0);
+    this.edgeBuf[2].fill(0);
+
+    const leftOff = -(this.progress >> 3) + 15;
+    const rightOff = (this.progress >> 3) + 17;
+
+    for (let idx = 0; idx < 18; idx++) {
+      const bm = this.beams[idx];
+      const xOff = idx < 9 ? leftOff : rightOff;
+
+      bm.life--;
+      if (bm.life < 0) {
+        bm.life = (this._nextRand() & 0xFF) + 1;
+        let p = 0;
+        while (p === 0) p = this._nextRand() & 3;
+        bm.plane = p - 1;
+        bm.segIdx = this._nextRand() & 7;
+        bm.phase = this._nextRand() & 0x7F;
+        bm.age = 0;
+      }
+
+      const p0 = CRACK_PTS[bm.segIdx];
+      const p1 = CRACK_PTS[bm.segIdx + 1];
+      const lut = BEAM_WIDTH_LUT[bm.age < 63 ? bm.age : 63];
+      const tHi = bm.phase + lut[1];
+      const tLo = bm.phase + lut[0];
+
+      if (tHi < 0 || tHi >= 128 || tLo < 0 || tLo >= 128) {
+        bm.life = 0;
+        continue;
+      }
+
+      if (tHi !== tLo) {
+        const segDx = p1[0] - p0[0];
+        const segDy = p1[1] - p0[1];
+        const pHiX = p0[0] + ((segDx * tHi) >> 7) + xOff;
+        const pHiY = p0[1] + ((segDy * tHi) >> 7);
+        const pLoX = p0[0] + ((segDx * tLo) >> 7) + xOff;
+        const pLoY = p0[1] + ((segDy * tLo) >> 7);
+
+        const qHi = castRayToBorder(pHiX, pHiY);
+        const qLo = castRayToBorder(pLoX, pLoY);
+
+        const pl = bm.plane;
+        this._plotXorEdge(pl, pLoX, pLoY, pHiX, pHiY);
+        this._plotXorEdge(pl, pHiX, pHiY, qHi[0], qHi[1]);
+        this._plotXorEdge(pl, qLo[0], qLo[1], pLoX, pLoY);
+        if (qLo[0] === 0x14F || qHi[0] === 0x14F) {
+          this._plotRightBorderEdge(pl, qLo[1], qHi[1]);
+        }
+      }
+
+      bm.phase += 2;
+      bm.age++;
+    }
+
+    // Exact Blitter descending exclusive XOR fill (`BLTCON1 = $0012`)
+    const mask = this.beamMask;
+    mask.fill(0);
+    for (let pl = 0; pl < 3; pl++) {
+      const bit = 1 << pl;
+      const eBuf = this.edgeBuf[pl];
+      for (let y = 0; y < SRC_H; y++) {
+        const eBase = y * BUF_W;
+        const mBase = y * SRC_W;
+        let fill = 0;
+        for (let x = BUF_W - 1; x >= 0; x--) {
+          const e = eBuf[eBase + x];
+          const filled = fill;
+          fill ^= e;
+          if (filled !== 0 && x >= BUF_X_OFF) {
+            mask[mBase + (x - BUF_X_OFF)] |= bit;
+          }
+        }
+      }
+    }
+  }
+
+  stepVbl() {
+    this._stepBeams();
+    this._updatePalette();
+    if (this.progress < 0x1FE) {
+      this.progress = Math.min(0x1FE, this.progress + 3);
+    }
+  }
+
+  _updatePalette() {
+    let t = divTrunc(this.progress * 0x9E, 0x1FE) - 0x1E;
+    if (t < 0) t = 0;
+    const d0 = 128 - (t < 128 ? t : 128);
+    const target = this.targetPalRgb;
+    const live = this.livePal;
+
+    for (let i = 0; i < 32; i++) {
+      const c = target[i];
+      const cr = (c >>> 16) & 0xFF;
+      const cg = (c >>> 8) & 0xFF;
+      const cb = c & 0xFF;
+      const r = clamp((((cr - 255) * d0) >> 7) + 255, 0, 255);
+      const g = clamp((((cg - 255) * d0) >> 7) + 255, 0, 255);
+      const b = clamp((((cb - 255) * d0) >> 7) + 255, 0, 255);
+      live[i] = packAbgr(r, g, b);
+    }
+  }
+
+  render(outFb, width, height) {
+    const sep = this.progress >> 3;
+    const crackX = this.crackX;
+    const bgPx = this.bgPixels;
+    const beamMask = this.beamMask;
+    const pal = this.livePal;
+    const canvas = this.canvas;
+
+    for (let y = 0; y < SRC_H; y++) {
+      const cx = crackX[y];
+      const leftEdge = cx - sep;
+      const rightEdge = cx + sep;
+      const rowBase = y * SRC_W;
+
+      for (let x = 0; x < SRC_W; x++) {
+        const bm = beamMask[rowBase + x];
+        const bank = bm >>> 1;
+        const b0 = bm & 1;
+
+        if (x < leftEdge) {
+          const sx = x + sep;
+          const bg = (sx >= 0 && sx < SRC_W) ? bgPx[rowBase + sx] : 2;
+          const slot = (bg >= 1 && bg <= 3) ? bg - 1 : 1;
+          canvas[rowBase + x] = pal[bank * 8 + b0 * 3 + slot];
+        } else if (x > rightEdge) {
+          const sx = x - sep;
+          const bg = (sx >= 0 && sx < SRC_W) ? bgPx[rowBase + sx] : 2;
+          const slot = (bg >= 1 && bg <= 3) ? bg - 1 : 1;
+          canvas[rowBase + x] = pal[bank * 8 + b0 * 3 + slot];
+        } else {
+          canvas[rowBase + x] = pal[bank * 8 + 6 + b0];
+        }
+      }
+    }
+
+    const stepX = ((SRC_W << 16) / (width || 1)) >>> 0;
+    for (let dy = 0; dy < height; dy++) {
+      const sy = ((dy * SRC_H) / height) | 0;
+      const srcBase = sy * SRC_W;
+      const dstBase = dy * width;
+      let sxFp = 0;
+      for (let dx = 0; dx < width; dx++) {
+        outFb[dstBase + dx] = canvas[srcBase + (sxFp >>> 16)];
+        sxFp = (sxFp + stepX) >>> 0;
+      }
+    }
+  }
+}

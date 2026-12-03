@@ -1,0 +1,385 @@
+/**
+ * Nexus 7 — Part 13: The Legendary Raytraced Scroller
+ * (`14_part_0a3562.bin`, sync `$24:00` – `$27:3E`)
+ *
+ * Exact port of `src/engine/part13_scroller.zig`:
+ *   - 16 looping pre-raytraced `352×96×4bpp` tilted metallic ribbon texture frames.
+ *   - Exact 32-color 24-bit AGA palette (0..15 walls, 16..31 lit top surface).
+ *   - Exact 68020 3×3 Q8 rotation matrix pre-transforming all 30 vector glyphs
+ *     (`a..z . , - !`) + exact 3D scroll velocity `(-264, -980, +136)`.
+ *   - Exact 16-slot active character ring buffer, 4-VBL stock A1200 decrunch lead-in,
+ *     Amiga Blitter even-odd XOR fill onto bitplane 5, and Blitter `$B8` vertical
+ *     extrusion.
+ *   - Exact PAL AGA Copper window: `sy 0..95` black, `sy 96..191` extruded letters,
+ *     `sy 192..255` repeated row 95 wall columns, active 320px crop `fx = 16..335`.
+ */
+
+import { sinQ8, cosQ8, divTrunc, readU16LE, readI16LE, readAbgrPalette } from './fixed.js';
+
+const FRAME_W = 352;
+const FRAME_H = 96;
+const NUM_FRAMES = 16;
+const MAX_GLYPHS = 30;
+const MAX_CONTOURS = 4;
+const MAX_PTS = 24;
+const MAX_SLOTS = 16;
+const BLACK_ABGR = 0xFF000000;
+
+function sByte(byteOff) {
+  return sinQ8((byteOff & 0x0FFF) >> 1);
+}
+
+function cByte(byteOff) {
+  return cosQ8((byteOff & 0x0FFF) >> 1);
+}
+
+function charToGlyph(ch) {
+  if (ch >= 97 && ch <= 122) return ch - 97; // 'a'..'z'
+  if (ch === 46) return 26; // '.'
+  if (ch === 44) return 27; // ','
+  if (ch === 45) return 28; // '-'
+  if (ch === 33) return 29; // '!'
+  return -1;
+}
+
+function cloneContours(srcContours, numContours) {
+  const out = new Array(numContours);
+  for (let i = 0; i < numContours; i++) {
+    const c = srcContours[i];
+    out[i] = {
+      z: new Int32Array(c.z),
+      x: new Int32Array(c.x),
+      y: new Int32Array(c.y),
+      count: c.count,
+    };
+  }
+  return out;
+}
+
+export class Part13Scroller {
+  /** @param {Record<string, Uint8Array>} assets */
+  constructor(assets) {
+    this.pal = readAbgrPalette(assets['part13_palette.bin'], 32, 0);
+    this.framesRaw = assets['part13_frames.bin'];
+    this.scrolltext = assets['part13_scrolltext.bin'];
+
+    const vfontRaw = assets['part13_vfont.bin'];
+    const widthsRaw = assets['part13_widths.bin'];
+
+    // Verbatim 68020 3×3 Q8 rotation matrix (`14_part @ 0x053a..0x0648`)
+    let d0 = 0x0D30;
+    let d1 = 0x0000;
+    let d2 = 0x0F40;
+    const d7 = 0x0FFF;
+
+    let d3 = (d0 - d1) & d7;
+    let d4 = (d0 + d2) & d7;
+    let d5 = (d0 - d2) & d7;
+    const a4 = d4;
+    const a5 = d5;
+    const d6 = (d3 - d2) & d7;
+    d3 = (d3 + d2) & d7;
+    d4 = (d4 + d1) & d7;
+    d5 = (d5 + d1) & d7;
+    d0 = (d0 + d1) & d7;
+    const a6 = d1;
+    d1 = (d1 - d2) & d7;
+    d2 = (d2 + a6) & d7;
+
+    const m0 = (cByte(d2) + cByte(d1)) >> 1; // 245
+    const m1 = (sByte(d1) - sByte(d2)) >> 1; // 74
+    const m3 = (((cByte(d4) + cByte(d5) - cByte(d3) - cByte(d6)) >> 1) + sByte(a4) - sByte(a5)) >> 1; // -34
+    const m4 = (((sByte(d5) + sByte(d3) - sByte(d4) - sByte(d6)) >> 1) + cByte(a4) + cByte(a5)) >> 1; // 110
+    const m6 = (((sByte(d4) + sByte(d5) - sByte(d3) - sByte(d6)) >> 1) + cByte(a5) - cByte(a4)) >> 1; // 66
+    const m7 = (((cByte(d4) - cByte(d5) - cByte(d3) + cByte(d6)) >> 1) + sByte(a4) + sByte(a5)) >> 1; // -219
+
+    this.glyphs = new Array(MAX_GLYPHS);
+    for (let g = 0; g < MAX_GLYPHS; g++) {
+      this.glyphs[g] = {
+        contours: [],
+        numContours: 0,
+        widthVbls: readU16LE(widthsRaw, g * 2),
+      };
+    }
+
+    this.velZ = 0;
+    this.velX = 0;
+    this.velY = 0;
+
+    // Verbatim `0x0656..0x06ac` parser & 3D pre-transformer
+    const totalWords = vfontRaw.byteLength >>> 1;
+    let wi = 0;
+    let entryIdx = 0;
+    if (wi < totalWords) {
+      let xRaw = readI16LE(vfontRaw, wi * 2);
+      wi++;
+      while (true) {
+        const contoursTmp = [];
+        let nc = 0;
+        while (true) {
+          const cz = [];
+          const cx = [];
+          const cy = [];
+          while (true) {
+            if (wi >= totalWords) break;
+            const yRaw = readI16LE(vfontRaw, wi * 2);
+            wi++;
+
+            const pxW = xRaw + 160;
+            const pyW = yRaw - 46;
+            const pz = m6 * pxW + m7 * pyW;
+            const px = m0 * pxW + m1 * pyW;
+            const py = m3 * pxW + m4 * pyW;
+
+            if (cz.length < MAX_PTS) {
+              cz.push(pz);
+              cx.push(px);
+              cy.push(py);
+            }
+
+            if (wi >= totalWords) break;
+            xRaw = readI16LE(vfontRaw, wi * 2);
+            wi++;
+            if (xRaw < 0) break;
+          }
+          if (cz.length > 0 && nc < MAX_CONTOURS) {
+            contoursTmp.push({
+              z: Int32Array.from(cz),
+              x: Int32Array.from(cx),
+              y: Int32Array.from(cy),
+              count: cz.length,
+            });
+            nc++;
+          }
+          if (wi >= totalWords) break;
+          xRaw = readI16LE(vfontRaw, wi * 2);
+          wi++;
+          if (xRaw < 0) break;
+        }
+
+        if (entryIdx === 0) {
+          if (nc > 0 && contoursTmp[0].count > 0) {
+            this.velZ = contoursTmp[0].z[0];
+            this.velX = contoursTmp[0].x[0];
+            this.velY = contoursTmp[0].y[0];
+          }
+        } else if (entryIdx - 1 < MAX_GLYPHS) {
+          this.glyphs[entryIdx - 1].contours = contoursTmp;
+          this.glyphs[entryIdx - 1].numContours = nc;
+        }
+        entryIdx++;
+
+        if (wi >= totalWords) break;
+        xRaw = readI16LE(vfontRaw, wi * 2);
+        wi++;
+        if (xRaw < 0) break;
+      }
+    }
+
+    this.mask = new Uint8Array(FRAME_W * FRAME_H);
+    this.fb96 = new Uint8Array(FRAME_W * FRAME_H);
+    this.colVal = new Uint8Array(FRAME_W);
+    this.nodesScratch = new Int32Array(MAX_PTS);
+    this.sxScratch = new Int32Array(MAX_PTS);
+    this.syScratch = new Int32Array(MAX_PTS);
+
+    this.reset();
+  }
+
+  reset() {
+    this.vbl = 0;
+    // Exact triple-buffered mask ring (`$fd0 -> $fd8 -> $fd4`) +2 frame phase
+    this.frameIdx = 2;
+    this.slots = Array.from({ length: MAX_SLOTS }, () => ({ contours: [], numContours: 0, timer: 0 }));
+    this.head = 0;
+    this.tail = 1;
+    this.slots[0].numContours = 0;
+    this.slots[0].timer = 1;
+    this.textPos = 0;
+    this.finished = false;
+    this.mask.fill(0);
+    this.fb96.fill(0);
+  }
+
+  drawFilledPoly(ptsX, ptsY, n) {
+    if (n < 3) return;
+    let minY = FRAME_H;
+    let maxY = -1;
+    for (let i = 0; i < n; i++) {
+      const py = ptsY[i];
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    minY = Math.max(0, minY);
+    maxY = Math.min(FRAME_H - 1, maxY);
+    if (minY > maxY) return;
+
+    const nodes = this.nodesScratch;
+    const mask = this.mask;
+
+    for (let y = minY; y <= maxY; y++) {
+      let nc = 0;
+      let j = n - 1;
+      for (let i = 0; i < n; i++) {
+        const yi = ptsY[i];
+        const yj = ptsY[j];
+        if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+          if (nc < MAX_PTS) {
+            nodes[nc++] = ptsX[i] + divTrunc((y - yi) * (ptsX[j] - ptsX[i]), yj - yi);
+          }
+        }
+        j = i;
+      }
+      for (let a = 1; a < nc; a++) {
+        const key = nodes[a];
+        let b = a;
+        while (b > 0 && nodes[b - 1] > key) {
+          nodes[b] = nodes[b - 1];
+          b--;
+        }
+        nodes[b] = key;
+      }
+      const rowBase = y * FRAME_W;
+      for (let k = 0; k + 1 < nc; k += 2) {
+        const x0 = Math.max(0, nodes[k]);
+        const x1 = Math.min(FRAME_W - 1, nodes[k + 1]);
+        for (let x = x0; x <= x1; x++) {
+          mask[rowBase + x] ^= 1;
+        }
+      }
+    }
+  }
+
+  stepVbl() {
+    this.vbl++;
+    // Authentic stock 14 MHz A1200 decrunch lead-in (4 VBLs past `$24:00`)
+    if (this.vbl <= 4) return;
+
+    // 1. Exact 16-frame loop of the pre-raytraced metallic ribbon
+    this.frameIdx = (this.frameIdx + 1) & (NUM_FRAMES - 1);
+
+    // 2. Step all active 3D characters & spawn/retire
+    let slotIdx = this.head;
+    while (slotIdx !== this.tail) {
+      const slot = this.slots[slotIdx];
+      for (let ci = 0; ci < slot.numContours; ci++) {
+        const c = slot.contours[ci];
+        for (let pi = 0; pi < c.count; pi++) {
+          c.z[pi] += this.velZ;
+          c.x[pi] += this.velX;
+          c.y[pi] += this.velY;
+        }
+      }
+
+      slot.timer--;
+      if (slot.timer === 0) {
+        const nextSlot = this.tail;
+        if (this.textPos < this.scrolltext.length) {
+          const ch = this.scrolltext[this.textPos++];
+          const gi = charToGlyph(ch);
+          if (gi >= 0) {
+            const g = this.glyphs[gi];
+            this.slots[nextSlot] = {
+              contours: cloneContours(g.contours, g.numContours),
+              numContours: g.numContours,
+              timer: g.widthVbls,
+            };
+          } else {
+            this.slots[nextSlot] = { contours: [], numContours: 0, timer: 11 };
+          }
+        } else {
+          this.finished = true;
+          this.textPos = 0;
+          this.slots[nextSlot] = { contours: [], numContours: 0, timer: 11 };
+        }
+        this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
+      }
+
+      if (slot.timer === -65) {
+        this.head = (this.head + 1) & (MAX_SLOTS - 1);
+      }
+
+      slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);
+    }
+
+    // 3. Project & XOR-fill all active 3D contours onto 352×96 bitplane 5
+    this.mask.fill(0);
+    const sx = this.sxScratch;
+    const sy = this.syScratch;
+    slotIdx = this.head;
+    while (slotIdx !== this.tail) {
+      const slot = this.slots[slotIdx];
+      for (let ci = 0; ci < slot.numContours; ci++) {
+        const c = slot.contours[ci];
+        if (c.count < 3) continue;
+        let ok = true;
+        for (let pi = 0; pi < c.count; pi++) {
+          const denom = (c.z[pi] >> 8) + 128;
+          if (denom <= 1) {
+            ok = false;
+            break;
+          }
+          sx[pi] = divTrunc(c.x[pi], denom) + 176;
+          sy[pi] = divTrunc(c.y[pi], denom) + 48;
+        }
+        if (ok) {
+          this.drawFilledPoly(sx, sy, c.count);
+        }
+      }
+      slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);
+    }
+
+    // 4. Exact Amiga Blitter minterm `$B8` vertical extrusion
+    const fbase = this.frameIdx * FRAME_H * 176;
+    const framesRaw = this.framesRaw;
+    const mask = this.mask;
+    const fb96 = this.fb96;
+    const colVal = this.colVal;
+    colVal.fill(0);
+
+    for (let y = 0; y < FRAME_H; y++) {
+      const mrow = y * FRAME_W;
+      const trow = fbase + y * 176;
+      for (let x = 0; x < FRAME_W; x++) {
+        if (mask[mrow + x] !== 0) {
+          const packedB = framesRaw[trow + (x >>> 1)];
+          const texV = (x & 1) === 0 ? (packedB >>> 4) : (packedB & 0x0F);
+          colVal[x] = texV;
+          fb96[mrow + x] = 16 | texV; // Bitplane 5 = 1: lit top face
+        } else {
+          fb96[mrow + x] = colVal[x]; // Bitplane 5 = 0: extruded vertical wall
+        }
+      }
+    }
+  }
+
+  render(outFb, width, height) {
+    const pal = this.pal;
+    const fb96 = this.fb96;
+    const lastRow = (FRAME_H - 1) * FRAME_W;
+
+    for (let dy = 0; dy < height; dy++) {
+      const sy = ((dy * 256) / height) | 0;
+      const dstBase = dy * width;
+
+      if (sy < 96) {
+        outFb.fill(BLACK_ABGR, dstBase, dstBase + width);
+        continue;
+      }
+
+      if (sy < 192) {
+        const rowOff = (sy - 96) * FRAME_W;
+        for (let dx = 0; dx < width; dx++) {
+          const fx = 16 + (((dx * 320) / width) | 0);
+          outFb[dstBase + dx] = pal[fb96[rowOff + fx]];
+        }
+      } else {
+        // Copper wait `$eb`: `BPLxMOD = -56` repeats row 95 in 4-bitplane wall palette
+        for (let dx = 0; dx < width; dx++) {
+          const fx = 16 + (((dx * 320) / width) | 0);
+          outFb[dstBase + dx] = pal[fb96[lastRow + fx] & 0x0F];
+        }
+      }
+    }
+  }
+}

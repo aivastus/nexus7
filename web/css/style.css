@@ -1,0 +1,159 @@
+/* Nexus 7 — Pure-JS Browser Port Stylesheet (4:3 Pixel-Crisp AGA Viewport) */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: #000000;
+  color: #d8e2ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+}
+
+#nexus7-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+  user-select: none;
+}
+
+#nexus7-stage {
+  position: relative;
+  width: min(100vw, calc(100vh * 4 / 3));
+  height: min(100vh, calc(100vw * 3 / 4));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 60px rgba(32, 64, 180, 0.16);
+}
+
+#nexus7-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: #000000;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#nexus7-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: rgba(0, 0, 8, 0.88);
+  backdrop-filter: blur(4px);
+  z-index: 20;
+  cursor: pointer;
+  text-align: center;
+  padding: 24px;
+}
+
+#nexus7-overlay.hidden {
+  display: none;
+}
+
+#nexus7-overlay h1 {
+  margin: 0;
+  font-size: clamp(22px, 4vw, 38px);
+  letter-spacing: 0.28em;
+  color: #ffffff;
+  text-shadow: 0 0 18px rgba(90, 140, 255, 0.7);
+}
+
+#nexus7-overlay p {
+  margin: 0;
+  font-size: 13px;
+  color: #9cb2e8;
+  letter-spacing: 0.08em;
+}
+
+#nexus7-start-btn {
+  margin-top: 8px;
+  padding: 12px 28px;
+  border: 1px solid #5a84ff;
+  background: rgba(34, 62, 160, 0.45);
+  color: #ffffff;
+  font: inherit;
+  font-size: 14px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background 0.15s ease;
+}
+
+#nexus7-start-btn:hover:not(:disabled) {
+  background: rgba(74, 114, 255, 0.65);
+}
+
+#nexus7-start-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+#nexus7-hud {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(6, 10, 24, 0.84);
+  border: 1px solid rgba(100, 140, 255, 0.35);
+  border-radius: 4px;
+  font-size: 12px;
+  transition: opacity 0.2s ease;
+}
+
+#nexus7-hud.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.n7-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.n7-btn,
+.n7-select {
+  background: rgba(20, 30, 62, 0.92);
+  color: #e4ecff;
+  border: 1px solid rgba(110, 150, 255, 0.4);
+  border-radius: 3px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.n7-btn:hover {
+  background: rgba(45, 70, 140, 0.92);
+}
+
+.n7-sync {
+  color: #7eb2ff;
+  font-weight: 600;
+  min-width: 68px;
+}
+
+.n7-hint {
+  color: #7e8db5;
+  font-size: 11px;
+}
