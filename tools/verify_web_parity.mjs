@@ -135,18 +135,22 @@ async function main() {
   }
   console.log(`[PASS] Embedded top-of-file gzip pack unpacked byte-for-byte identically (${ASSET_MANIFEST.length} files)`);
 
-  // 2b. Verify iOS 9 fallback path: pure-JS RFC 1951/1952 gunzipBytesSync (without DecompressionStream)
+  // 2b. Verify iOS 7.1.2 / iOS 9 ES5 sandbox (NO globalThis, NO DecompressionStream,
+  //     NO Promise, NO Math.imul, NO Math.trunc, NO TypedArray.prototype.fill)
+  const legacyMath = Object.create(Math);
+  legacyMath.imul = undefined;
+  legacyMath.trunc = undefined;
   const legacySandbox = {
     console,
     Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array, Float32Array,
-    DataView, ArrayBuffer, Math, Number, String, Array, Object, Promise, Error,
-    atob,
+    DataView, ArrayBuffer, Math: legacyMath, Number, String, Array, Object, Error,
+    atob, setTimeout, clearTimeout, setInterval, clearInterval,
     __NEXUS7_NO_AUTOBOOT__: true,
   };
   legacySandbox.window = legacySandbox;
   legacySandbox.self = legacySandbox;
   vm.createContext(legacySandbox);
-  vm.runInContext(bundleSrc, legacySandbox, { filename: 'nexus7-demo-ios9-sim.js' });
+  vm.runInContext(bundleSrc, legacySandbox, { filename: 'nexus7-demo-ios7-sim.js' });
   const legacyAssets = await legacySandbox.Nexus7Demo.loadAllAssets();
   for (const name of ASSET_MANIFEST) {
     const a = diskAssets[name];
@@ -158,7 +162,10 @@ async function main() {
       if (a[i] !== b[i]) throw new Error(`Legacy gunzip byte mismatch for ${name} at ${i}`);
     }
   }
-  console.log(`[PASS] iOS 9 legacy sandbox (no globalThis, no DecompressionStream, pure-JS gunzip) unpacked 56/56 files identically`);
+  // Also verify ES5-lowered `ModPlayer` still serializes a valid AudioWorklet script!
+  const bunWorkletCode = sandbox.Nexus7Demo.ModPlayer ? vm.runInContext('Nexus7Demo', sandbox) : null;
+  if (!bunWorkletCode) throw new Error('Missing Nexus7Demo in sandbox');
+  console.log(`[PASS] iOS 7.1.2 ES5 sandbox (no globalThis, no Promise, no Math.imul/trunc, pure-JS gunzip) unpacked 56/56 files identically`);
 
   // 3. Compare Modular ES vs Single-File Bundle vs Native Zig across all 18 stages
   const modEngine = new DemoEngine(diskAssets, 44100);

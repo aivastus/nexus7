@@ -41,9 +41,10 @@ OUT_JS = ROOT / "work" / "nexus7-demo.js"
 OUT_HTML = ROOT / "work" / "nexus7-demo.html"
 
 # Exact dependency-ordered list of modular ES files under `web/js/`
+# (`engine/fixed.js` goes first so ES5 polyfills for iOS 7.1.2–9 install immediately!)
 MODULE_ORDER = [
-    "assets.js",
     "engine/fixed.js",
+    "assets.js",
     "engine/mod_player.js",
     "engine/part01_intro.js",
     "engine/part02_voxel.js",
@@ -144,12 +145,162 @@ RE_TOKEN_SCAN = re.compile(
 )
 
 
+def _skip_ws_and_comments(code: str, i: int) -> int:
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch in " \t\r\n":
+            i += 1
+        elif code[i : i + 2] == "//":
+            nl = code.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+        elif code[i : i + 2] == "/*":
+            end = code.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        else:
+            break
+    return i
+
+
+def _find_matching_delim(code: str, open_pos: int, open_ch: str, close_ch: str) -> int:
+    """Finds matching `)` or `}` while skipping comments and string literals."""
+    n = len(code)
+    depth = 0
+    i = open_pos
+    while i < n:
+        ch = code[i]
+        if ch == "'" or ch == '"':
+            q = ch
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                elif code[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if code[i : i + 2] == "//":
+            nl = code.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if code[i : i + 2] == "/*":
+            end = code.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise RuntimeError(f"Unmatched {open_ch} at offset {open_pos}")
+
+
+def lower_es6_classes_to_es5(code: str) -> str:
+    """
+    Lowers flat ES6 `class Name { constructor(...) {...} method(...) {...} }`
+    declarations into pure ES5 `function Name(...) {...}` + `Name.prototype.method`
+    assignments so even iOS 7.1.2 Safari (2014) parses and runs the bundle!
+    """
+    out: list[str] = []
+    n = len(code)
+    i = 0
+    while i < n:
+        ch = code[i]
+        # Skip comments & strings verbatim
+        if ch == "'" or ch == '"':
+            q = ch
+            start = i
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                elif code[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append(code[start:i])
+            continue
+        if code[i : i + 2] == "//":
+            nl = code.find("\n", i + 2)
+            end = n if nl < 0 else nl + 1
+            out.append(code[i:end])
+            i = end
+            continue
+        if code[i : i + 2] == "/*":
+            end = code.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append(code[i:end])
+            i = end
+            continue
+
+        # Match top-level `class Name {`
+        m = re.match(r"class\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\{", code[i:])
+        if m and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_$.")):
+            cls_name = m.group(1)
+            body_open = i + m.end() - 1
+            body_close = _find_matching_delim(code, body_open, "{", "}")
+
+            # Parse methods inside the class body
+            parts: list[str] = []
+            has_ctor = False
+            j = body_open + 1
+            while j < body_close:
+                next_j = _skip_ws_and_comments(code, j)
+                leading = code[j:next_j]
+                j = next_j
+                if j >= body_close:
+                    if leading.strip():
+                        parts.append(leading)
+                    break
+                if code[j] == ";":
+                    j += 1
+                    continue
+                mm = re.match(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", code[j:body_close])
+                if not mm:
+                    raise RuntimeError(
+                        f"Unexpected token in class {cls_name}: {code[j:j+40]!r}"
+                    )
+                mname = mm.group(1)
+                p_open = j + mm.end() - 1
+                p_close = _find_matching_delim(code, p_open, "(", ")")
+                params = code[p_open : p_close + 1]
+                b_open = _skip_ws_and_comments(code, p_close + 1)
+                if code[b_open] != "{":
+                    raise RuntimeError(f"Expected '{{' for method {cls_name}.{mname}")
+                b_close = _find_matching_delim(code, b_open, "{", "}")
+                mbody = code[b_open : b_close + 1]
+
+                # Strip 2-space class indentation from leading comments
+                lead_clean = re.sub(r"\n  ", "\n", leading)
+                if mname == "constructor":
+                    has_ctor = True
+                    parts.append(f"{lead_clean}function {cls_name}{params} {mbody}")
+                else:
+                    parts.append(
+                        f"{lead_clean}{cls_name}.prototype.{mname} = function {params} {mbody};"
+                    )
+                j = b_close + 1
+
+            if not has_ctor:
+                parts.insert(0, f"function {cls_name}() {{}}")
+            out.append("\n".join(parts))
+            i = body_close + 1
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def lower_let_const_to_var(code: str) -> str:
     """
     Replaces `let`/`const` declarations in code tokens (never inside comments
-    or string literals) with `var` so iOS 9.0–9.3.5 JavaScriptCore never hits
-    its notorious `SyntaxError: Cannot declare a let/const variable twice` bug
-    on sibling `for (let i = ...)` loops.
+    or string literals) with `var` so iOS 7.1.2–9.3.5 Safari parses cleanly.
     """
     return RE_TOKEN_SCAN.sub(
         lambda m: "var" if m.group(0) in ("let", "const") else m.group(0),
@@ -195,6 +346,7 @@ def transform_es_module(
         return f"{indent}{kw} {name}"
 
     body = RE_EXPORT_DECL.sub(_replace_export, body).strip()
+    body = lower_es6_classes_to_es5(body)
     body = lower_let_const_to_var(body)
     if alias_lines:
         body = "\n".join(alias_lines) + "\n\n" + body

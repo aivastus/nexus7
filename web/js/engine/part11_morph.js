@@ -383,7 +383,7 @@ export class Part11Morph {
       const q2 = readU16BE(data, foff + 4 + qi * 8 + 4);
       const q3 = readU16BE(data, foff + 4 + qi * 8 + 6);
       const avgZ = (rzArr[q0] + rzArr[q1] + rzArr[q2] + rzArr[q3]) >> 2;
-      quads[qi] = { q0, q1, q2, q3, z: avgZ, checker: (qi & 1) !== 0 ? 4 : 0 };
+      quads[qi] = { q0: q0, q1: q1, q2: q2, q3: q3, z: avgZ, checker: (qi & 1) !== 0 ? 4 : 0 };
     }
 
     // Painter's insertion sort back-to-front (largest Z first)

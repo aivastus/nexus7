@@ -65,7 +65,7 @@ export class WebAudioDriver {
     }
     if (!this.ctx) {
       this.ctx = new AudioCtx();
-      this.gainNode = this.ctx.createGain();
+      this.gainNode = this.ctx.createGain ? this.ctx.createGain() : this.ctx.createGainNode();
       this.gainNode.gain.value = this.muted ? 0.0 : 1.0;
       this.gainNode.connect(this.ctx.destination);
     }

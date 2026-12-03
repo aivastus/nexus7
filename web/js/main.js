@@ -23,6 +23,10 @@ var _G = typeof globalThis !== 'undefined'
   ? globalThis
   : (typeof window !== 'undefined' ? window : self);
 
+var _raf = typeof requestAnimationFrame === 'function'
+  ? requestAnimationFrame
+  : (typeof webkitRequestAnimationFrame === 'function' ? webkitRequestAnimationFrame : function (fn) { return setTimeout(fn, 16); });
+
 var CANVAS_W = 640;
 var CANVAS_H = 256;
 var START_PAUSE_MS = 5000;
@@ -403,7 +407,7 @@ export function bootNexus7Demo(options) {
     var slowFrames = 0;
 
     function renderLoop() {
-      rafId = requestAnimationFrame(renderLoop);
+      rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
 
       // Flush hardware-clock-locked VBLs when running on AudioBuffer fallback
@@ -467,7 +471,7 @@ export function bootNexus7Demo(options) {
           engine.render(fb32, renderW, renderH);
           presentFrame();
           if (hudVisible) updateHud();
-          if (!rafId) rafId = requestAnimationFrame(renderLoop);
+          if (!rafId) rafId = _raf(renderLoop);
         }, waitMs);
       }, function (err) {
         starting = false;

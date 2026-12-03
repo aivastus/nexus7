@@ -34,9 +34,27 @@
  *      one native 32-bit word per pixel with zero per-pixel channel swizzling.
  */
 
-// Polyfill `TypedArray.prototype.fill` for iOS 9 Safari (added in Safari 10).
-// Modern browsers already have native `.fill()` and skip this loop completely.
+// Minimal ES5 polyfills for legacy browsers (iOS 7.1.2–9 Safari):
+// `TypedArray.prototype.fill`, `Math.trunc`, `Math.imul`, and minimal `Promise`.
+// Modern browsers already provide all of these natively and skip them completely.
 (function () {
+  var _g = typeof globalThis !== 'undefined'
+    ? globalThis
+    : (typeof window !== 'undefined' ? window : self);
+
+  if (typeof Math.trunc !== 'function') {
+    Math.trunc = function (x) { return x < 0 ? Math.ceil(x) : Math.floor(x); };
+  }
+  if (typeof Math.imul !== 'function') {
+    Math.imul = function (a, b) {
+      var ah = (a >>> 16) & 0xFFFF;
+      var al = a & 0xFFFF;
+      var bh = (b >>> 16) & 0xFFFF;
+      var bl = b & 0xFFFF;
+      return ((al * bl) + (((ah * bl + al * bh) << 16) >>> 0)) | 0;
+    };
+  }
+
   var ctors = [
     typeof Uint8Array !== 'undefined' ? Uint8Array : null,
     typeof Uint16Array !== 'undefined' ? Uint16Array : null,
@@ -57,6 +75,77 @@
     if (ctors[i] && typeof ctors[i].prototype.fill !== 'function') {
       ctors[i].prototype.fill = polyFill;
     }
+  }
+
+  if (typeof _g.Promise !== 'function') {
+    var MiniPromise = function (executor) {
+      var self = this;
+      self._state = 0; // 0=pending, 1=fulfilled, 2=rejected
+      self._val = undefined;
+      self._cbs = [];
+      function settle(st, v) {
+        if (self._state !== 0) return;
+        if (st === 1 && v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function') {
+          v.then(function (r) { settle(1, r); }, function (e) { settle(2, e); });
+          return;
+        }
+        self._state = st;
+        self._val = v;
+        var list = self._cbs;
+        self._cbs = [];
+        for (var j = 0; j < list.length; j++) handle(list[j]);
+      }
+      function handle(cb) {
+        if (self._state === 0) {
+          self._cbs.push(cb);
+          return;
+        }
+        var fn = self._state === 1 ? cb.ok : cb.err;
+        if (typeof fn !== 'function') {
+          if (self._state === 1) cb.res(self._val);
+          else cb.rej(self._val);
+          return;
+        }
+        try { cb.res(fn(self._val)); } catch (ex) { cb.rej(ex); }
+      }
+      self._handle = handle;
+      try {
+        executor(function (v) { settle(1, v); }, function (e) { settle(2, e); });
+      } catch (ex) {
+        settle(2, ex);
+      }
+    };
+    MiniPromise.prototype.then = function (onOk, onErr) {
+      var self = this;
+      return new MiniPromise(function (res, rej) {
+        self._handle({ ok: onOk, err: onErr, res: res, rej: rej });
+      });
+    };
+    MiniPromise.prototype['catch'] = function (onErr) {
+      return this.then(null, onErr);
+    };
+    MiniPromise.resolve = function (v) {
+      return v instanceof MiniPromise ? v : new MiniPromise(function (res) { res(v); });
+    };
+    MiniPromise.reject = function (e) {
+      return new MiniPromise(function (_, rej) { rej(e); });
+    };
+    MiniPromise.all = function (arr) {
+      return new MiniPromise(function (res, rej) {
+        var out = new Array(arr.length);
+        var rem = arr.length;
+        if (rem === 0) { res(out); return; }
+        for (var k = 0; k < arr.length; k++) {
+          (function (idx) {
+            MiniPromise.resolve(arr[idx]).then(function (v) {
+              out[idx] = v;
+              if (--rem === 0) res(out);
+            }, rej);
+          })(k);
+        }
+      });
+    };
+    _g.Promise = MiniPromise;
   }
 })();
 

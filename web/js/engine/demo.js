@@ -260,7 +260,7 @@ export class DemoEngine {
 
     this.resetStage(stageId);
     this.prevStage = this.stageForSyncWord(this.lastSyncWord);
-    return { pos, row };
+    return { pos: pos, row: row };
   }
 
   /**

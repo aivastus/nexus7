@@ -116,7 +116,14 @@ export class ModPlayer {
       const loopLen = repLenW * 2;
       const hasLoop = repLenW > 1 && (loopStart + loopLen) <= byteLen;
 
-      this.samples[i] = { data: pcm, volume, finetune, loopStart, loopLen, hasLoop };
+      this.samples[i] = {
+        data: pcm,
+        volume: volume,
+        finetune: finetune,
+        loopStart: loopStart,
+        loopLen: loopLen,
+        hasLoop: hasLoop,
+      };
     }
 
     this.channels = [makeChannel(), makeChannel(), makeChannel(), makeChannel()];
@@ -504,13 +511,26 @@ export class ModPlayer {
 export function buildModPlayerWorkletCode() {
   var vibArr = [];
   for (var i = 0; i < VIBRATO_SINE.length; i++) vibArr.push(VIBRATO_SINE[i]);
+  var modSrc = ModPlayer.toString();
+  var protoLines = [];
+  // When bundled as ES5 (`function ModPlayer`), serialize prototype methods too
+  if (modSrc.indexOf('class ') !== 0) {
+    var keys = Object.keys(ModPlayer.prototype);
+    for (var k = 0; k < keys.length; k++) {
+      var name = keys[k];
+      if (typeof ModPlayer.prototype[name] === 'function') {
+        protoLines.push('ModPlayer.prototype.' + name + ' = ' + ModPlayer.prototype[name].toString() + ';');
+      }
+    }
+  }
   return [
     "'use strict';",
     'var PAL_VBL_HZ = ' + PAL_VBL_HZ + ';',
     'var PAULA_PAL_CLOCK = ' + PAULA_PAL_CLOCK + ';',
     'var VIBRATO_SINE = new Uint8Array([' + vibArr.join(',') + ']);',
     makeChannel.toString(),
-    ModPlayer.toString(),
+    modSrc,
+    protoLines.join('\n'),
     'class Nexus7ModWorklet extends AudioWorkletProcessor {',
     '  constructor() {',
     '    super();',
