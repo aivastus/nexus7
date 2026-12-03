@@ -110,6 +110,44 @@ export class Part03Title {
     const pixels = this.pixels;
     const pal = this.livePal;
     const bgCol = pal[0];
+
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
+    // Keeps Archmage's 320×256 artwork centered at exact PAL pixel aspect while
+    // filling the side wings with live Amiga `COLOR00` (`pal[0]`, so the white flash
+    // from Part 2 Voxel fills the entire 16:9 screen and cools smoothly to black!)
+    // and letting the `$07:33` horizontal shatter ribbons tear naturally into the wings.
+    if (height === SRC_H && (width === 848 || width === 424)) {
+      const hires = width === 848;
+      const padLo = 52; // (424 - 320) / 2 = 52 LoRes px (104 HIRES px)
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const rowOff = sy * SRC_W;
+        const dstBase = sy * width;
+        const shift = this.lineShift[sy];
+        const xStart = padLo + shift;
+        const xEnd = xStart + SRC_W;
+
+        if (hires) {
+          outFb.fill(bgCol, dstBase, dstBase + width);
+          const lo0 = xStart < 0 ? 0 : xStart;
+          const lo1 = xEnd > 424 ? 424 : xEnd;
+          for (let lx = lo0; lx < lo1; lx++) {
+            const c = pal[pixels[rowOff + (lx - xStart)]];
+            const dx = dstBase + (lx << 1);
+            outFb[dx] = c;
+            outFb[dx + 1] = c;
+          }
+        } else {
+          outFb.fill(bgCol, dstBase, dstBase + width);
+          const lo0 = xStart < 0 ? 0 : xStart;
+          const lo1 = xEnd > 424 ? 424 : xEnd;
+          for (let lx = lo0; lx < lo1; lx++) {
+            outFb[dstBase + lx] = pal[pixels[rowOff + (lx - xStart)]];
+          }
+        }
+      }
+      return;
+    }
+
     const lineRgb = this.lineRgb;
     const stepX = ((SRC_W << 16) / (width || 1)) >>> 0;
 

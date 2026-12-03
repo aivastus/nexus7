@@ -318,6 +318,10 @@ export class DemoEngine {
       this.part2.renderVoxel(outFb, width, height);
       return;
     }
+    if (this.prevStage === ActiveStage.PART3_TITLE) {
+      this.part3.render(outFb, width, height);
+      return;
+    }
     if (width === 640 || width === 320) {
       this._renderStage(outFb, width, height);
       return;
