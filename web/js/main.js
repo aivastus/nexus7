@@ -29,6 +29,7 @@ var _raf = typeof requestAnimationFrame === 'function'
   : (typeof webkitRequestAnimationFrame === 'function' ? webkitRequestAnimationFrame : function (fn) { return setTimeout(fn, 16); });
 
 var CANVAS_W = 640;
+var CANVAS_WIDE_W = 848;
 var CANVAS_H = 256;
 var BLACK_PIXEL = packAbgr(0, 0, 0);
 var START_PAUSE_MS = 5000;
@@ -73,6 +74,8 @@ var INLINE_FALLBACK_CSS = [
   '  width: min(100dvw, calc(100dvh * 4 / 3)); height: min(100dvh, calc(100dvw * 3 / 4));',
   '  display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;',
   '  -webkit-justify-content: center; justify-content: center; background: #000; overflow: hidden; z-index: 2; }',
+  '#nexus7-stage.n7-wide { width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16));',
+  '  width: min(100dvw, calc(100dvh * 16 / 9)); height: min(100dvh, calc(100dvw * 9 / 16)); }',
   '#nexus7-sprite { position: absolute; left: 0; top: 0; width: 20%; height: 12.5%;',
   '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
   '  image-rendering: crisp-edges; image-rendering: pixelated;',
@@ -135,8 +138,9 @@ function ensureStylesAndDom() {
           '<div class="n7-group">' +
             '<button id="nexus7-pause" class="n7-btn">Pause</button>' +
             '<button id="nexus7-mute" class="n7-btn">Mute</button>' +
+            '<button id="nexus7-aspect" class="n7-btn" title="Toggle 16:9 / 4:3 (W)">16:9</button>' +
             '<button id="nexus7-fs" class="n7-btn">Fullscreen</button>' +
-            '<span class="n7-hint">H: HUD &middot; Space: Pause &middot; [ / ]: Stage &middot; F: Fullscreen &middot; R: Restart</span>' +
+            '<span class="n7-hint">H: HUD &middot; Space: Pause &middot; [ / ]: Stage &middot; W: 16:9 &middot; F: Fullscreen &middot; R: Restart</span>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -172,18 +176,23 @@ export function bootNexus7Demo(options) {
   var nextBtn = document.getElementById('nexus7-next');
   var pauseBtn = document.getElementById('nexus7-pause');
   var muteBtn = document.getElementById('nexus7-mute');
+  var aspectBtn = document.getElementById('nexus7-aspect');
   var fsBtn = document.getElementById('nexus7-fs');
 
+  var widescreen = false;
+  var lowResMode = false;
+
   // Legacy CSS fallback (iOS 9–11 Safari) when CSS `min()` is unsupported:
-  // compute exact 4:3 stage size in JS on resize / orientationchange.
+  // compute exact 4:3 or 16:9 stage size in JS on resize / orientationchange.
   var hasCssMin = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' &&
     CSS.supports('width', 'min(1px, 2px)');
   function fitLegacyStage() {
     if (hasCssMin || !stage) return;
     var vw = window.innerWidth || document.documentElement.clientWidth;
     var vh = window.innerHeight || document.documentElement.clientHeight;
-    var w = Math.min(vw, (vh * 4) / 3);
-    var h = Math.min(vh, (vw * 3) / 4);
+    var ar = widescreen ? (16 / 9) : (4 / 3);
+    var w = Math.min(vw, vh * ar);
+    var h = Math.min(vh, vw / ar);
     stage.style.width = Math.floor(w) + 'px';
     stage.style.height = Math.floor(h) + 'px';
   }
@@ -231,6 +240,24 @@ export function bootNexus7Demo(options) {
     canvas.height = renderH;
     imgData = ctx2d.createImageData(renderW, renderH);
     fb32 = new Uint32Array(imgData.data.buffer);
+    fb32.fill(BLACK_PIXEL);
+  }
+
+  function applyAspectMode(useWide) {
+    widescreen = !!useWide;
+    if (stage) {
+      if (widescreen) stage.classList.add('n7-wide');
+      else stage.classList.remove('n7-wide');
+    }
+    var targetW = widescreen
+      ? (lowResMode ? (CANVAS_WIDE_W >> 1) : CANVAS_WIDE_W)
+      : (lowResMode ? (CANVAS_W >> 1) : CANVAS_W);
+    setRenderWidth(targetW);
+    if (sprCanvas) {
+      sprCanvas.style.width = widescreen ? ((128 * 100 / CANVAS_WIDE_W).toFixed(4) + '%') : '20%';
+      sprLastHx = -99999;
+    }
+    fitLegacyStage();
   }
 
   // Populate 18-stage jump selector (hidden behind `H`)
@@ -325,6 +352,18 @@ export function bootNexus7Demo(options) {
 
     if (fsBtn && !reqFsFn && !iosVideo) {
       fsBtn.style.display = 'none';
+    }
+
+    // Automatically engage respectful 16:9 widescreen (`848×256`) on widescreen displays
+    // (16:9 TVs, laptops, ultrawides) while keeping 4:3 displays (iPad 2) and iPhone
+    // 4:3 `captureStream` fullscreen strictly 4:3. Toggle anytime with `W` or HUD button.
+    var initVw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
+    var initVh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
+    if (!iosVideo && initVh > 0 && (initVw / initVh) >= 1.48) {
+      applyAspectMode(true);
+    }
+    if (aspectBtn && iosVideo) {
+      aspectBtn.style.display = 'none';
     }
 
     var starting = false;
@@ -572,6 +611,21 @@ export function bootNexus7Demo(options) {
       }
       pauseBtn.textContent = engine.paused ? 'Resume' : 'Pause';
       muteBtn.textContent = audio.muted ? 'Unmute' : 'Mute';
+      if (aspectBtn) aspectBtn.textContent = widescreen ? '16:9' : '4:3';
+    }
+
+    function toggleWidescreen() {
+      if (iosVideo) return;
+      applyAspectMode(!widescreen);
+      if (started) {
+        engine.render(fb32, renderW, renderH);
+        presentFrame();
+        updateHardwareSprite();
+      } else {
+        fb32.fill(BLACK_PIXEL);
+        presentFrame();
+      }
+      updateHud();
     }
 
     function jumpToStageId(id) {
@@ -655,10 +709,11 @@ export function bootNexus7Demo(options) {
       // Adaptive low-CPU guard (never triggers on modern devices or fast 4-core TVs):
       // require 8 consecutive slow frames (> 28 ms at 640×256) so transient GC spikes
       // don't downgrade Smart TVs, while 2011 iPad 2 still drops to 320×256 in ~0.3 s.
-      if (rMs > 28 && renderW > 320) {
+      if (rMs > 28 && !lowResMode) {
         slowFrames++;
         if (slowFrames >= 8) {
-          setRenderWidth(320);
+          lowResMode = true;
+          applyAspectMode(widescreen);
           if (sprCanvas && sprFb32) {
             hwSpriteActive = true;
             engine.setHardwareSpriteMode(true);
@@ -702,11 +757,13 @@ export function bootNexus7Demo(options) {
         sprLastY = sp.y;
         sprCanvas.style.top = ((sp.y * 100) / 256) + '%';
       }
-      var sw = stage ? stage.clientWidth : 640;
+      var sw = stage ? stage.clientWidth : (widescreen ? CANVAS_WIDE_W : CANVAS_W);
       if (sp.hx !== sprLastHx || sw !== sprLastStageW) {
         sprLastHx = sp.hx;
         sprLastStageW = sw;
-        var tx = ((sp.hx * sw) / 640).toFixed(2) + 'px';
+        var baseW = widescreen ? CANVAS_WIDE_W : CANVAS_W;
+        var padHires = widescreen ? ((CANVAS_WIDE_W - CANVAS_W) >> 1) : 0;
+        var tx = (((sp.hx + padHires) * sw) / baseW).toFixed(2) + 'px';
         var tf = 'translate3d(' + tx + ',0,0)';
         sprCanvas.style.webkitTransform = tf;
         sprCanvas.style.transform = tf;
@@ -768,6 +825,7 @@ export function bootNexus7Demo(options) {
     nextBtn.addEventListener('click', function () { stepStage(1); });
     pauseBtn.addEventListener('click', togglePause);
     muteBtn.addEventListener('click', function () { audio.setMuted(!audio.muted); updateHud(); });
+    if (aspectBtn) aspectBtn.addEventListener('click', toggleWidescreen);
     fsBtn.addEventListener('click', toggleFullscreen);
 
     window.addEventListener('keydown', function (ev) {
@@ -787,6 +845,8 @@ export function bootNexus7Demo(options) {
         toggleHud();
       } else if (code === 'KeyF' || kc === 70) {
         toggleFullscreen();
+      } else if (code === 'KeyW' || kc === 87) {
+        toggleWidescreen();
       } else if (code === 'KeyM' || kc === 77) {
         audio.setMuted(!audio.muted);
         updateHud();

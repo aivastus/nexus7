@@ -27,7 +27,7 @@
  *      un-initialized or un-stepped frame on stage transitions!
  */
 
-import { initFixedLut } from './fixed.js';
+import { initFixedLut, packAbgr } from './fixed.js';
 import { ModPlayer, PAL_VBL_HZ } from './mod_player.js';
 import { Part01Intro } from './part01_intro.js';
 import { Part02Voxel } from './part02_voxel.js';
@@ -45,6 +45,8 @@ import { Part13Scroller } from './part13_scroller.js';
 import { Part14End } from './part14_end.js';
 
 export { PAL_VBL_HZ };
+
+const BLACK_ABGR = packAbgr(0, 0, 0);
 
 /** Exact 16 top-level stage identifiers (18 visual scenes including 8B & 11B). */
 export const ActiveStage = Object.freeze({
@@ -119,6 +121,7 @@ export class DemoEngine {
     this.vblCount = 0;
     this.lastSyncWord = 0;
     this.prevStage = ActiveStage.PART1_INTRO;
+    this._fb43 = null;
   }
 
   syncWord() {
@@ -305,8 +308,41 @@ export class DemoEngine {
    * Renders the current frame into a little-endian Canvas2D `Uint32Array` (`0xAABBGGRR`).
    * Uses `this.prevStage` (last reset + stepped stage) so high-refresh renders never flash
    * an un-stepped stage between audio callbacks and the next 50 Hz VBL tick.
+   *
+   * When rendered into a 16:9 widescreen framebuffer (`848×256` HIRES or `424×256` LoRes),
+   * effects with native widescreen math (e.g. Part 2 Voxel Landscape) draw edge-to-edge,
+   * while fixed 4:3 artwork renders centered with crisp black pillarboxes (zero stretching).
    */
   render(outFb, width, height) {
+    if (this.prevStage === ActiveStage.PART2_VOXEL) {
+      this.part2.renderVoxel(outFb, width, height);
+      return;
+    }
+    if (width === 640 || width === 320) {
+      this._renderStage(outFb, width, height);
+      return;
+    }
+
+    const coreW = width >= 640 ? 640 : 320;
+    const need = coreW * height;
+    if (!this._fb43 || this._fb43.length !== need) {
+      this._fb43 = new Uint32Array(need);
+    }
+    const coreFb = this._fb43;
+    this._renderStage(coreFb, coreW, height);
+
+    const padX = (width - coreW) >> 1;
+    const rightStart = padX + coreW;
+    for (let y = 0; y < height; y++) {
+      const dstRow = y * width;
+      const srcRow = y * coreW;
+      outFb.fill(BLACK_ABGR, dstRow, dstRow + padX);
+      outFb.set(coreFb.subarray(srcRow, srcRow + coreW), dstRow + padX);
+      outFb.fill(BLACK_ABGR, dstRow + rightStart, dstRow + width);
+    }
+  }
+
+  _renderStage(outFb, width, height) {
     switch (this.prevStage) {
       case ActiveStage.PART1_INTRO: this.part1.render(outFb, width, height); break;
       case ActiveStage.PART2_GLITCH: this.part2.renderGlitch(this.part1, outFb, width, height); break;
