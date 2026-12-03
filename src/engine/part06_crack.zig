@@ -150,8 +150,9 @@ pub const Part06Crack = struct {
     }
 
     pub fn render(self: *Part06Crack, out_fb: []u32, width: usize, height: usize) void {
-        // Opening half-width in pixels (`0244: lsr.w #1`)
-        const sep: i32 = self.progress >> 1;
+        // Exact LoRes opening half-width from `11_part @ 0x0244..0x0268`:
+        // `progress >> 1` is in quarter-LoRes (SHRES BPLCON1) units -> `progress >> 3` LoRes px (0..63)!
+        const sep: i32 = self.progress >> 3;
 
         for (0..SRC_H) |y| {
             const cx = self.crack_x[y];

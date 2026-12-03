@@ -724,6 +724,18 @@ def main() -> None:
     # In 68k loop: tex_u32 has R at bits 23..16, B at bits 15..8, G at bits 7..0 (mask 0x0f0f00f0 -> R<<8 | G<<4 | B)
     p09_tex_be = struct.unpack(">65536I", p09_w[0x0D08 : 0x0D08 + 0x40000])
     (ASSETS_DIR / "part09_texture.bin").write_bytes(struct.pack("<65536I", *p09_tex_be))
+    # 128x32x2bpp "MOTION BLUR" AGA HIRES sprite overlay @ 0x08bc..0x0cbc (2 x 64x32x2bpp)
+    p09_spr = bytearray(128 * 32)
+    for sp in range(2):
+        sbase = 0x08BC + sp * 512
+        for y in range(32):
+            w0 = struct.unpack(">Q", p09_w[sbase + y * 16 : sbase + y * 16 + 8])[0]
+            w1 = struct.unpack(">Q", p09_w[sbase + y * 16 + 8 : sbase + y * 16 + 16])[0]
+            for x in range(64):
+                b0 = (w0 >> (63 - x)) & 1
+                b1 = (w1 >> (63 - x)) & 1
+                p09_spr[y * 128 + sp * 64 + x] = b0 | (b1 << 1)
+    (ASSETS_DIR / "part09_sprites.bin").write_bytes(p09_spr)
 
     # 12. Part 10 (3-Beat Synchronized Title Reveal: 10b_part_093c72)
     p10 = unpacked["10b_part_093c72"]

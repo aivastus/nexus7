@@ -1028,6 +1028,24 @@ pub const Part11Morph = struct {
     }
 
     pub fn render(self: *const Part11Morph, out_fb: []u32, width: usize, height: usize) void {
+        if (!self.is_sphere_phase) {
+            // Exact 10c_part Copper window (`0x95b8`: DIWSTRT=$4c77 -> y0=32, DIWSTOP=$0cc7 -> y1=224):
+            // 192-row 3D viewport centered vertically with 32px pure black letterbox top & bottom.
+            for (0..height) |dy| {
+                const sy = (dy * SRC_H) / height;
+                const dst_row = out_fb[dy * width .. (dy + 1) * width];
+                if (sy < 32 or sy >= 224) {
+                    @memset(dst_row, 0xFF00_0000);
+                    continue;
+                }
+                const src_row = self.canvas[(sy - 32) * SRC_W .. (sy - 31) * SRC_W];
+                for (0..width) |dx| {
+                    const sx = (dx * SRC_W) / width;
+                    dst_row[dx] = src_row[sx];
+                }
+            }
+            return;
+        }
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;
             const src_row = self.canvas[sy * SRC_W .. (sy + 1) * SRC_W];

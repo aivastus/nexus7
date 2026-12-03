@@ -13,6 +13,11 @@ const engine = @import("engine");
 const Config = struct {
     max_frames: ?u64 = null,
     headless: bool = false,
+    dump_raw: bool = false,
+    render_w: usize = 1440,
+    render_h: usize = 1080,
+    end_hold_vbls: u64 = 500, // 10s of End Screen at 50Hz PAL
+    audio_out: ?[:0]const u8 = null,
     no_audio: bool = false,
     start_stage: engine.ActiveStage = .part1_intro,
     start_perception: bool = false,
@@ -27,6 +32,11 @@ pub fn main(init: std.process.Init) !void {
 
     const args = try init.minimal.args.toSlice(arena);
     const cfg = try parseArgs(args);
+
+    if (cfg.dump_raw) {
+        try runRawDump(gpa, cfg);
+        return;
+    }
 
     if (cfg.headless) {
         try runHeadlessBenchmark(gpa, io, cfg);
@@ -48,6 +58,16 @@ fn parseArgs(args: []const [:0]const u8) !Config {
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--headless")) {
             cfg.headless = true;
+        } else if (std.mem.eql(u8, arg, "--dump-raw")) {
+            cfg.dump_raw = true;
+        } else if (std.mem.startsWith(u8, arg, "--width=")) {
+            cfg.render_w = try std.fmt.parseInt(usize, arg["--width=".len..], 10);
+        } else if (std.mem.startsWith(u8, arg, "--height=")) {
+            cfg.render_h = try std.fmt.parseInt(usize, arg["--height=".len..], 10);
+        } else if (std.mem.startsWith(u8, arg, "--end-hold=")) {
+            cfg.end_hold_vbls = try std.fmt.parseInt(u64, arg["--end-hold=".len..], 10);
+        } else if (std.mem.startsWith(u8, arg, "--audio-out=")) {
+            cfg.audio_out = arg["--audio-out=".len..];
         } else if (std.mem.eql(u8, arg, "--no-audio")) {
             cfg.no_audio = true;
         } else if (std.mem.eql(u8, arg, "--part=1")) {
@@ -113,6 +133,8 @@ fn printUsage() void {
         \\  --no-audio         Disable audio output
         \\  --frames=N         Exit after N 50Hz PAL VBL ticks
         \\  --headless         Render offscreen + mix MOD audio and print throughput
+        \\  --dump-raw         Stream raw 50Hz BGR0 frames to stdout (for tools/render_video.py)
+        \\  --width=W --height=H --audio-out=PATH --end-hold=N
         \\  --fb=/dev/ttyE0    NetBSD wscons device path
         \\
         \\macOS SDL3 Hotkeys (chronological 01..18 across rows 1..0 and Q..I):
@@ -127,6 +149,80 @@ fn printUsage() void {
         \\  Esc      Quit
         \\
     , .{});
+}
+
+fn writeAllFd(fd: std.c.fd_t, data: []const u8) !void {
+    var written: usize = 0;
+    while (written < data.len) {
+        const rc = std.c.write(fd, data.ptr + written, data.len - written);
+        if (rc < 0) {
+            return error.WriteFailed;
+        }
+        if (rc == 0) return error.WriteFailed;
+        written += @intCast(rc);
+    }
+}
+
+/// Streams exact 50Hz PAL VBL `XRGB8888` (little-endian `bgr0`) frames to stdout
+/// and synchronized 44.1kHz stereo `s16le` PCM to `cfg.audio_out`, logging every
+/// stage transition to stderr for lossless video encoding & FLIP verification.
+fn runRawDump(allocator: std.mem.Allocator, cfg: Config) !void {
+    const w = cfg.render_w;
+    const h = cfg.render_h;
+    const fb = try allocator.alloc(u32, w * h);
+    defer allocator.free(fb);
+
+    const demo = try allocator.create(engine.DemoEngine);
+    defer allocator.destroy(demo);
+    demo.initInPlace();
+    if (cfg.start_perception) {
+        demo.jumpToPerception();
+    } else if (cfg.start_ball) {
+        demo.jumpToBall();
+    } else if (cfg.start_stage != .part1_intro) {
+        demo.jumpToStage(cfg.start_stage);
+    }
+
+    var audio_fd: ?std.c.fd_t = null;
+    if (cfg.audio_out) |path| {
+        const fd = std.c.open(path.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o644));
+        if (fd < 0) return error.AudioOpenFailed;
+        audio_fd = fd;
+    }
+    defer if (audio_fd) |fd| {
+        _ = std.c.close(fd);
+    };
+
+    var audio_buf: [engine.AUDIO_SAMPLES_PER_VBL * 2]i16 = undefined;
+    var vbl: u64 = 0;
+    var end_vbls: u64 = 0;
+    var last_label: []const u8 = "";
+
+    while (true) {
+        if (cfg.max_frames) |lim| {
+            if (vbl >= lim) break;
+        } else if (demo.end_reached) {
+            if (end_vbls >= cfg.end_hold_vbls) break;
+            end_vbls += 1;
+        }
+
+        const label = demo.activePartLabel();
+        if (!std.mem.eql(u8, label, last_label)) {
+            const sw = demo.syncWord();
+            std.debug.print("STAGE {d} ${x:02}:{x:02} {s}\n", .{ vbl, sw >> 8, sw & 0xFF, label });
+            last_label = label;
+        }
+
+        demo.mixAudio(&audio_buf);
+        if (audio_fd) |fd| {
+            try writeAllFd(fd, std.mem.sliceAsBytes(&audio_buf));
+        }
+        demo.stepVbl();
+        demo.render(fb, w, h);
+        try writeAllFd(1, std.mem.sliceAsBytes(fb));
+        vbl += 1;
+    }
+    std.debug.print("DONE {d}\n", .{vbl});
 }
 
 fn runHeadlessBenchmark(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
