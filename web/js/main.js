@@ -25,31 +25,37 @@ const CURSOR_IDLE_HIDE_MS = 350;
 /** Inline fallback stylesheet used when `nexus7-demo.js` is loaded standalone without `style.css`. */
 const INLINE_FALLBACK_CSS = `
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #fff;
-  font-family: monospace; overflow: hidden; }
+  font-family: monospace; overflow: hidden; overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent; }
 body.n7-hide-cursor, body.n7-hide-cursor * { cursor: none !important; }
-#nexus7-root { position: relative; width: 100vw; height: 100vh; display: flex;
-  align-items: center; justify-content: center; background: #000; user-select: none; }
+#nexus7-root { position: fixed; inset: 0; width: 100vw; height: 100vh; width: 100dvw; height: 100dvh;
+  display: flex; align-items: center; justify-content: center; background: #000;
+  user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 #nexus7-stage { position: relative; width: min(100vw, calc(100vh * 4 / 3));
-  height: min(100vh, calc(100vw * 3 / 4)); display: flex; align-items: center;
+  height: min(100vh, calc(100vw * 3 / 4)); width: min(100dvw, calc(100dvh * 4 / 3));
+  height: min(100dvh, calc(100dvw * 3 / 4)); display: flex; align-items: center;
   justify-content: center; background: #000; }
 #nexus7-canvas { width: 100%; height: 100%; display: block; background: #000;
   image-rendering: pixelated; image-rendering: crisp-edges; }
 #nexus7-overlay { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; background: #000; z-index: 20; }
 #nexus7-overlay.hidden { display: none; }
-#nexus7-start-btn { padding: 10px 26px; border: 1px solid #fff; background: #000; color: #fff;
-  font-family: monospace; font-size: 16px; letter-spacing: 0.12em; cursor: pointer; border-radius: 0; }
-#nexus7-start-btn:hover:not(:disabled) { background: #fff; color: #000; }
+#nexus7-start-btn { min-width: 120px; min-height: 44px; padding: 10px 26px; border: 1px solid #fff;
+  background: #000; color: #fff; font-family: monospace; font-size: 16px; letter-spacing: 0.12em;
+  cursor: pointer; border-radius: 0; touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) { #nexus7-start-btn:hover:not(:disabled) { background: #fff; color: #000; } }
 #nexus7-start-btn:disabled { visibility: hidden; cursor: default; }
-#nexus7-hud { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 15;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 6px 10px; background: rgba(0, 0, 0, 0.88); border: 1px solid #fff;
+#nexus7-hud { position: absolute; left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 15; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 6px 10px; background: rgba(0, 0, 0, 0.88); border: 1px solid #fff;
   font-family: monospace; font-size: 12px; }
 #nexus7-hud.hidden { display: none; }
 .n7-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .n7-btn, .n7-select { background: #000; color: #fff; border: 1px solid #fff; border-radius: 0;
   padding: 3px 8px; font-family: monospace; font-size: 12px; cursor: pointer; }
-.n7-btn:hover { background: #fff; color: #000; }
+@media (hover: hover) { .n7-btn:hover { background: #fff; color: #000; } }
 .n7-sync { color: #fff; min-width: 60px; }
 .n7-hint { color: #aaa; font-size: 11px; }
 `;
@@ -146,11 +152,30 @@ export async function bootNexus7Demo(options = {}) {
 
   startBtn.disabled = false;
 
+  if (fsBtn && !root.requestFullscreen) {
+    fsBtn.style.display = 'none';
+  }
+
   let starting = false;
   let started = false;
   let hudVisible = false;
   let rafId = 0;
   let cursorTimer = 0;
+  let wakeLock = null;
+
+  async function requestWakeLock() {
+    if (typeof navigator === 'undefined' || !navigator.wakeLock) return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch (_) {}
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && (starting || started) && !engine.paused) {
+      requestWakeLock();
+    }
+  });
 
   function hideCursorNow() {
     if (cursorTimer) {
@@ -267,38 +292,38 @@ export async function bootNexus7Demo(options = {}) {
     if (starting || started) return;
     starting = true;
 
-    // Unlock Web Audio immediately inside the user gesture before the 5s black pause
-    try {
-      await audio.unlock();
-    } catch (err) {
-      starting = false;
-      console.error('[Nexus7] Audio unlock failed:', err);
-      return;
-    }
-
-    // Drop immediately to pure black and hide the mouse cursor right away
+    // Immediately drop to pure black & hide cursor on press
     overlay.classList.add('hidden');
     fb32.fill(0xFF000000);
     ctx2d.putImageData(imgData, 0, 0);
     hideCursorNow();
 
-    // Exact 5-second black pause before demo begins
-    await new Promise((resolve) => setTimeout(resolve, START_PAUSE_MS));
-
+    // Initialize & attach Web Audio in silent paused mode synchronously inside the
+    // user gesture so iOS Safari never re-suspends audio during the 5s black pause.
     try {
       vblQueue.length = 0;
-      await audio.start(0, 0);
-      started = true;
-      engine.render(fb32, CANVAS_W, CANVAS_H);
-      ctx2d.putImageData(imgData, 0, 0);
-      if (hudVisible) updateHud();
-      if (!rafId) rafId = requestAnimationFrame(renderLoop);
+      await audio.start(0, 0, true);
     } catch (err) {
       starting = false;
       overlay.classList.remove('hidden');
       document.body.classList.remove('n7-hide-cursor');
-      console.error('[Nexus7] Audio start failed:', err);
+      console.error('[Nexus7] Audio init failed:', err);
+      return;
     }
+
+    // Keep mobile screens awake for the full ~5-minute demo
+    requestWakeLock();
+
+    // Exact 5-second black pause before demo begins
+    await new Promise((resolve) => setTimeout(resolve, START_PAUSE_MS));
+
+    vblQueue.length = 0;
+    audio.setPaused(false);
+    started = true;
+    engine.render(fb32, CANVAS_W, CANVAS_H);
+    ctx2d.putImageData(imgData, 0, 0);
+    if (hudVisible) updateHud();
+    if (!rafId) rafId = requestAnimationFrame(renderLoop);
   }
 
   // UI event bindings

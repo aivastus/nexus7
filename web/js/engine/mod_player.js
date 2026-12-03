@@ -520,6 +520,7 @@ export function buildModPlayerWorkletCode() {
     `      if (msg.type === 'init') {`,
     `        this.player = new ModPlayer(new Uint8Array(msg.modBuffer), sampleRate);`,
     `        if (typeof msg.pos === 'number') this.player.seek(msg.pos, msg.row || 0);`,
+    `        this.paused = !!msg.paused;`,
     `        this.port.postMessage({ type: 'ready', syncWord: this.player.syncWord() });`,
     `      } else if (msg.type === 'seek' && this.player) {`,
     `        this.player.seek(msg.pos, msg.row || 0);`,

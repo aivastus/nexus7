@@ -1,4 +1,4 @@
-/* Nexus 7 — Pure Black-and-White Minimal Viewport (4:3 Pixel-Crisp AGA) */
+/* Nexus 7 — Pure Black-and-White Minimal Viewport (4:3 Pixel-Crisp AGA, Desktop & Mobile) */
 
 html, body {
   margin: 0;
@@ -9,6 +9,8 @@ html, body {
   color: #ffffff;
   font-family: monospace;
   overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body.n7-hide-cursor,
@@ -17,20 +19,27 @@ body.n7-hide-cursor * {
 }
 
 #nexus7-root {
-  position: relative;
+  position: fixed;
+  inset: 0;
   width: 100vw;
   height: 100vh;
+  width: 100dvw;
+  height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #000000;
   user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
 }
 
 #nexus7-stage {
   position: relative;
   width: min(100vw, calc(100vh * 4 / 3));
   height: min(100vh, calc(100vw * 3 / 4));
+  width: min(100dvw, calc(100dvh * 4 / 3));
+  height: min(100dvh, calc(100dvw * 3 / 4));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -61,6 +70,8 @@ body.n7-hide-cursor * {
 }
 
 #nexus7-start-btn {
+  min-width: 120px;
+  min-height: 44px;
   padding: 10px 26px;
   border: 1px solid #ffffff;
   background: #000000;
@@ -70,11 +81,15 @@ body.n7-hide-cursor * {
   letter-spacing: 0.12em;
   cursor: pointer;
   border-radius: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
-#nexus7-start-btn:hover:not(:disabled) {
-  background: #ffffff;
-  color: #000000;
+@media (hover: hover) {
+  #nexus7-start-btn:hover:not(:disabled) {
+    background: #ffffff;
+    color: #000000;
+  }
 }
 
 #nexus7-start-btn:disabled {
@@ -84,9 +99,9 @@ body.n7-hide-cursor * {
 
 #nexus7-hud {
   position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 12px;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 15;
   display: flex;
   flex-wrap: wrap;
@@ -123,9 +138,11 @@ body.n7-hide-cursor * {
   cursor: pointer;
 }
 
-.n7-btn:hover {
-  background: #ffffff;
-  color: #000000;
+@media (hover: hover) {
+  .n7-btn:hover {
+    background: #ffffff;
+    color: #000000;
+  }
 }
 
 .n7-sync {

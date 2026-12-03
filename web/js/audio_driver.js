@@ -52,27 +52,38 @@ export class WebAudioDriver {
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
+    // Emit a 1-sample silent buffer inside the tap gesture so iOS Safari
+    // keeps the audio graph unlocked through the 5-second black pre-roll.
+    try {
+      const buf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.gainNode);
+      src.start(0);
+    } catch (_) {}
   }
 
   /**
-   * Initializes and starts Web Audio (call `unlock()` inside a user gesture first
-   * if starting after an async delay).
+   * Initializes Web Audio inside a user gesture, optionally starting in silent
+   * paused mode so iOS Safari stays unlocked during a pre-roll pause.
    * @param {number} [pos=0] - Initial song order position.
    * @param {number} [row=0] - Initial pattern row.
+   * @param {boolean} [startPaused=false] - Keep audio output silent until `setPaused(false)`.
    */
-  async start(pos = 0, row = 0) {
+  async start(pos = 0, row = 0, startPaused = false) {
     await this.unlock();
+    this.paused = !!startPaused;
 
     if (this.mode !== 'idle') {
       this.seek(pos, row);
-      this.setPaused(false);
+      this.setPaused(this.paused);
       return;
     }
 
     // Prefer dedicated-thread AudioWorklet when available (HTTPS / localhost)
     if (this.ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
       try {
-        await this._initWorklet(pos, row);
+        await this._initWorklet(pos, row, this.paused);
         this.mode = 'worklet';
         return;
       } catch (err) {
@@ -85,7 +96,7 @@ export class WebAudioDriver {
     this.mode = 'script';
   }
 
-  async _initWorklet(pos, row) {
+  async _initWorklet(pos, row, startPaused) {
     const code = buildModPlayerWorkletCode();
     const blob = new Blob([code], { type: 'application/javascript' });
     this._blobUrl = URL.createObjectURL(blob);
@@ -111,7 +122,7 @@ export class WebAudioDriver {
     const modCopy = new Uint8Array(this.modBytes.byteLength);
     modCopy.set(this.modBytes);
     node.port.postMessage(
-      { type: 'init', modBuffer: modCopy.buffer, pos, row },
+      { type: 'init', modBuffer: modCopy.buffer, pos, row, paused: !!startPaused },
       [modCopy.buffer]
     );
 
