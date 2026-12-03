@@ -935,8 +935,9 @@ def main() -> None:
                 b1 = (w1 >> sh) & 1
                 p14_glyphs[(ci * 15 + y) * 32 + x] = b0 | (b1 << 1)
     (ASSETS_DIR / "part14_font.bin").write_bytes(p14_glyphs)
-    p14_pal = struct.unpack(">4I", p14[0x3F06:0x3F16])
-    (ASSETS_DIR / "part14_palette.bin").write_bytes(struct.pack("<4I", *p14_pal))
+    # Full 36-entry 24-bit palette: 32 beam/shadow blues @ 0x3e86..0x3f06 + 4 text shades @ 0x3f06..0x3f16
+    p14_pal = struct.unpack(">36I", p14[0x3E86:0x3F16])
+    (ASSETS_DIR / "part14_palette.bin").write_bytes(struct.pack("<36I", *p14_pal))
     p14_tri = struct.unpack(">16h", p14[0x3E5E:0x3E7E])
     (ASSETS_DIR / "part14_triangle.bin").write_bytes(struct.pack("<16h", *p14_tri))
 
