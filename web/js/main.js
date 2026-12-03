@@ -1,15 +1,16 @@
 /**
- * Nexus 7 — Browser Entry Point, Canvas Renderer, & Minimal HUD Controller
+ * Nexus 7 — Browser Entry Point, Canvas Renderer, & Minimal Presentation Shell
  *
  * Pure zero-dependency browser runtime for Andromeda's 1994 Amiga AGA demo
  * *Nexus 7*. Renders natively at `640 × 256` (preserving full AGA HIRES sprites
  * and typography while cleanly pixel-doubling LoRes 320×256 effects) inside an
  * authentic 4:3 pixel-crisp viewport locked to the Web Audio 50 Hz PAL VBL clock.
  *
- * Works identically in:
- *   1. Modular ES dev mode (`web/index.html`) fetching `../assets/*.bin`.
- *   2. Single-file self-contained JS bundle (`work/nexus7-demo.js`) with all 56
- *      assets embedded & gzip-compressed at the very top of the file.
+ * Presentation respects the original authors with zero visual chrome:
+ *   - Pure black screen with a stark black-and-white `START` button.
+ *   - Pressing `START` immediately hides the button and mouse cursor, holds
+ *     pure black for 5 seconds, then begins the demo cleanly from `$00:00`.
+ *   - Mouse cursor hides immediately whenever not moving.
  */
 
 import { loadAllAssets } from './assets.js';
@@ -18,41 +19,39 @@ import { WebAudioDriver } from './audio_driver.js';
 
 const CANVAS_W = 640;
 const CANVAS_H = 256;
+const START_PAUSE_MS = 5000;
+const CURSOR_IDLE_HIDE_MS = 350;
 
 /** Inline fallback stylesheet used when `nexus7-demo.js` is loaded standalone without `style.css`. */
 const INLINE_FALLBACK_CSS = `
-html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #d8e2ff;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; overflow: hidden; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #fff;
+  font-family: monospace; overflow: hidden; }
+body.n7-hide-cursor, body.n7-hide-cursor * { cursor: none !important; }
 #nexus7-root { position: relative; width: 100vw; height: 100vh; display: flex;
   align-items: center; justify-content: center; background: #000; user-select: none; }
 #nexus7-stage { position: relative; width: min(100vw, calc(100vh * 4 / 3));
-  height: min(100vh, calc(100vw * 3 / 4)); display: flex; align-items: center; justify-content: center; }
+  height: min(100vh, calc(100vw * 3 / 4)); display: flex; align-items: center;
+  justify-content: center; background: #000; }
 #nexus7-canvas { width: 100%; height: 100%; display: block; background: #000;
   image-rendering: pixelated; image-rendering: crisp-edges; }
-#nexus7-overlay { position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 14px; background: rgba(0, 0, 8, 0.88);
-  backdrop-filter: blur(4px); z-index: 20; cursor: pointer; text-align: center; padding: 24px; }
+#nexus7-overlay { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; background: #000; z-index: 20; }
 #nexus7-overlay.hidden { display: none; }
-#nexus7-overlay h1 { margin: 0; font-size: clamp(22px, 4vw, 38px); letter-spacing: 0.28em;
-  color: #fff; text-shadow: 0 0 18px rgba(90, 140, 255, 0.7); }
-#nexus7-overlay p { margin: 0; font-size: 13px; color: #9cb2e8; letter-spacing: 0.08em; }
-#nexus7-start-btn { margin-top: 8px; padding: 12px 28px; border: 1px solid #5a84ff;
-  background: rgba(34, 62, 160, 0.45); color: #fff; font: inherit; font-size: 14px;
-  letter-spacing: 0.16em; text-transform: uppercase; cursor: pointer; border-radius: 3px; }
-#nexus7-start-btn:hover:not(:disabled) { background: rgba(74, 114, 255, 0.65); }
-#nexus7-start-btn:disabled { opacity: 0.5; cursor: wait; }
+#nexus7-start-btn { padding: 10px 26px; border: 1px solid #fff; background: #000; color: #fff;
+  font-family: monospace; font-size: 16px; letter-spacing: 0.12em; cursor: pointer; border-radius: 0; }
+#nexus7-start-btn:hover:not(:disabled) { background: #fff; color: #000; }
+#nexus7-start-btn:disabled { visibility: hidden; cursor: default; }
 #nexus7-hud { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 15;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 12px; background: rgba(6, 10, 24, 0.82); border: 1px solid rgba(100, 140, 255, 0.35);
-  border-radius: 4px; font-size: 12px; transition: opacity 0.2s ease; }
-#nexus7-hud.hidden { opacity: 0; pointer-events: none; }
+  padding: 6px 10px; background: rgba(0, 0, 0, 0.88); border: 1px solid #fff;
+  font-family: monospace; font-size: 12px; }
+#nexus7-hud.hidden { display: none; }
 .n7-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.n7-btn, .n7-select { background: rgba(20, 30, 62, 0.9); color: #e4ecff;
-  border: 1px solid rgba(110, 150, 255, 0.4); border-radius: 3px; padding: 4px 8px;
-  font: inherit; font-size: 12px; cursor: pointer; }
-.n7-btn:hover { background: rgba(45, 70, 140, 0.9); }
-.n7-sync { color: #7eb2ff; font-weight: 600; min-width: 68px; }
-.n7-hint { color: #7e8db5; font-size: 11px; }
+.n7-btn, .n7-select { background: #000; color: #fff; border: 1px solid #fff; border-radius: 0;
+  padding: 3px 8px; font-family: monospace; font-size: 12px; cursor: pointer; }
+.n7-btn:hover { background: #fff; color: #000; }
+.n7-sync { color: #fff; min-width: 60px; }
+.n7-hint { color: #aaa; font-size: 11px; }
 `;
 
 function ensureStylesAndDom() {
@@ -71,10 +70,7 @@ function ensureStylesAndDom() {
       <div id="nexus7-stage">
         <canvas id="nexus7-canvas" width="${CANVAS_W}" height="${CANVAS_H}"></canvas>
         <div id="nexus7-overlay">
-          <h1>NEXUS 7</h1>
-          <p>ANDROMEDA &middot; AMIGA AGA (1994) &middot; PURE JAVASCRIPT PORT</p>
-          <button id="nexus7-start-btn" disabled>UNPACKING ASSETS&hellip;</button>
-          <p id="nexus7-status">Preparing 56 binary assets&hellip;</p>
+          <button id="nexus7-start-btn" disabled>START</button>
         </div>
         <div id="nexus7-hud" class="hidden">
           <div class="n7-group">
@@ -87,7 +83,7 @@ function ensureStylesAndDom() {
             <button id="nexus7-pause" class="n7-btn">Pause</button>
             <button id="nexus7-mute" class="n7-btn">Mute</button>
             <button id="nexus7-fs" class="n7-btn">Fullscreen</button>
-            <span class="n7-hint">Space: Pause &middot; [ / ]: Stage &middot; H: HUD &middot; F: Fullscreen &middot; R: Restart</span>
+            <span class="n7-hint">H: HUD &middot; Space: Pause &middot; [ / ]: Stage &middot; F: Fullscreen &middot; R: Restart</span>
           </div>
         </div>
       </div>
@@ -112,7 +108,6 @@ export async function bootNexus7Demo(options = {}) {
   const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('nexus7-canvas'));
   const overlay = document.getElementById('nexus7-overlay');
   const startBtn = /** @type {HTMLButtonElement} */ (document.getElementById('nexus7-start-btn'));
-  const statusEl = document.getElementById('nexus7-status');
   const hud = document.getElementById('nexus7-hud');
   const syncEl = document.getElementById('nexus7-sync');
   const selectEl = /** @type {HTMLSelectElement} */ (document.getElementById('nexus7-stage-select'));
@@ -127,8 +122,10 @@ export async function bootNexus7Demo(options = {}) {
   const ctx2d = canvas.getContext('2d', { alpha: false });
   const imgData = ctx2d.createImageData(CANVAS_W, CANVAS_H);
   const fb32 = new Uint32Array(imgData.data.buffer);
+  fb32.fill(0xFF000000);
+  ctx2d.putImageData(imgData, 0, 0);
 
-  // Populate 18-stage jump selector
+  // Populate 18-stage jump selector (hidden behind `H`)
   selectEl.innerHTML = '';
   for (let i = 0; i < STAGE_MENU.length; i++) {
     const opt = document.createElement('option');
@@ -137,13 +134,9 @@ export async function bootNexus7Demo(options = {}) {
     selectEl.appendChild(opt);
   }
 
-  // Load all 56 assets (either unpacking top-of-file gzip pack or fetching in dev mode)
-  const t0 = performance.now();
+  // Load all 56 assets (embedded top-of-file gzip pack or modular dev fetch)
   const baseUrl = options.assetsBaseUrl || '../assets/';
-  const assets = await loadAllAssets(baseUrl, (done, total) => {
-    statusEl.textContent = `Loading assets: ${done} / ${total}`;
-  });
-  const loadMs = Math.round(performance.now() - t0);
+  const assets = await loadAllAssets(baseUrl);
 
   const engine = new DemoEngine(assets);
   const vblQueue = [];
@@ -151,18 +144,39 @@ export async function bootNexus7Demo(options = {}) {
     vblQueue.push(sw);
   });
 
-  // Render initial frame 0 cleanly
-  engine.render(fb32, CANVAS_W, CANVAS_H);
-  ctx2d.putImageData(imgData, 0, 0);
-
   startBtn.disabled = false;
-  startBtn.textContent = 'START DEMO';
-  const modeHint = globalThis.__NEXUS7_ASSET_PAK__ ? 'single-file embedded pack' : 'modular dev mode';
-  statusEl.textContent = `Ready (${modeHint}, unpacked in ${loadMs} ms) — click or press Enter`;
 
+  let starting = false;
   let started = false;
   let hudVisible = false;
   let rafId = 0;
+  let cursorTimer = 0;
+
+  function hideCursorNow() {
+    if (cursorTimer) {
+      clearTimeout(cursorTimer);
+      cursorTimer = 0;
+    }
+    if (!hudVisible) {
+      document.body.classList.add('n7-hide-cursor');
+    }
+  }
+
+  function showCursorBriefly() {
+    document.body.classList.remove('n7-hide-cursor');
+    if (cursorTimer) clearTimeout(cursorTimer);
+    if ((starting || started) && !hudVisible) {
+      cursorTimer = setTimeout(hideCursorNow, CURSOR_IDLE_HIDE_MS);
+    }
+  }
+
+  // Hide mouse cursor immediately once movement stops during playback/pre-roll
+  window.addEventListener('mousemove', () => {
+    if (starting || started) showCursorBriefly();
+  }, { passive: true });
+  window.addEventListener('mousedown', () => {
+    if ((starting || started) && !hudVisible) hideCursorNow();
+  }, { passive: true });
 
   function activeMenuIndex() {
     const st = engine.prevStage;
@@ -211,7 +225,13 @@ export async function bootNexus7Demo(options = {}) {
   function toggleHud() {
     hudVisible = !hudVisible;
     hud.classList.toggle('hidden', !hudVisible);
-    if (hudVisible) updateHud();
+    if (hudVisible) {
+      document.body.classList.remove('n7-hide-cursor');
+      if (cursorTimer) { clearTimeout(cursorTimer); cursorTimer = 0; }
+      updateHud();
+    } else if (starting || started) {
+      hideCursorNow();
+    }
   }
 
   function toggleFullscreen() {
@@ -226,12 +246,9 @@ export async function bootNexus7Demo(options = {}) {
     rafId = requestAnimationFrame(renderLoop);
     if (!started || engine.paused) return;
 
-    // Drain exact 50 Hz PAL VBL ticks emitted by the Web Audio thread.
-    // Cap burst size so waking from a background tab never stalls the UI.
     if (vblQueue.length > 0) {
       let count = vblQueue.length;
       if (count > 12) {
-        // Drop intermediate catch-up frames cleanly while keeping exact final syncWord
         vblQueue.splice(0, count - 4);
         count = vblQueue.length;
       }
@@ -247,26 +264,45 @@ export async function bootNexus7Demo(options = {}) {
   }
 
   async function startDemo() {
-    if (started) return;
-    startBtn.disabled = true;
-    startBtn.textContent = 'STARTING AUDIO…';
+    if (starting || started) return;
+    starting = true;
+
+    // Unlock Web Audio immediately inside the user gesture before the 5s black pause
+    try {
+      await audio.unlock();
+    } catch (err) {
+      starting = false;
+      console.error('[Nexus7] Audio unlock failed:', err);
+      return;
+    }
+
+    // Drop immediately to pure black and hide the mouse cursor right away
+    overlay.classList.add('hidden');
+    fb32.fill(0xFF000000);
+    ctx2d.putImageData(imgData, 0, 0);
+    hideCursorNow();
+
+    // Exact 5-second black pause before demo begins
+    await new Promise((resolve) => setTimeout(resolve, START_PAUSE_MS));
+
     try {
       vblQueue.length = 0;
       await audio.start(0, 0);
       started = true;
-      overlay.classList.add('hidden');
-      updateHud();
+      engine.render(fb32, CANVAS_W, CANVAS_H);
+      ctx2d.putImageData(imgData, 0, 0);
+      if (hudVisible) updateHud();
       if (!rafId) rafId = requestAnimationFrame(renderLoop);
     } catch (err) {
-      startBtn.disabled = false;
-      startBtn.textContent = 'RETRY START';
-      statusEl.textContent = `Audio init failed: ${err && err.message ? err.message : err}`;
+      starting = false;
+      overlay.classList.remove('hidden');
+      document.body.classList.remove('n7-hide-cursor');
+      console.error('[Nexus7] Audio start failed:', err);
     }
   }
 
   // UI event bindings
   startBtn.addEventListener('click', (e) => { e.stopPropagation(); startDemo(); });
-  overlay.addEventListener('click', () => startDemo());
   selectEl.addEventListener('change', () => { jumpToStageId(selectEl.value); selectEl.blur(); });
   prevBtn.addEventListener('click', () => stepStage(-1));
   nextBtn.addEventListener('click', () => stepStage(1));
@@ -274,13 +310,8 @@ export async function bootNexus7Demo(options = {}) {
   muteBtn.addEventListener('click', () => { audio.setMuted(!audio.muted); updateHud(); });
   fsBtn.addEventListener('click', toggleFullscreen);
 
-  // Clicking the canvas toggles the minimal HUD overlay
-  canvas.addEventListener('click', () => {
-    if (started) toggleHud();
-  });
-
   window.addEventListener('keydown', (ev) => {
-    if (!started && (ev.code === 'Enter' || ev.code === 'Space')) {
+    if (!starting && !started && (ev.code === 'Enter' || ev.code === 'Space')) {
       ev.preventDefault();
       startDemo();
       return;
@@ -303,15 +334,15 @@ export async function bootNexus7Demo(options = {}) {
         updateHud();
         break;
       case 'KeyR':
-        jumpToStageId('part1_intro');
+        if (started) jumpToStageId('part1_intro');
         break;
       case 'BracketLeft':
       case 'ArrowLeft':
-        stepStage(-1);
+        if (started) stepStage(-1);
         break;
       case 'BracketRight':
       case 'ArrowRight':
-        stepStage(1);
+        if (started) stepStage(1);
         break;
     }
   });

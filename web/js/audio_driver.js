@@ -35,26 +35,33 @@ export class WebAudioDriver {
   }
 
   /**
-   * Initializes and starts Web Audio inside a user gesture handler.
-   * @param {number} [pos=0] - Initial song order position.
-   * @param {number} [row=0] - Initial pattern row.
+   * Unlocks the browser `AudioContext` synchronously inside a user gesture so
+   * playback can safely begin after a pre-roll pause (e.g. 5 seconds of black).
    */
-  async start(pos = 0, row = 0) {
+  async unlock() {
     const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AudioCtx) {
       throw new Error('Web Audio API is not supported in this browser.');
     }
-
     if (!this.ctx) {
       this.ctx = new AudioCtx();
       this.gainNode = this.ctx.createGain();
       this.gainNode.gain.value = this.muted ? 0.0 : 1.0;
       this.gainNode.connect(this.ctx.destination);
     }
-
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
+  }
+
+  /**
+   * Initializes and starts Web Audio (call `unlock()` inside a user gesture first
+   * if starting after an async delay).
+   * @param {number} [pos=0] - Initial song order position.
+   * @param {number} [row=0] - Initial pattern row.
+   */
+  async start(pos = 0, row = 0) {
+    await this.unlock();
 
     if (this.mode !== 'idle') {
       this.seek(pos, row);

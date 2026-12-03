@@ -1,4 +1,4 @@
-/* Nexus 7 — Pure-JS Browser Port Stylesheet (4:3 Pixel-Crisp AGA Viewport) */
+/* Nexus 7 — Pure Black-and-White Minimal Viewport (4:3 Pixel-Crisp AGA) */
 
 html, body {
   margin: 0;
@@ -6,9 +6,14 @@ html, body {
   width: 100%;
   height: 100%;
   background: #000000;
-  color: #d8e2ff;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: #ffffff;
+  font-family: monospace;
   overflow: hidden;
+}
+
+body.n7-hide-cursor,
+body.n7-hide-cursor * {
+  cursor: none !important;
 }
 
 #nexus7-root {
@@ -29,7 +34,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 0 60px rgba(32, 64, 180, 0.16);
+  background: #000000;
 }
 
 #nexus7-canvas {
@@ -45,59 +50,36 @@ html, body {
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  background: rgba(0, 0, 8, 0.88);
-  backdrop-filter: blur(4px);
+  background: #000000;
   z-index: 20;
-  cursor: pointer;
-  text-align: center;
-  padding: 24px;
 }
 
 #nexus7-overlay.hidden {
   display: none;
 }
 
-#nexus7-overlay h1 {
-  margin: 0;
-  font-size: clamp(22px, 4vw, 38px);
-  letter-spacing: 0.28em;
-  color: #ffffff;
-  text-shadow: 0 0 18px rgba(90, 140, 255, 0.7);
-}
-
-#nexus7-overlay p {
-  margin: 0;
-  font-size: 13px;
-  color: #9cb2e8;
-  letter-spacing: 0.08em;
-}
-
 #nexus7-start-btn {
-  margin-top: 8px;
-  padding: 12px 28px;
-  border: 1px solid #5a84ff;
-  background: rgba(34, 62, 160, 0.45);
+  padding: 10px 26px;
+  border: 1px solid #ffffff;
+  background: #000000;
   color: #ffffff;
-  font: inherit;
-  font-size: 14px;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-family: monospace;
+  font-size: 16px;
+  letter-spacing: 0.12em;
   cursor: pointer;
-  border-radius: 3px;
-  transition: background 0.15s ease;
+  border-radius: 0;
 }
 
 #nexus7-start-btn:hover:not(:disabled) {
-  background: rgba(74, 114, 255, 0.65);
+  background: #ffffff;
+  color: #000000;
 }
 
 #nexus7-start-btn:disabled {
-  opacity: 0.5;
-  cursor: wait;
+  visibility: hidden;
+  cursor: default;
 }
 
 #nexus7-hud {
@@ -111,17 +93,15 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
-  background: rgba(6, 10, 24, 0.84);
-  border: 1px solid rgba(100, 140, 255, 0.35);
-  border-radius: 4px;
+  padding: 6px 10px;
+  background: rgba(0, 0, 0, 0.88);
+  border: 1px solid #ffffff;
+  font-family: monospace;
   font-size: 12px;
-  transition: opacity 0.2s ease;
 }
 
 #nexus7-hud.hidden {
-  opacity: 0;
-  pointer-events: none;
+  display: none;
 }
 
 .n7-group {
@@ -133,27 +113,27 @@ html, body {
 
 .n7-btn,
 .n7-select {
-  background: rgba(20, 30, 62, 0.92);
-  color: #e4ecff;
-  border: 1px solid rgba(110, 150, 255, 0.4);
-  border-radius: 3px;
-  padding: 4px 8px;
-  font: inherit;
+  background: #000000;
+  color: #ffffff;
+  border: 1px solid #ffffff;
+  border-radius: 0;
+  padding: 3px 8px;
+  font-family: monospace;
   font-size: 12px;
   cursor: pointer;
 }
 
 .n7-btn:hover {
-  background: rgba(45, 70, 140, 0.92);
+  background: #ffffff;
+  color: #000000;
 }
 
 .n7-sync {
-  color: #7eb2ff;
-  font-weight: 600;
-  min-width: 68px;
+  color: #ffffff;
+  min-width: 60px;
 }
 
 .n7-hint {
-  color: #7e8db5;
+  color: #aaaaaa;
   font-size: 11px;
 }

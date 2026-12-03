@@ -271,7 +271,7 @@ def build_bundle() -> None:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus 7 — Andromeda (1994) Single-File JS Demo</title>
+  <title>Nexus 7</title>
 </head>
 <body style="margin:0;background:#000">
   <script src="nexus7-demo.js"></script>
