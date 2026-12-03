@@ -164,13 +164,24 @@ export function bootNexus7Demo(options) {
     window.addEventListener('orientationchange', fitLegacyStage);
   }
 
-  canvas.width = CANVAS_W;
-  canvas.height = CANVAS_H;
+  var renderW = CANVAS_W;
+  var renderH = CANVAS_H;
+  canvas.width = renderW;
+  canvas.height = renderH;
   var ctx2d = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
-  var imgData = ctx2d.createImageData(CANVAS_W, CANVAS_H);
+  var imgData = ctx2d.createImageData(renderW, renderH);
   var fb32 = new Uint32Array(imgData.data.buffer);
   fb32.fill(0xFF000000);
   ctx2d.putImageData(imgData, 0, 0);
+
+  function setRenderWidth(newW) {
+    if (renderW === newW) return;
+    renderW = newW;
+    canvas.width = renderW;
+    canvas.height = renderH;
+    imgData = ctx2d.createImageData(renderW, renderH);
+    fb32 = new Uint32Array(imgData.data.buffer);
+  }
 
   // Populate 18-stage jump selector (hidden behind `H`)
   selectEl.innerHTML = '';
@@ -342,7 +353,7 @@ export function bootNexus7Demo(options) {
       vblQueue.length = 0;
       var target = engine.jumpToStage(id);
       if (started) audio.seek(target.pos, target.row);
-      engine.render(fb32, CANVAS_W, CANVAS_H);
+      engine.render(fb32, renderW, renderH);
       presentFrame();
       updateHud();
     }
@@ -389,6 +400,10 @@ export function bootNexus7Demo(options) {
       }
     }
 
+    var slowFrames = 0;
+    var renderStride = 1;
+    var renderFrameCtr = 0;
+
     function renderLoop() {
       rafId = requestAnimationFrame(renderLoop);
       if (!started || engine.paused) return;
@@ -404,8 +419,32 @@ export function bootNexus7Demo(options) {
         }
         vblQueue.length = 0;
 
-        engine.render(fb32, CANVAS_W, CANVAS_H);
+        renderFrameCtr++;
+        if ((renderFrameCtr % renderStride) !== 0) return;
+
+        var r0 = nowMs();
+        engine.render(fb32, renderW, renderH);
         presentFrame();
+        var rMs = nowMs() - r0;
+
+        // Adaptive low-CPU guard (never triggers on modern devices where rMs < 3 ms):
+        // if a slow legacy CPU (e.g. 2011 iPad 2 A5) takes > 30 ms to render 640×256,
+        // drop to 320×256 and 25 Hz cadence so ScriptProcessorNode audio never starves.
+        if (rMs > 30) {
+          slowFrames++;
+          if (slowFrames >= 3) {
+            if (renderW > 320) {
+              setRenderWidth(320);
+              slowFrames = 0;
+            } else if (renderStride < 2) {
+              renderStride = 2;
+              slowFrames = 0;
+            }
+          }
+        } else {
+          slowFrames = 0;
+        }
+
         if (hudVisible) updateHud();
       }
     }
@@ -431,7 +470,7 @@ export function bootNexus7Demo(options) {
           vblQueue.length = 0;
           audio.setPaused(false);
           started = true;
-          engine.render(fb32, CANVAS_W, CANVAS_H);
+          engine.render(fb32, renderW, renderH);
           presentFrame();
           if (hudVisible) updateHud();
           if (!rafId) rafId = requestAnimationFrame(renderLoop);

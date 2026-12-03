@@ -94,29 +94,35 @@ export class WebAudioDriver {
     if (startPaused === undefined) startPaused = false;
 
     var self = this;
-    return this.unlock().then(function () {
-      self.paused = !!startPaused;
+    var unlockPromise = this.unlock();
+    this.paused = !!startPaused;
 
-      if (self.mode !== 'idle') {
-        self.seek(pos, row);
-        self.setPaused(self.paused);
-        return;
+    if (this.mode !== 'idle') {
+      this.seek(pos, row);
+      this.setPaused(this.paused);
+      return unlockPromise;
+    }
+
+    // Legacy / file:// path (including iOS 9 Safari): attach ScriptProcessorNode
+    // SYNCHRONOUSLY inside the user tap gesture (not deferred into `.then()`),
+    // which is required for iOS 9 WebKit to keep Web Audio unmuted and running.
+    if (!this.ctx || !this.ctx.audioWorklet || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+      if (this.ctx) {
+        this._initScriptProcessor(pos, row);
+        this.mode = 'script';
       }
+      return unlockPromise;
+    }
 
-      // Prefer dedicated-thread AudioWorklet when available (modern HTTPS / localhost)
-      if (self.ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
-        return self._initWorklet(pos, row, self.paused).then(function () {
-          self.mode = 'worklet';
-        }, function (err) {
-          console.warn('[Nexus7] AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
-          self._initScriptProcessor(pos, row);
-          self.mode = 'script';
-        });
-      }
-
-      // Fallback for file:// origins and legacy browsers (including iOS 9 Safari)
-      self._initScriptProcessor(pos, row);
-      self.mode = 'script';
+    // Modern path: dedicated-thread AudioWorklet (HTTPS / localhost)
+    return unlockPromise.then(function () {
+      return self._initWorklet(pos, row, self.paused).then(function () {
+        self.mode = 'worklet';
+      }, function (err) {
+        console.warn('[Nexus7] AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
+        self._initScriptProcessor(pos, row);
+        self.mode = 'script';
+      });
     });
   }
 
@@ -161,10 +167,11 @@ export class WebAudioDriver {
     player.seek(pos, row);
     this.fallbackPlayer = player;
 
-    // 2048-frame buffer (~46 ms at 44.1 kHz, ~2 VBLs per callback) gives smooth
-    // crackle-free playback even on older dual-core mobile CPUs like iPad 2 / iOS 9.
+    // 4096-frame buffer (~93 ms at 44.1 kHz) with 1 input channel avoids the
+    // iOS 9 WebKit 0-input ScriptProcessor stall and prevents audio underruns
+    // on older mobile CPUs (e.g. iPad 2 A5).
     var createProc = this.ctx.createScriptProcessor || this.ctx.createJavaScriptNode;
-    var node = createProc.call(this.ctx, 2048, 0, 2);
+    var node = createProc.call(this.ctx, 4096, 1, 2);
     node.onaudioprocess = function (ev) {
       var outL = ev.outputBuffer.getChannelData(0);
       var outR = ev.outputBuffer.getChannelData(1);
