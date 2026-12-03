@@ -27,6 +27,8 @@ const TEX11B_RAW = @embedFile("part11b_texture.bin"); // 128*128 u8 (0..15 Celti
 const BG11B_RAW = @embedFile("part11b_bg.bin"); // 320*256 u8 (0..3 burgundy nebula)
 const PAL11B_RAW = @embedFile("part11b_palettes.bin"); // 32 silver + 32 swirl + 4 burgundy bg u32 LE
 const SPH11B_RAW = @embedFile("part11b_sphere.bin"); // 256*208 u8 (0..7 Phong shade)
+const UV11B_RAW = @embedFile("part11b_uv.bin"); // 104*104 pairs of (u: i16 LE, v: i16 LE) Q8.8 from 10d @ 0xd518
+const ENV11B_RAW = @embedFile("part11b_env.bin"); // 352*306 1bpp Bitplane-1 env map (13,464 bytes @ 0xa080..0xd518)
 
 pub const SRC_W: usize = 320;
 pub const SRC_H: usize = 256;
@@ -219,13 +221,28 @@ pub const Part11Morph = struct {
     sphere_v: i32 = 0,
     sphere_du: i32 = 5,
     sphere_dv: i32 = -3,
+    sphere_roll: i32 = 0, // `$e48` (0..127 Z-axis roll)
+    sphere_droll: i32 = 0, // `$e46`
     sphere_y_off: u32 = 0,
     sphere_y_per: u32 = 112,
     sphere_spin_idx: usize = 0,
 
-    // Precomputed 256x208 spherical UV coordinates for Part 11B
-    sph_u: [256 * 208]u8,
-    sph_v: [256 * 208]u8,
+    // Exact 104x104 Q8.8 (u, v) sphere UV table from `10d @ 0xd518..0xf758` + 90-deg rotated texture (`0x0692`)
+    sph_u16: [104 * 104]i16,
+    sph_v16: [104 * 104]i16,
+    tex90: [128 * 128]u8,
+    // Exact unpacked 306x176 2-bit environment reflection map (`10d @ 0x08ac..0x08de`)
+    env_pairs: [6732 * 8]u8,
+    // Double-buffered 5-bitplane sphere surface state (`10d @ 0x0044..0x0088`):
+    // Copper (cx, cy) glides at full 50 Hz while stock-A1200 `bsr $32e` snapshots every 2 VBLs and swaps 2 VBLs later.
+    pend_roll: i32 = 0,
+    pend_su: i32 = 0,
+    pend_sv: i32 = 0,
+    pend_efc: i32 = 0x52AC,
+    disp_roll: i32 = 0,
+    disp_su: i32 = 0,
+    disp_sv: i32 = 0,
+    disp_efc: i32 = 0x52AC,
 
     pub fn init(self: *Part11Morph) void {
         for (0..32) |i| {
@@ -293,26 +310,26 @@ pub const Part11Morph = struct {
             }
         }
 
-        // Exact spherical UV projection matching `10d + 0x1de8` sphere bbox x=[0..207], y=[0..207] (center 103.5, R=104)
-        for (0..208) |y| {
-            const fy: f32 = (@as(f32, @floatFromInt(y)) - 103.5) / 104.0;
-            for (0..256) |x| {
-                const fx: f32 = (@as(f32, @floatFromInt(x)) - 103.5) / 104.0;
-                const r2 = fx * fx + fy * fy;
-                const off = y * 256 + x;
-                if (r2 < 0.999) {
-                    const fz = @sqrt(1.0 - r2);
-                    const lon = std.math.atan2(fx, fz);
-                    const lat = std.math.asin(std.math.clamp(fy, -1.0, 1.0));
-                    // 2x swirl frequency matching real 10d tight Celtic spiral mapping
-                    const ui: i32 = @intFromFloat((lon / 3.14159265 + 1.0) * 116.0);
-                    const vi: i32 = @intFromFloat((lat / 3.14159265 + 0.5) * 212.0);
-                    self.sph_u[off] = @truncate(@as(u32, @bitCast(ui)) & 127);
-                    self.sph_v[off] = @truncate(@as(u32, @bitCast(vi)) & 127);
-                } else {
-                    self.sph_u[off] = 0;
-                    self.sph_v[off] = 0;
-                }
+        // Load exact 104×104 Q8.8 (u, v) sphere UV table from `10d_decrunched @ 0xd518..0xf758`
+        for (0..104 * 104) |i| {
+            self.sph_u16[i] = std.mem.readInt(i16, UV11B_RAW[i * 4 ..][0..2], .little);
+            self.sph_v16[i] = std.mem.readInt(i16, UV11B_RAW[i * 4 + 2 ..][0..2], .little);
+        }
+        // Build exact 90°-rotated copy of 128×128 Celtic texture (`10d @ 0x0692..0x06e8`)
+        // `0x06a4` starts at row 127, col 64 for v=0..63; `0x06c6` starts at row 127, col 0 for v=64..127.
+        for (0..128) |v| {
+            for (0..128) |u| {
+                self.tex90[(v << 7) | u] = TEX11B_RAW[((127 - u) << 7) | ((v + 64) & 127)];
+            }
+        }
+        // Unpack exact 352×306 Bitplane-1 environment reflection map (`10d @ 0x08ac..0x08de`) into 2-bit pairs
+        var ep_idx: usize = 0;
+        for (0..6732) |wi| {
+            const w: u16 = std.mem.readInt(u16, ENV11B_RAW[wi * 2 ..][0..2], .big);
+            for (0..8) |k| {
+                const shift: u4 = @intCast(14 - k * 2);
+                self.env_pairs[ep_idx] = @truncate((w >> shift) & 3);
+                ep_idx += 1;
             }
         }
 
@@ -327,9 +344,19 @@ pub const Part11Morph = struct {
         self.sphere_v = 0;
         self.sphere_du = 5;
         self.sphere_dv = -3;
+        self.sphere_roll = 0;
+        self.sphere_droll = 0;
         self.sphere_y_off = 0;
         self.sphere_y_per = 112;
         self.sphere_spin_idx = 0;
+        self.pend_roll = 0;
+        self.pend_su = 0;
+        self.pend_sv = 0;
+        self.pend_efc = 0x52AC;
+        self.disp_roll = 0;
+        self.disp_su = 0;
+        self.disp_sv = 0;
+        self.disp_efc = 0x52AC;
         self.loadScene(0);
     }
 
@@ -784,10 +811,8 @@ pub const Part11Morph = struct {
             }
             self.renderLampOverlay();
         } else {
-            self.sphere_vbl += 1;
-            self.sphere_u +%= self.sphere_du;
-            self.sphere_v +%= self.sphere_dv;
             self.renderTexturedSphere();
+            self.sphere_vbl += 1;
         }
     }
 
@@ -955,11 +980,13 @@ pub const Part11Morph = struct {
             self.canvas[i] = bg_live[BG11B_RAW[i] & 3];
         }
 
-        // Build live 8-bank Phong palette (silver -> terracotta/purple swirls, exact 0x0ade 18/128 step)
-        var banks: [8][16]u32 = undefined;
+        // Build live 8-bank × 32-color Phong palette (`10d @ 0x0ab0..0x0b16`):
+        // Bits 0..3 = 16-color Celtic swirl, Bit 4 (+16) = glossy burgundy nebula reflection (`pal11b[16..31]`),
+        // Bits 5..7 = 7 Phong shade banks (bank 7 = 128/128, stepping down by 18/128 -> bank 1 = 20/128).
+        var banks: [8][32]u32 = undefined;
         for (0..8) |bank| {
-            const bright: u32 = if (bank == 0) 0 else @intCast(@min(128, 22 + (bank - 1) * 18));
-            for (0..16) |c| {
+            const bright: u32 = if (bank == 0) 0 else @intCast(128 - (7 - bank) * 18);
+            for (0..32) |c| {
                 const base = lerpRgb(self.pal11b_silver[c], self.pal11b_color[c], color_t);
                 const r = (((base >> 16) & 0xFF) * bright) >> 7;
                 const g = (((base >> 8) & 0xFF) * bright) >> 7;
@@ -969,9 +996,10 @@ pub const Part11Morph = struct {
         }
 
         // Exact 10d @ 0x0150..0x01b8 snappy ping-pong X + parabolic gravity Y bounce physics!
-        // X ping-pong: | (d5 % 176) - 88 | * 2 -> sweeps 0..176 every 88 VBLs
+        // X ping-pong: x_raw = |(d5 % 176) - 88| (0..88), cx_off = x_raw * 2 - 32
         const xm: i32 = @as(i32, @intCast(d5 % 176)) - 88;
-        const cx_off: i32 = (@as(i32, @intCast(@abs(xm))) * 2) - 32;
+        const x_raw: i32 = @intCast(@abs(xm));
+        const cx_off: i32 = (x_raw * 2) - 32;
 
         // Y gravity parabola: starts rising from bottom (per=112), switches to fast bounce (per=56, off=28)
         // at apex (t==0), drops cleanly off-screen at d5==0x428!
@@ -988,30 +1016,94 @@ pub const Part11Morph = struct {
                 self.sphere_y_per = 56;
             }
         }
-        var cy_off: i32 = (y_sq >> 2) - 32;
-        if (cy_off == 0xA4) {
-            // Exact floor impact spin-change table from `10d @ 0x0e4a`!
-            const SPIN_TBL = [_][2]i32{
-                .{ 5, -3 }, .{ 5, -6 }, .{ 5, -6 }, .{ 10, 3 }, .{ 10, 3 }, .{ 10, 3 }, .{ -7, 5 }, .{ -5, -8 },
+        var cy_off_raw: i32 = (y_sq >> 2) - 32;
+        if (cy_off_raw == 0xA4) {
+            // Exact 18-entry 3-word floor-impact spin table from `10d @ 0x0e4c`: (du, dv, d_roll)
+            const SPIN_TBL = [_][3]i32{
+                .{ 5, -3, 0 },   .{ 5, -6, 1 },  .{ 5, -6, 1 },  .{ 10, 3, 1 },
+                .{ 10, 3, 1 },   .{ 10, 3, 1 },  .{ 8, 6, -1 },  .{ 8, 6, -1 },
+                .{ -4, 2, -1 },  .{ -5, -3, 1 }, .{ 5, -5, 1 },  .{ 5, -9, -1 },
+                .{ 3, 4, -1 },   .{ -3, 4, 0 },  .{ -8, -6, -1 }, .{ -6, 4, 1 },
+                .{ 5, 11, -1 },  .{ 6, -7, 1 },
             };
             const sp = SPIN_TBL[self.sphere_spin_idx % SPIN_TBL.len];
             self.sphere_du = sp[0];
             self.sphere_dv = sp[1];
+            self.sphere_droll = sp[2];
             self.sphere_spin_idx += 1;
         }
-        if (cy_off > 258) cy_off = 258;
+        if (cy_off_raw > 0x102) cy_off_raw = 0x102;
 
-        // Smooth sinusoidal UV rotation driven by sphere_u / sphere_v (`10d @ 0x00c6..0x0118`)
-        const u_ang: i32 = self.sphere_u & 0x7FF;
-        const v_ang: i32 = self.sphere_v & 0x7FF;
-        const su_off: usize = @intCast(@as(u32, @bitCast((@as(i32, fixed.sinQ8(u_ang)) >> 2) + (self.sphere_u >> 1))) & 127);
-        const sv_off: usize = @intCast(@as(u32, @bitCast((@as(i32, fixed.cosQ8(v_ang)) >> 2) + (self.sphere_v >> 1))) & 127);
+        // Exact `10d @ 0x009a..0x01d0` VBL IRQ updates (run every 50 Hz VBL):
+        const roll_vbl: i32 = self.sphere_roll & 0x7F;
+        self.sphere_roll +%= self.sphere_droll;
+
+        const u_idx: i32 = (self.sphere_u & 0xFFE) >> 1;
+        const v_idx: i32 = (self.sphere_v & 0xFFE) >> 1;
+        self.sphere_u +%= self.sphere_du;
+        self.sphere_v +%= self.sphere_dv;
+
+        const s_u_vbl: i32 = fixed.sinQ8(u_idx);
+        const s_v_vbl: i32 = fixed.sinQ8(v_idx);
+        const efc_vbl: i32 = 0x52AC + cy_off_raw * 176 + x_raw;
+
+        // Authentic stock-A1200 `10d @ 0x0044..0x0088` 2-VBL double-buffered sphere surface render:
+        // Hardware Copper (cx_off, cy_off) glides at full 50 Hz while the CPU 5-bitplane sphere renderer
+        // (`bsr $32e`) snapshots (roll, s_u, s_v, efc) every 2 VBLs and swaps onto screen 2 VBLs later.
+        if (d5 == 0) {
+            self.pend_roll = roll_vbl;
+            self.pend_su = s_u_vbl;
+            self.pend_sv = s_v_vbl;
+            self.pend_efc = efc_vbl;
+            self.disp_roll = roll_vbl;
+            self.disp_su = s_u_vbl;
+            self.disp_sv = s_v_vbl;
+            self.disp_efc = efc_vbl;
+        } else if ((d5 & 1) == 1) {
+            self.disp_roll = self.pend_roll;
+            self.disp_su = self.pend_su;
+            self.disp_sv = self.pend_sv;
+            self.disp_efc = self.pend_efc;
+            self.pend_roll = roll_vbl;
+            self.pend_su = s_u_vbl;
+            self.pend_sv = s_v_vbl;
+            self.pend_efc = efc_vbl;
+        }
+
+        const roll_cur: i32 = self.disp_roll;
+        const s_u: i32 = self.disp_su;
+        const s_v: i32 = self.disp_sv;
+        const efc: i32 = self.disp_efc;
+
+        // Exact `10d @ 0x00f2..0x011a`:
+        //   bclr #6, d2; seq $bdc -> flip180 loop (`0x0496`) runs when (roll & 64) == 0!
+        //   cmpi #$20, d2; bcs $0104 -> tex90 runs when (roll & 63) < 32!
+        const flip180: bool = (roll_cur & 64) == 0;
+        const rot90: bool = (roll_cur & 63) < 32;
+        const ang_idx: i32 = (roll_cur & 31) * 16; // `a6 = 0..0x3e0 step 0x20` -> 0..496 in 2048 LUT
+        const sin_a: i32 = fixed.sinQ8(ang_idx);
+        const cos_a: i32 = fixed.cosQ8(ang_idx);
+
+        // Exact `10d @ 0x0104..0x011e` linear texel offset (tex0 starts at $ecc = row 64; tex90 at row 0):
+        const base_tex: i32 = if (rot90) 0 else (64 * 128);
+        const d2_off: i32 = if (rot90)
+            ((64 - s_v) & 127) + (s_u << 7)
+        else
+            ((64 + s_u) & 127) + (s_v << 7);
+        const tex_src: []const u8 = if (rot90) &self.tex90 else TEX11B_RAW;
+
+        // `10d @ 0x0254`: DIWSTRT vertical base is $2b (43, 1 scanline above standard PAL $2c = 44)
+        const cy_off: i32 = cy_off_raw - 1;
 
         for (0..208) |sy| {
             const dy_i = @as(i32, @intCast(sy)) + cy_off;
             if (dy_i < 0 or dy_i >= SRC_H) continue;
             const dst_row = self.canvas[@as(usize, @intCast(dy_i)) * SRC_W ..][0..SRC_W];
             const srow = sy * 256;
+            const top_half: bool = (sy < 104);
+            const by_top: usize = if (top_half) (sy >> 1) else (103 - (sy >> 1));
+            const uv_row = by_top * 104;
+            const use_neg: bool = (!top_half) != flip180;
 
             for (0..208) |sx| {
                 const shade = SPH11B_RAW[srow + sx] & 7;
@@ -1019,10 +1111,32 @@ pub const Part11Morph = struct {
                 const dx_i = @as(i32, @intCast(sx)) + cx_off;
                 if (dx_i < 0 or dx_i >= SRC_W) continue;
 
-                const u: usize = (self.sph_u[srow + sx] + su_off) & 127;
-                const v: usize = (self.sph_v[srow + sx] + sv_off) & 127;
-                const tv: usize = TEX11B_RAW[(v << 7) | u] & 15;
-                dst_row[@intCast(dx_i)] = banks[shade][tv];
+                const bx_top: usize = if (top_half) (sx >> 1) else (103 - (sx >> 1));
+                const uv_u: i32 = self.sph_u16[uv_row + bx_top];
+                var tv: usize = 0;
+                var eb: usize = 0;
+                if (uv_u != -32768) {
+                    const uv_v: i32 = self.sph_v16[uv_row + bx_top];
+                    // Exact `10d @ 0x083e..0x0858` Q8.8 × Q8 rotation -> signed linear texel delta
+                    const u_rot: i32 = (uv_u * cos_a - uv_v * sin_a) >> 16;
+                    const v_rot: i32 = (uv_u * sin_a + uv_v * cos_a) >> 16;
+                    const uv_lin: i32 = (v_rot << 7) + u_rot;
+                    const tidx_i: i32 = if (use_neg)
+                        base_tex + d2_off - 129 - uv_lin
+                    else
+                        base_tex + d2_off + uv_lin;
+                    tv = tex_src[@as(usize, @intCast(@as(u32, @bitCast(tidx_i)) & 16383))] & 15;
+
+                    // Exact `10d @ 0x0810..0x0824` & `0x03e0..0x0462` Bit-4 glossy reflection map
+                    // (world-space environment never flips upside down with `flip180`!)
+                    const eoff: i32 = (uv_v >> 8) * 176 + (uv_u >> 9);
+                    const eidx: i32 = if (top_half) (efc + eoff) else (efc - 177 - eoff);
+                    if (eidx >= 0 and eidx < self.env_pairs.len) {
+                        const ep: u8 = self.env_pairs[@intCast(eidx)];
+                        eb = (ep >> @as(u3, @intCast(1 - (sx & 1)))) & 1;
+                    }
+                }
+                dst_row[@intCast(dx_i)] = banks[shade][tv | (eb << 4)];
             }
         }
     }

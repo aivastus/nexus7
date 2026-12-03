@@ -224,9 +224,16 @@ pub const Part05Gouraud = struct {
 
     /// Advances Part 5 by one 50Hz PAL VBL (`5e8c` + `01ea..01fa`).
     pub fn stepVbl(self: *Part05Gouraud) void {
-        // 1. Exact rotation angle steps (`5e90`: +12/+6 in VBL, `4d38`: +9/+15 per frame)
-        self.ang0 +%= 12 + 9;
-        self.ang1 +%= 6 + 15;
+        // 1. Exact rotation angle steps (`07_part @ 0x5e94`: +12/+6 every 50Hz VBL IRQ;
+        //    `0x4d3c`: +9/+15 once per main-loop frame: 5 VBLs/frame for Mesh 1 [240 tris],
+        //    8 VBLs/frame for Mesh 2 [463 tris] on stock 14 MHz A1200)
+        self.ang0 +%= 12;
+        self.ang1 +%= 6;
+        const main_cadence: u32 = if (self.use_mesh2) 8 else 5;
+        if ((self.vbl_tick % main_cadence) == 0) {
+            self.ang0 +%= 9;
+            self.ang1 +%= 15;
+        }
 
         // 2. Orbiting point-light Hermite spline (`02f4..03f4`)
         const l_seg_idx = (self.vbl_tick / 128) % LIGHT_SPLINE.len;
@@ -373,34 +380,7 @@ pub const Part05Gouraud = struct {
             );
         }
 
-        // 3. Present 320x256 -> output framebuffer (exact 3x integer scale on 1024x768)
-        if (width == 1024 and height == 768) {
-            const border_x: usize = 32;
-            const border_col = self.live_pal[0];
-            for (0..SRC_H) |sy| {
-                const src_row = self.canvas[sy * SRC_W ..][0..SRC_W];
-                const dy0 = sy * 3;
-                const dst_row0 = out_fb[dy0 * width ..][0..width];
-
-                @memset(dst_row0[0..border_x], border_col);
-                @memset(dst_row0[width - border_x .. width], border_col);
-
-                var dx: usize = border_x;
-                for (0..SRC_W) |sx| {
-                    const px = src_row[sx];
-                    dst_row0[dx] = px;
-                    dst_row0[dx + 1] = px;
-                    dst_row0[dx + 2] = px;
-                    dx += 3;
-                }
-                @memcpy(out_fb[(dy0 + 1) * width ..][0..width], dst_row0);
-                @memcpy(out_fb[(dy0 + 2) * width ..][0..width], dst_row0);
-            }
-            // 4. Overlay native HIRES (640px) "GOURAUD PULSE" AGA sprites (`BPLCON3 = $00A0`)
-            self.renderTitleSprites(out_fb, width, height, border_x, width - 2 * border_x);
-            return;
-        }
-
+        // 3. Present 320x256 edge-to-edge onto output framebuffer + native HIRES sprite overlay
         const step_x: u32 = @intCast((SRC_W << 16) / @max(width, 1));
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;
@@ -435,8 +415,8 @@ pub const Part05Gouraud = struct {
             // `0x024e..0x0252`: `(d * d) >> 3` in SHRES ticks = `(d * d) >> 4` HIRES px
             slide_dx_hires = (d * d) >> 4;
         }
-        // Resting `$05a8` -> SPRxPOS `$b5` (181) -> `(181*2 - 129)*2 = 466` HIRES px, `y = $102 - $2c = 214`
-        const spr_hx: i32 = 466 + slide_dx_hires;
+        // Resting `$05a8` -> SPRxPOS `$b5` (181) + AGA HIRES offset = `468` HIRES px, `y = $102 - $2c = 214`
+        const spr_hx: i32 = 468 + slide_dx_hires;
         const spr_y: i32 = 214;
 
         for (0..fb_h) |dy| {

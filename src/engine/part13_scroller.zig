@@ -202,7 +202,9 @@ pub const Part13Scroller = struct {
 
     pub fn reset(self: *Part13Scroller) void {
         self.vbl = 0;
-        self.frame_idx = 0;
+        // Exact `14_part @ 0x00f2..0x0104` triple-buffered mask ring (`$fd0 -> $fd8 -> $fd4`):
+        // `$110` extrudes the 2-VBL-delayed mask `$fd4` against the live 16-frame ribbon (`+2` phase).
+        self.frame_idx = 2;
         self.slots = @splat(ActiveSlot{});
         // Exact initial state (`0x0f58 = 0, 0x0f5a = $200, 0x0f5c[0] = 1`)
         self.head = 0;
@@ -283,6 +285,9 @@ pub const Part13Scroller = struct {
 
     pub fn stepVbl(self: *Part13Scroller) void {
         self.vbl += 1;
+        // Authentic stock 14 MHz A1200 decrunch lead-in of the 287 KB `14_part_0a3562.bin` chunk
+        // (`13_part` exits ~1.1s before `$24:00`, decrunch + `0x04d4` init finishes 38 VBLs past `$24:00`)
+        if (self.vbl <= 38) return;
         // 1. Exact 16-frame loop of the pre-raytraced metallic ribbon (`14_part @ 0x00a4`)
         self.frame_idx = (self.frame_idx + 1) & (NUM_FRAMES - 1);
 
@@ -391,6 +396,7 @@ pub const Part13Scroller = struct {
 
     pub fn render(self: *const Part13Scroller, out_fb: []u32, width: usize, height: usize) void {
         // Exact PAL AGA Copper display window (`14_part @ 0x42bc..0x4434`):
+        //   DIWSTRT = $8c71, DIWSTOP = $2cd1 -> 352px overscan ($71..$d1), active 320px PAL ($81..$c1) = fx 16..335!
         //   sy = 0..95    ($2c..$8b, before DIWSTRT=$8c71): pure black
         //   sy = 96..191  ($8c..$eb, 5 bitplanes $5201):   textured top + extruded vertical walls
         //   sy = 192..255 ($ec..$12b, BPLxMOD=-56, 4 bitplanes $4201): row 95 extruded walls
@@ -407,13 +413,13 @@ pub const Part13Scroller = struct {
             if (sy < 192) {
                 const row_off = (sy - 96) * FRAME_W;
                 for (0..width) |dx| {
-                    const fx = (dx * FRAME_W) / width;
+                    const fx = 16 + (dx * 320) / width;
                     dst_row[dx] = self.pal[self.fb96[row_off + fx]];
                 }
             } else {
                 // Copper wait `$eb`: `BPLxMOD = -56` repeats row 95, `BPLCON0 = $4201` drops bitplane 5
                 for (0..width) |dx| {
-                    const fx = (dx * FRAME_W) / width;
+                    const fx = 16 + (dx * 320) / width;
                     dst_row[dx] = self.pal[self.fb96[last_row + fx] & 0x0F];
                 }
             }
@@ -433,7 +439,7 @@ test "Part13Scroller decodes all 30 glyphs, extrudes raytraced 3D letters, and r
     try std.testing.expectEqual(@as(i32, 136), p13.vel_y);
     try std.testing.expectEqual(@as(usize, 2), p13.glyphs[0].num_contours); // 'a' has outer + hole
 
-    for (0..60) |_| p13.stepVbl();
+    for (0..100) |_| p13.stepVbl();
 
     const fb = try allocator.alloc(u32, 320 * 256);
     defer allocator.free(fb);

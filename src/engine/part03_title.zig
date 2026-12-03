@@ -112,42 +112,10 @@ pub const Part03Title = struct {
         }
     }
 
-    /// Renders the 320x256 256-color title picture cleanly onto `out_fb`
-    /// (exact 3x integer scale = 960x768 centered on 1024x768).
+    /// Renders the 320x256 256-color title picture edge-to-edge onto `out_fb`.
     pub fn render(self: *Part03Title, out_fb: []u32, width: usize, height: usize) void {
         const bg_col = self.live_pal[0];
 
-        if (width == 1024 and height == 768) {
-            const border_x: usize = 32; // (1024 - 960) / 2
-            for (0..SRC_H) |sy| {
-                const src_row = PIXELS[sy * SRC_W ..][0..SRC_W];
-                const shift = self.line_shift[sy];
-                const dy0 = sy * 3;
-                const dst_row0 = out_fb[dy0 * width ..][0..width];
-
-                @memset(dst_row0[0..border_x], bg_col);
-                @memset(dst_row0[width - border_x .. width], bg_col);
-
-                var dx: usize = border_x;
-                for (0..SRC_W) |sx| {
-                    const src_x = @as(i32, @intCast(sx)) - shift;
-                    const px = if (src_x >= 0 and src_x < @as(i32, SRC_W))
-                        self.live_pal[src_row[@intCast(src_x)]]
-                    else
-                        bg_col;
-                    dst_row0[dx] = px;
-                    dst_row0[dx + 1] = px;
-                    dst_row0[dx + 2] = px;
-                    dx += 3;
-                }
-
-                @memcpy(out_fb[(dy0 + 1) * width ..][0..width], dst_row0);
-                @memcpy(out_fb[(dy0 + 2) * width ..][0..width], dst_row0);
-            }
-            return;
-        }
-
-        // Generic nearest scale fallback for arbitrary framebuffer dimensions
         const step_x: u32 = @intCast((SRC_W << 16) / @max(width, 1));
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;

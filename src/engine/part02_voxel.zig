@@ -26,12 +26,20 @@ const HEIGHT_LEVELS: usize = 64; // 0..63
 const LOGO_W_BYTES: usize = 22; // 176 HIRES pixels
 const LOGO_W: usize = LOGO_W_BYTES * 8;
 const LOGO_H: usize = 74;
-const LOGO_X_BYTE: usize = 62; // `adda.w #$42` minus `addq.w #$4` visible offset = byte 62 (x=496)
+const LOGO_X_BYTE: usize = 65; // exact visible X of `adda.w #$42` (1 byte left overscan offset)
 
+/// Exact 32-color palette quantized to 12-bit high nibbles (`r4*17, g4*17, b4*17`)
+/// matching real AGA hardware on `03_part_045ca8.bin`: the Copper list at `0x1f4c`/`0x2054`/`0x20f0`
+/// wrote `BPLCON3 = $0020` instead of `$0200` (`LOCT`), so the high-nibble write overwrites
+/// every color (turning `0x2f2e40` into authentic deep indigo-blue `#222244`!).
 const TARGET_PAL: [32]u32 = blk: {
     var arr: [32]u32 = undefined;
     for (0..32) |i| {
-        arr[i] = std.mem.readInt(u32, PALETTE_BYTES[i * 4 ..][0..4], .little);
+        const raw = std.mem.readInt(u32, PALETTE_BYTES[i * 4 ..][0..4], .little);
+        const r4: u32 = (raw >> 20) & 0xF;
+        const g4: u32 = (raw >> 12) & 0xF;
+        const b4: u32 = (raw >> 4) & 0xF;
+        arr[i] = ((r4 * 0x11) << 16) | ((g4 * 0x11) << 8) | (b4 * 0x11);
     }
     break :blk arr;
 };
@@ -226,30 +234,34 @@ pub const Part02Voxel = struct {
     pub fn stepVoxelVbl(self: *Part02Voxel, sync_word: u16) void {
         self.voxel_vbl +%= 1;
 
-        // Exact camera angle increments from `1c20..1c30`
+        // Exact 50Hz VBL IRQ angle increments from `03_part @ 0x1c20..0x1c34`
         self.ang0 +%= @bitCast(@as(i16, -26)); // $ffe6
         self.ang1 +%= 41; // $29
         self.ang2 +%= @bitCast(@as(i16, -98)); // $ff9e
         self.ang3 +%= @bitCast(@as(i16, -32)); // $ffe0
 
-        // Exact camera path evaluation from `1b70..1bdc`
-        const s0 = self.sin4k[@as(usize, (self.ang0 >> 2) & 0x0FFF)];
-        const s1 = self.sin4k[@as(usize, (self.ang1 >> 2) & 0x0FFF)];
-        const s2 = self.sin4k[@as(usize, (self.ang2 >> 2) & 0x0FFF)];
-        const s3 = self.sin4k[@as(usize, (self.ang3 >> 2) & 0x0FFF)];
-
-        self.cam_x = (s0 << 7) +% 0x0100_0000;
-        self.cam_y = (s1 << 7) +% 0x0100_0000;
-        self.yaw_acc +%= (s2 +% s3) >> 8;
-
-        const yaw_idx: usize = @intCast((@as(u32, @bitCast(self.yaw_acc)) >> 2) & 0x0FFF);
-        self.dir_x = self.sin4k[yaw_idx];
-        self.dir_y = self.sin4k[yaw_idx + 1024];
-
         self.flash_white = (sync_word >= 0x0709);
         self.updatePalette();
-        self.buildRayFan();
-        self.raycastVoxelPlane();
+
+        // Main loop (`0x1b74..0x1be0` camera path + raycast) runs at stock A1200 12.5Hz
+        // cadence (once every 4 VBLs), so `yaw_acc` integrates at exact A1200 speed.
+        if ((self.voxel_vbl & 3) == 1) {
+            const s0 = self.sin4k[@as(usize, (self.ang0 >> 2) & 0x0FFF)];
+            const s1 = self.sin4k[@as(usize, (self.ang1 >> 2) & 0x0FFF)];
+            const s2 = self.sin4k[@as(usize, (self.ang2 >> 2) & 0x0FFF)];
+            const s3 = self.sin4k[@as(usize, (self.ang3 >> 2) & 0x0FFF)];
+
+            self.cam_x = (s0 << 7) +% 0x0100_0000;
+            self.cam_y = (s1 << 7) +% 0x0100_0000;
+            self.yaw_acc +%= (s2 +% s3) >> 8;
+
+            const yaw_idx: usize = @intCast((@as(u32, @bitCast(self.yaw_acc)) >> 2) & 0x0FFF);
+            self.dir_x = self.sin4k[yaw_idx];
+            self.dir_y = self.sin4k[yaw_idx + 1024];
+
+            self.buildRayFan();
+            self.raycastVoxelPlane();
+        }
     }
 
     fn updatePalette(self: *Part02Voxel) void {
@@ -493,11 +505,11 @@ test "Part02Voxel raycasts real heightmap and renders Andromeda logo" {
     }
     p2.renderVoxel(fb, 352, 256);
 
-    // Confirm both voxel terrain pixels (#2f2e40) and bright logo pixels exist
+    // Confirm both voxel terrain pixels (#222244) and bright logo pixels exist
     var terrain_px: usize = 0;
     var bright_logo_px: usize = 0;
     for (fb) |px| {
-        if (px == 0xFF2F_2E40) terrain_px += 1;
+        if (px == 0xFF22_2244) terrain_px += 1;
         if ((px & 0x00FF_FFFF) > 0x00AA_AAAA) bright_logo_px += 1;
     }
     try std.testing.expect(terrain_px > 1000);

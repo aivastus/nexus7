@@ -19,11 +19,9 @@ const PALETTE_BYTES = @embedFile("part07_palette.bin");
 pub const SRC_W: usize = 320;
 pub const SRC_H: usize = 256;
 
-const SPH_CX: i32 = 100; // `$11fa`
-const SPH_CY: i32 = 128; // `$11fc`
-const SPH_SCALE: i32 = 130; // `$0abe`
-const SPH_R: i32 = (160 * SPH_SCALE) >> 8; // 81 pixels
-const SPH_R2: i32 = SPH_R * SPH_R;
+const INIT_CX: i32 = 100; // `$11fe` initial (`$0064`)
+const INIT_CY: i32 = 128; // `$1200` initial (`$0080`)
+const INIT_SCALE: i32 = 130; // `$0ac2` initial (`$0082`)
 
 const TARGET_PAL64: [64]u32 = blk: {
     var arr: [64]u32 = undefined;
@@ -75,6 +73,17 @@ pub const Part07Beams = struct {
     ang_x: u16 = 0,
     ang_y: u16 = 0,
     ang_z: u16 = 0,
+    /// Exact `12_part @ 0x03f4..0x0474` 28-VBL beat-pulse scale & Lissajous motion state
+    beat_ctr: i32 = 0,
+    pos_x_ang: u16 = 0,
+    pos_y_ang: u16 = 0,
+    sph_cx: i32 = INIT_CX,
+    sph_cy: i32 = INIT_CY,
+    sph_scale: i32 = INIT_SCALE,
+    /// Current-frame (cx, cy, scale) used by sphere+beams (`0x010e`, `0x0116`) before `0x03f4` updates for portals/next frame
+    draw_cx: i32 = INIT_CX,
+    draw_cy: i32 = INIT_CY,
+    draw_scale: i32 = INIT_SCALE,
     emitters_rot: [6]RotEmitter = undefined,
 
     pub fn init(self: *Part07Beams) void {
@@ -87,6 +96,15 @@ pub const Part07Beams = struct {
         self.ang_x = 0;
         self.ang_y = 0;
         self.ang_z = 0;
+        self.beat_ctr = 0;
+        self.pos_x_ang = 0;
+        self.pos_y_ang = 0;
+        self.sph_cx = INIT_CX;
+        self.sph_cy = INIT_CY;
+        self.sph_scale = INIT_SCALE;
+        self.draw_cx = INIT_CX;
+        self.draw_cy = INIT_CY;
+        self.draw_scale = INIT_SCALE;
         @memset(&self.beam_count, 0);
         @memset(&self.portal_mask, 0);
         @memset(&self.canvas, 0xFFFF_FFFF);
@@ -94,9 +112,14 @@ pub const Part07Beams = struct {
         self.updatePalette();
     }
 
-    /// Advances Part 7 by one 50Hz PAL VBL (`00fc..012c` in `12_part_0a1f34.bin`).
+    /// Advances Part 7 by one 50Hz PAL VBL (`0100..0130` in `12_part_0a1f34.bin`).
     pub fn stepVbl(self: *Part07Beams) void {
-        // Exact 4-phase rotation velocity schedule (`0d02..0d30`, 225 VBLs per phase)
+        // Snapshot (cx, cy, scale) for sphere circle (`0x0262`) & beam cones (`0x04c6`)
+        self.draw_cx = self.sph_cx;
+        self.draw_cy = self.sph_cy;
+        self.draw_scale = self.sph_scale;
+
+        // Exact 4-phase rotation velocity schedule (`0d06..0d32`, 225 VBLs per phase)
         const phase = (self.phase_tick / 0xE1) % 4;
         const vel = ROT_VELS[phase];
         self.ang_x +%= @bitCast(vel[0]);
@@ -106,6 +129,23 @@ pub const Part07Beams = struct {
 
         self.updateRotation();
         self.updatePalette();
+
+        // Exact `12_part @ 0x03f4..0x046c` 28-VBL parabolic heartbeat scale (80..135) + Lissajous orbit
+        var t: i32 = self.beat_ctr - 14;
+        if (t == 14) {
+            self.beat_ctr = 0;
+            t = -14;
+        }
+        self.sph_scale = @divTrunc(t * t * 0x37, 0xC4) + 0x50;
+        self.beat_ctr += 1;
+
+        const sx_idx: i32 = @intCast((self.pos_x_ang & 0xFFE) >> 1);
+        const sy_idx: i32 = @intCast((self.pos_y_ang & 0xFFE) >> 1);
+        self.sph_cx = 160 + ((@as(i32, fixed.sinQ8(sx_idx)) * 0x41) >> 8);
+        self.sph_cy = 128 + ((@as(i32, fixed.sinQ8(sy_idx)) * 0x23) >> 8);
+        self.pos_x_ang +%= 0x10;
+        self.pos_y_ang +%= 0x22;
+
         self.vbl_tick +%= 1;
     }
 
@@ -150,20 +190,17 @@ pub const Part07Beams = struct {
     /// Replicates `0356..03f0`: initial fade down from Part 6's white flash + dynamic
     /// blinding white lens-flare whenever any beam points directly at the camera (`ez < -140`).
     fn updatePalette(self: *Part07Beams) void {
-        // Check closest front-facing beam (`035c..0372`: d0 = 150 + min_z, capped at 10)
+        // Check closest front-facing beam (`035a..0376`: d0 = 150 + min_z, capped at 10)
         var min_z: i32 = -140;
         for (self.emitters_rot) |e| {
-            if (e.z < min_z) min_z = e.z;
+            if (e.z <= -140) {
+                min_z = e.z;
+                break;
+            }
         }
-        var d0: i32 = std.math.clamp(150 + min_z, 0, 10); // 0 = blinding white, 10 = normal
+        const d0: i32 = std.math.clamp(150 + min_z, 0, 10); // 0 = blinding white, 10 = normal
 
-        // Smooth fade-down from Part 6's white flash over first 20 VBLs
-        if (self.vbl_tick < 20) {
-            const intro_t: i32 = @intCast(self.vbl_tick / 2); // 0..9
-            d0 = @min(d0, intro_t);
-        }
-
-        // Blend from `#ffffff` (d0=0) to `TARGET_PAL64` (d0=10)
+        // Blend from `#ffffff` (d0=0) to `TARGET_PAL64` (d0=10) (`0394..04c4`)
         for (0..64) |i| {
             const c = TARGET_PAL64[i];
             const cr: i32 = @intCast((c >> 16) & 0xFF);
@@ -181,17 +218,24 @@ pub const Part07Beams = struct {
         @memset(&self.beam_count, 0);
         @memset(&self.portal_mask, 0);
 
-        // 1. Rasterize volumetric translucent light-beam cones for all 6 emitters (`04c2..065c`)
+        const cx_b: i32 = self.draw_cx;
+        const cy_b: i32 = self.draw_cy;
+        const sc_b: i32 = self.draw_scale;
+        // Exact `12_part @ 0x0268..0x0270` Copper sphere radius = (160 * scale) >> 8 (50..84 px)
+        const sph_r: i32 = (160 * sc_b) >> 8;
+        const sph_r2: i32 = sph_r * sph_r;
+
+        // 1. Rasterize volumetric translucent light-beam cones for all 6 emitters (`04c6..065c`)
         for (self.emitters_rot) |e| {
-            const dx_f: f64 = @as(f64, @floatFromInt((e.x * SPH_SCALE) >> 8));
-            const dy_f: f64 = @as(f64, @floatFromInt((e.y * SPH_SCALE) >> 8));
+            const dx_f: f64 = @as(f64, @floatFromInt((e.x * sc_b) >> 8));
+            const dy_f: f64 = @as(f64, @floatFromInt((e.y * sc_b) >> 8));
             const len_xy = @sqrt(dx_f * dx_f + dy_f * dy_f);
             if (len_xy < 2.0) continue;
 
-            // Portal screen center & perspective radius (`0aee..0afa`)
-            const px: f64 = @as(f64, @floatFromInt(SPH_CX)) + dx_f;
-            const py: f64 = @as(f64, @floatFromInt(SPH_CY)) + dy_f;
-            const r_portal: f64 = (180.0 * @as(f64, @floatFromInt(SPH_SCALE))) / @as(f64, @floatFromInt(e.z + 800));
+            // Portal screen center & perspective radius (`0526..053e`)
+            const px: f64 = @as(f64, @floatFromInt(cx_b)) + dx_f;
+            const py: f64 = @as(f64, @floatFromInt(cy_b)) + dy_f;
+            const r_portal: f64 = (180.0 * @as(f64, @floatFromInt(sc_b))) / @as(f64, @floatFromInt(e.z + 800));
 
             // Unit direction along beam and perpendicular tangent vector
             const ux = dx_f / len_xy;
@@ -199,33 +243,51 @@ pub const Part07Beams = struct {
             const tx = -uy * r_portal;
             const ty = ux * r_portal;
 
-            // Cone base endpoints on portal rim
+            // Cone base endpoints on portal rim (`12_part @ 0x0548..0x057a`)
             const bx0 = px + tx;
             const by0 = py + ty;
             const bx1 = px - tx;
             const by1 = py - ty;
 
-            // Diverging far endpoints (exact 1.078x cone flare `0x8a/128`, extended 450px past screen border)
-            const far_dist: f64 = 460.0;
-            const flare: f64 = 1.65;
-            const fx0 = px + ux * far_dist + tx * flare;
-            const fy0 = py + uy * far_dist + ty * flare;
-            const fx1 = px + ux * far_dist - tx * flare;
-            const fy1 = py + uy * far_dist - ty * flare;
+            // Exact `12_part @ 0x0554..0x05ba` beam cone flare (`$8a / 128 = 138/128`):
+            // Q0 = P0 + (dx_f, dy_f), Q1 = P1 + (dx_f, dy_f), then widened apart by 138/128.
+            const q0x = bx0 + dx_f;
+            const q0y = by0 + dy_f;
+            const q1x = bx1 + dx_f;
+            const q1y = by1 + dy_f;
+
+            const q0x_w = q1x + (q0x - q1x) * (138.0 / 128.0);
+            const q0y_w = q1y + (q0y - q1y) * (138.0 / 128.0);
+            const q1x_w = q0x + (q1x - q0x) * (138.0 / 128.0);
+            const q1y_w = q0y + (q1y - q0y) * (138.0 / 128.0);
+
+            // Extend both exact cone rays (`P0 -> Q0'` and `P1 -> Q1'`) past the 320x256 border
+            const r0x = q0x_w - bx0;
+            const r0y = q0y_w - by0;
+            const r0_len = @max(1.0, @sqrt(r0x * r0x + r0y * r0y));
+            const r1x = q1x_w - bx1;
+            const r1y = q1y_w - by1;
+            const r1_len = @max(1.0, @sqrt(r1x * r1x + r1y * r1y));
+
+            const far_dist: f64 = 520.0;
+            const fx0 = bx0 + (r0x / r0_len) * far_dist;
+            const fy0 = by0 + (r0y / r0_len) * far_dist;
+            const fx1 = bx1 + (r1x / r1_len) * far_dist;
+            const fy1 = by1 + (r1y / r1_len) * far_dist;
 
             // Rasterize volumetric light quad as two triangles adding +1 to `beam_count`
             self.fillBeamTri(bx0, by0, bx1, by1, fx1, fy1);
             self.fillBeamTri(bx0, by0, fx1, fy1, fx0, fy0);
         }
 
-        // 2. Rasterize front-facing glowing portal ellipses (`0ac0..0b1c`, `e.z < 0`)
+        // 2. Rasterize front-facing glowing portal ellipses (`0ac4..0be0`, `e.z < 0`, synced to same frame via `$c4a`)
         for (self.emitters_rot) |e| {
             if (e.z >= 0) continue;
-            const dx_f: f64 = @as(f64, @floatFromInt((e.x * SPH_SCALE) >> 8));
-            const dy_f: f64 = @as(f64, @floatFromInt((e.y * SPH_SCALE) >> 8));
-            const px: f64 = @as(f64, @floatFromInt(SPH_CX)) + dx_f;
-            const py: f64 = @as(f64, @floatFromInt(SPH_CY)) + dy_f;
-            const r_maj: f64 = (180.0 * @as(f64, @floatFromInt(SPH_SCALE))) / @as(f64, @floatFromInt(e.z + 800));
+            const dx_f: f64 = @as(f64, @floatFromInt((e.x * sc_b) >> 8));
+            const dy_f: f64 = @as(f64, @floatFromInt((e.y * sc_b) >> 8));
+            const px: f64 = @as(f64, @floatFromInt(cx_b)) + dx_f;
+            const py: f64 = @as(f64, @floatFromInt(cy_b)) + dy_f;
+            const r_maj: f64 = (180.0 * @as(f64, @floatFromInt(sc_b))) / @as(f64, @floatFromInt(e.z + 800));
             const cos_tilt: f64 = @max(0.12, @as(f64, @floatFromInt(-e.z)) / 150.0);
             const r_min: f64 = r_maj * cos_tilt;
 
@@ -261,14 +323,21 @@ pub const Part07Beams = struct {
         // 3. Compose exact 6-bitplane AGA palette index per pixel:
         //    (bg << 4) | (in_sphere << 3) | (clamped_beams << 1) | portal_bit
         for (0..SRC_H) |y| {
-            const dy: i32 = @as(i32, @intCast(y)) - SPH_CY;
+            const dy: i32 = @as(i32, @intCast(y)) - cy_b;
             const dy2 = dy * dy;
             const row_off = y * SRC_W;
 
             for (0..SRC_W) |x| {
-                const dx: i32 = @as(i32, @intCast(x)) - SPH_CX;
-                const in_sphere: usize = if (dx * dx + dy2 <= SPH_R2) 1 else 0;
-                const bg: usize = BG_PIXELS[row_off + x];
+                const dx: i32 = @as(i32, @intCast(x)) - cx_b;
+                const in_sphere: usize = if (dx * dx + dy2 <= sph_r2) 1 else 0;
+                // Exact `12_part @ 0x1206` background bitplane remap relative to `part04_bg.bin`
+                // (`06_part` color 2 `#260000` -> `12_part` blk 0; 1 `#001038` -> blk 1; 3 `#000a24` -> blk 2):
+                const bg: usize = switch (BG_PIXELS[row_off + x]) {
+                    2 => 0,
+                    1 => 1,
+                    3 => 2,
+                    else => 3,
+                };
                 const beams: usize = @min(@as(usize, 3), self.beam_count[row_off + x]);
                 const portal: usize = self.portal_mask[row_off + x];
 
@@ -277,32 +346,7 @@ pub const Part07Beams = struct {
             }
         }
 
-        // 4. Present 320x256 -> output framebuffer (exact 3x integer scale on 1024x768)
-        if (width == 1024 and height == 768) {
-            const border_x: usize = 32;
-            const border_col = self.live_pal64[0];
-            for (0..SRC_H) |sy| {
-                const src_row = self.canvas[sy * SRC_W ..][0..SRC_W];
-                const dy0 = sy * 3;
-                const dst_row0 = out_fb[dy0 * width ..][0..width];
-
-                @memset(dst_row0[0..border_x], border_col);
-                @memset(dst_row0[width - border_x .. width], border_col);
-
-                var dx: usize = border_x;
-                for (0..SRC_W) |sx| {
-                    const px = src_row[sx];
-                    dst_row0[dx] = px;
-                    dst_row0[dx + 1] = px;
-                    dst_row0[dx + 2] = px;
-                    dx += 3;
-                }
-                @memcpy(out_fb[(dy0 + 1) * width ..][0..width], dst_row0);
-                @memcpy(out_fb[(dy0 + 2) * width ..][0..width], dst_row0);
-            }
-            return;
-        }
-
+        // 4. Present 320x256 edge-to-edge onto output framebuffer
         const step_x: u32 = @intCast((SRC_W << 16) / @max(width, 1));
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;

@@ -859,6 +859,62 @@ def main() -> None:
             p11b_sphere[y * 256 + x] = v
     (ASSETS_DIR / "part11b_sphere.bin").write_bytes(p11b_sphere)
 
+    # Exact 104x104 Q8.8 (u, v) sphere UV table unpacked verbatim from 10d @ 0xd518..0xf758 (0x06ea..0x07c8)
+    rt11 = [0] * 53
+    last_nz = 0
+    for row_i in range(52):
+        d1 = -103 + row_i * 2
+        d7 = 4
+        for d0 in range(-103, 105, 2):
+            if d0 * d0 + d1 * d1 >= 0x2A40:
+                d7 -= 1
+                if d7 == 0:
+                    rt11[row_i] += 1
+                    last_nz = row_i + 1
+                    d7 = 4
+            else:
+                d7 = 4
+    uv_runs = []
+    ri = 0
+    rem_rows = 52
+    while ri < last_nz:
+        d0 = rt11[ri]
+        cnt = 0
+        while ri < last_nz and rt11[ri] == d0:
+            cnt += 1
+            ri += 1
+        rem_rows -= cnt
+        uv_runs.append((d0 + 6, cnt))
+    uv_runs.append((6, rem_rows))
+    uv_off = 0xD518
+    uv_grid = [(-32768, -32768)] * (104 * 104)
+    ry = 0
+    for d5, cnt in uv_runs:
+        half_w = (32 - d5) * 2
+        x_start = 52 - half_w
+        for _ in range(cnt):
+            left_pairs = []
+            for k in range(half_w):
+                u_val, v_val = struct.unpack(">hh", p11d[uv_off : uv_off + 4])
+                uv_off += 4
+                left_pairs.append((u_val, v_val))
+                nu = -32768 if u_val == -32768 else -u_val
+                nv = -32768 if v_val == -32768 else -v_val
+                uv_grid[ry * 104 + x_start + k] = (u_val, v_val)
+                uv_grid[(103 - ry) * 104 + x_start + k] = (u_val, nv)
+            for k in range(half_w):
+                u_val, v_val = left_pairs[half_w - 1 - k]
+                nu = -32768 if u_val == -32768 else -u_val
+                nv = -32768 if v_val == -32768 else -v_val
+                uv_grid[ry * 104 + 52 + k] = (nu, v_val)
+                uv_grid[(103 - ry) * 104 + 52 + k] = (nu, nv)
+            ry += 1
+    assert uv_off == 0xF758, f"Expected UV end 0xf758, got 0x{uv_off:x}"
+    uv_flat = [val for pair in uv_grid for val in pair]
+    (ASSETS_DIR / "part11b_uv.bin").write_bytes(struct.pack("<21632h", *uv_flat))
+    # Exact 352x306 Bitplane-1 environment reflection map @ 0xA080..0xD518 (13,464 bytes, unpacked to 53,856 2-bit pairs in 10d @ 0x08ac)
+    (ASSETS_DIR / "part11b_env.bin").write_bytes(p11d[0xA080:0xD518])
+
     # 14. Part 12 (7-Bitplane Real-Time Neon Plasma Zoomer: 13_part_0a2c8e)
     p12_pl = unpacked["13_part_0a2c8e"]
     # Dual 16-entry RGB12 palette ramps @ 0x8d6 & 0x8f6 -> 32 x 24-bit RGB

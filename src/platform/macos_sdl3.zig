@@ -61,6 +61,11 @@ pub const Display = struct {
         }
         errdefer c.SDL_Quit();
 
+        // Disable macOS Spaces fullscreen and menu-bar reveal so fullscreen captures
+        // the display at shielding level and covers all open windows/requesters.
+        _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+        _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "0");
+
         const window = c.SDL_CreateWindow(
             title,
             @intCast(width),
@@ -151,15 +156,42 @@ pub const Display = struct {
     }
 
     pub fn toggleFullscreen(self: *Display) void {
-        self.fullscreen = !self.fullscreen;
-        if (!c.SDL_SetWindowFullscreen(self.window, self.fullscreen)) {
+        const next_fs = !self.fullscreen;
+        if (next_fs) {
+            // Request exclusive fullscreen at the display's native desktop mode so macOS
+            // captures the display at shielding level (above all other windows/requesters,
+            // floating panels, Dock, menu bar, and notifications) without switching resolution.
+            const disp = c.SDL_GetDisplayForWindow(self.window);
+            if (disp != 0) {
+                if (c.SDL_GetDesktopDisplayMode(disp)) |dm| {
+                    var excl_mode: c.SDL_DisplayMode = undefined;
+                    if (c.SDL_GetClosestFullscreenDisplayMode(
+                        disp,
+                        dm.*.w,
+                        dm.*.h,
+                        dm.*.refresh_rate,
+                        true,
+                        &excl_mode,
+                    )) {
+                        _ = c.SDL_SetWindowFullscreenMode(self.window, &excl_mode);
+                    }
+                }
+            }
+        }
+
+        if (!c.SDL_SetWindowFullscreen(self.window, next_fs)) {
             std.log.warn("SDL_SetWindowFullscreen failed: {s}", .{c.SDL_GetError()});
-            self.fullscreen = !self.fullscreen;
+            if (next_fs) _ = c.SDL_SetWindowFullscreenMode(self.window, null);
             return;
         }
+        self.fullscreen = next_fs;
         if (self.fullscreen) {
+            _ = c.SDL_SetWindowAlwaysOnTop(self.window, true);
+            _ = c.SDL_RaiseWindow(self.window);
             _ = c.SDL_HideCursor();
         } else {
+            _ = c.SDL_SetWindowFullscreenMode(self.window, null);
+            _ = c.SDL_SetWindowAlwaysOnTop(self.window, false);
             _ = c.SDL_ShowCursor();
         }
     }

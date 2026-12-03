@@ -198,9 +198,12 @@ pub const Part04Sphere = struct {
         self.axis_z = (@as(i32, fixed.cosQ8(d0)) + @as(i32, fixed.cosQ8(a3))) >> 1;
     }
 
+    /// Exact ring/cap parity from `09_part_08a38c.bin @ 0x07d8..0x0802`:
+    /// solid polar caps (`|h| >= 85`) + 4 latitude rings (`48..63` and `11..26`),
+    /// with open gaps at equator (`-11..+11`), `26..48`, and `63..85`.
     inline fn inRingBand(h: i32) bool {
         const ah = @abs(h);
-        return (ah <= 11) or (ah >= 26 and ah <= 48) or (ah >= 63 and ah <= 85);
+        return (ah >= 85) or (ah >= 48 and ah <= 63) or (ah >= 11 and ah <= 26);
     }
 
     /// Composes Layer A (background) + Layer B (Phong shade) + Layer C (5 hollow 3D rings),
@@ -245,7 +248,8 @@ pub const Part04Sphere = struct {
                 const xy_dot = dx * ax + y_term;
                 const z_term = @as(i32, dz) * az;
 
-                const h_front = (xy_dot + z_term) >> 8;
+                // Right-handed 3D (`+Z` into screen -> front hemisphere has `z = -dz`, back has `+dz`)
+                const h_front = (xy_dot - z_term) >> 8;
                 if (inRingBand(h_front)) {
                     const shade = shade_row[sx];
                     if (shade > 0) {
@@ -254,7 +258,7 @@ pub const Part04Sphere = struct {
                         dst_row[@intCast(screen_x)] = BACK_RING_COL;
                     }
                 } else {
-                    const h_back = (xy_dot - z_term) >> 8;
+                    const h_back = (xy_dot + z_term) >> 8;
                     if (inRingBand(h_back)) {
                         dst_row[@intCast(screen_x)] = BACK_RING_COL;
                     }
@@ -262,32 +266,7 @@ pub const Part04Sphere = struct {
             }
         }
 
-        // 3. Present 320x256 -> output framebuffer (exact 3x integer scale on 1024x768)
-        if (width == 1024 and height == 768) {
-            const border_x: usize = 32;
-            const border_col: u32 = self.bg_pal[0];
-            for (0..SRC_H) |sy| {
-                const src_row = self.canvas[sy * SRC_W ..][0..SRC_W];
-                const dy0 = sy * 3;
-                const dst_row0 = out_fb[dy0 * width ..][0..width];
-
-                @memset(dst_row0[0..border_x], border_col);
-                @memset(dst_row0[width - border_x .. width], border_col);
-
-                var dx: usize = border_x;
-                for (0..SRC_W) |sx| {
-                    const px = src_row[sx];
-                    dst_row0[dx] = px;
-                    dst_row0[dx + 1] = px;
-                    dst_row0[dx + 2] = px;
-                    dx += 3;
-                }
-                @memcpy(out_fb[(dy0 + 1) * width ..][0..width], dst_row0);
-                @memcpy(out_fb[(dy0 + 2) * width ..][0..width], dst_row0);
-            }
-            return;
-        }
-
+        // 3. Present 320x256 edge-to-edge onto output framebuffer
         const step_x: u32 = @intCast((SRC_W << 16) / @max(width, 1));
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;

@@ -135,6 +135,8 @@ fn createEngineModule(
         .{ "part11b_bg.bin", "assets/part11b_bg.bin" },
         .{ "part11b_palettes.bin", "assets/part11b_palettes.bin" },
         .{ "part11b_sphere.bin", "assets/part11b_sphere.bin" },
+        .{ "part11b_uv.bin", "assets/part11b_uv.bin" },
+        .{ "part11b_env.bin", "assets/part11b_env.bin" },
         .{ "part12_ramps.bin", "assets/part12_ramps.bin" },
         .{ "part12_sprites.bin", "assets/part12_sprites.bin" },
         .{ "part13_palette.bin", "assets/part13_palette.bin" },
