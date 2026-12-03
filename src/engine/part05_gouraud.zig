@@ -148,8 +148,8 @@ pub const Part05Gouraud = struct {
     ang1: u16 = 0,
     light_x: i32 = 0,
     light_y: i32 = 0,
-    obj_cx: i32 = 160,
-    obj_cy: i32 = 128,
+    obj_cx: i32 = 30,
+    obj_cy: i32 = -128,
     use_mesh2: bool = false,
 
     /// Pulse strobe state (`$5c76` & `$5f6c`).
@@ -167,8 +167,8 @@ pub const Part05Gouraud = struct {
         self.ang1 = 0;
         self.light_x = 0;
         self.light_y = 0;
-        self.obj_cx = 160;
-        self.obj_cy = 128;
+        self.obj_cx = 30;
+        self.obj_cy = -128;
         self.use_mesh2 = false;
         self.pulse_timer = 150;
         self.pulse_idx = PULSE_CURVE.len - 1;

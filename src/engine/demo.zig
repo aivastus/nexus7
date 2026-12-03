@@ -273,8 +273,10 @@ pub const DemoEngine = struct {
     }
 
     /// Renders the current authentic frame into a linear 32-bit XRGB8888 framebuffer.
+    /// Uses `self.prev_stage` (the stage last reset and stepped by `stepVbl()`) so high-refresh
+    /// live renders between an async audio callback and the next 50Hz VBL never flash an un-stepped stage.
     pub fn render(self: *DemoEngine, out_fb: []u32, width: usize, height: usize) void {
-        switch (self.currentStage()) {
+        switch (self.prev_stage) {
             .part1_intro => self.part1.render(out_fb, width, height),
             .part2_glitch => self.part2.renderGlitch(&self.part1, out_fb, width, height),
             .part2_voxel => self.part2.renderVoxel(out_fb, width, height),
