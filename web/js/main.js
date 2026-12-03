@@ -61,7 +61,7 @@ var INLINE_FALLBACK_CSS = [
   '  width: min(100vw, calc(100vh * 4 / 3)); height: min(100vh, calc(100vw * 3 / 4));',
   '  width: min(100dvw, calc(100dvh * 4 / 3)); height: min(100dvh, calc(100dvw * 3 / 4));',
   '  display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;',
-  '  -webkit-justify-content: center; justify-content: center; background: #000; overflow: hidden; }',
+  '  -webkit-justify-content: center; justify-content: center; background: #000; overflow: hidden; z-index: 2; }',
   '#nexus7-sprite { position: absolute; left: 0; top: 0; width: 20%; height: 12.5%;',
   '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
   '  image-rendering: crisp-edges; image-rendering: pixelated;',
@@ -334,12 +334,13 @@ export function bootNexus7Demo(options) {
         v.playsInline = true;
         v.setAttribute('playsinline', '');
         v.setAttribute('webkit-playsinline', '');
-        // Unmuted with silent AAC track engages Chromium PowerSaveBlocker & LG webOS
-        // `uMediaServer` hardware video pipeline (preventing 2-minute OLED screensaver)
-        // with zero audible output and zero `canvas.captureStream()` GPU readback!
+        // LG webOS official fullscreen-video screensaver rule: `<video>` MUST fill
+        // 100% of the viewport at `(0, 0)` with `opacity: 1` and NO `transform`/`border`.
+        // Since the MP4 is pure #000000 black, placing it at `z-index: 0` behind the
+        // centered 4:3 `#nexus7-stage` (`z-index: 2`) is visually identical to black bars!
         v.muted = false;
         v.volume = 0.05;
-        v.style.cssText = 'position:fixed;left:0;top:0;width:160px;height:120px;opacity:0.01;pointer-events:none;z-index:1;';
+        v.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;object-fit:fill;pointer-events:none;z-index:0;';
 
         var bin = atob(TV_WAKE_MP4_B64);
         var bytes = new Uint8Array(bin.length);
