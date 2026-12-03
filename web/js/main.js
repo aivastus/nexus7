@@ -131,16 +131,16 @@ function ensureStylesAndDom() {
         '<div id="nexus7-hud" class="hidden">' +
           '<div class="n7-group">' +
             '<span id="nexus7-sync" class="n7-sync">$00:00</span>' +
-            '<button id="nexus7-prev" class="n7-btn" title="Previous Stage ([)">&laquo;</button>' +
+            '<button id="nexus7-prev" class="n7-btn" title="Previous Stage (&larr;)">&laquo;</button>' +
             '<select id="nexus7-stage-select" class="n7-select" aria-label="Jump to stage"></select>' +
-            '<button id="nexus7-next" class="n7-btn" title="Next Stage (])">&raquo;</button>' +
+            '<button id="nexus7-next" class="n7-btn" title="Next Stage (&rarr;)">&raquo;</button>' +
           '</div>' +
           '<div class="n7-group">' +
             '<button id="nexus7-pause" class="n7-btn">Pause</button>' +
             '<button id="nexus7-mute" class="n7-btn">Mute</button>' +
-            '<button id="nexus7-aspect" class="n7-btn" title="Toggle 16:9 / 4:3 (W)">16:9</button>' +
+            '<button id="nexus7-aspect" class="n7-btn" title="Toggle 16:9 / 4:3 (A)">16:9</button>' +
             '<button id="nexus7-fs" class="n7-btn">Fullscreen</button>' +
-            '<span class="n7-hint">H: HUD &middot; Space: Pause &middot; [ / ]: Stage &middot; W: 16:9 &middot; F: Fullscreen &middot; R: Restart</span>' +
+            '<span class="n7-hint">H: HUD &middot; Space: Pause &middot; &larr;/&rarr; or 1-0/Q-I: Stage &middot; A: 16:9 &middot; F: Fullscreen</span>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -828,15 +828,32 @@ export function bootNexus7Demo(options) {
     if (aspectBtn) aspectBtn.addEventListener('click', toggleWidescreen);
     fsBtn.addEventListener('click', toggleFullscreen);
 
+    // Direct 1-key stage jump (`1`..`0` = stages 01..10, `Q`..`I` = stages 11..18)
+    var STAGE_KEY_MAP = {
+      '1': 0, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5, '7': 6, '8': 7, '9': 8, '0': 9,
+      'q': 10, 'w': 11, 'e': 12, 'r': 13, 't': 14, 'y': 15, 'u': 16, 'i': 17,
+    };
+
     window.addEventListener('keydown', function (ev) {
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       var code = ev.code || '';
       var kc = ev.keyCode || 0;
+      var key = ev.key ? String(ev.key).toLowerCase() : '';
       if (!starting && !started && (code === 'Enter' || code === 'Space' || kc === 13 || kc === 32)) {
         ev.preventDefault();
         startDemo();
         return;
       }
       if (ev.target && ev.target.tagName === 'SELECT') return;
+
+      if (started && STAGE_KEY_MAP[key] !== undefined) {
+        var idx = STAGE_KEY_MAP[key];
+        if (idx < STAGE_MENU.length) {
+          ev.preventDefault();
+          jumpToStageId(STAGE_MENU[idx].id);
+        }
+        return;
+      }
 
       if (code === 'Space' || kc === 32) {
         ev.preventDefault();
@@ -845,13 +862,11 @@ export function bootNexus7Demo(options) {
         toggleHud();
       } else if (code === 'KeyF' || kc === 70) {
         toggleFullscreen();
-      } else if (code === 'KeyW' || kc === 87) {
+      } else if (code === 'KeyA' || kc === 65) {
         toggleWidescreen();
       } else if (code === 'KeyM' || kc === 77) {
         audio.setMuted(!audio.muted);
         updateHud();
-      } else if (code === 'KeyR' || kc === 82) {
-        if (started) jumpToStageId('part1_intro');
       } else if (code === 'BracketLeft' || code === 'ArrowLeft' || kc === 219 || kc === 37) {
         if (started) stepStage(-1);
       } else if (code === 'BracketRight' || code === 'ArrowRight' || kc === 221 || kc === 39) {
