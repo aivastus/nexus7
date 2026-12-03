@@ -344,7 +344,9 @@ export class Part02Voxel {
   renderGlitch(p1, outFb, width, height) {
     outFb.fill(BLACK_ABGR, 0, width * height);
     const winIdx = Math.min(this.glitchVbl, GLITCH_WINDOWS.length - 1);
-    const [winY0, winY1] = GLITCH_WINDOWS[winIdx];
+    const win = GLITCH_WINDOWS[winIdx];
+    const winY0 = win[0];
+    const winY1 = win[1];
 
     const front = p1.bgBufs[p1.frontIdx];
     const pal = p1.palette64;

@@ -72,7 +72,8 @@ export class ModPlayer {
    * @param {Uint8Array} modBytes - Complete `assets/nexus7.mod` binary.
    * @param {number} [sampleRate=44100] - Output audio sample rate in Hz.
    */
-  constructor(modBytes, sampleRate = 44100) {
+  constructor(modBytes, sampleRate) {
+    if (sampleRate === undefined) sampleRate = 44100;
     if (modBytes.byteLength <= 1084) {
       throw new Error('MOD file too short');
     }
@@ -501,11 +502,13 @@ export class ModPlayer {
  * @returns {string}
  */
 export function buildModPlayerWorkletCode() {
+  var vibArr = [];
+  for (var i = 0; i < VIBRATO_SINE.length; i++) vibArr.push(VIBRATO_SINE[i]);
   return [
     `'use strict';`,
     `const PAL_VBL_HZ = ${PAL_VBL_HZ};`,
     `const PAULA_PAL_CLOCK = ${PAULA_PAL_CLOCK};`,
-    `const VIBRATO_SINE = new Uint8Array([${Array.from(VIBRATO_SINE).join(',')}]);`,
+    `const VIBRATO_SINE = new Uint8Array([${vibArr.join(',')}]);`,
     makeChannel.toString(),
     ModPlayer.toString(),
     `class Nexus7ModWorklet extends AudioWorkletProcessor {`,
@@ -514,18 +517,19 @@ export function buildModPlayerWorkletCode() {
     `    this.player = null;`,
     `    this.paused = false;`,
     `    this.vblBatch = [];`,
-    `    this.port.onmessage = (ev) => {`,
+    `    var self = this;`,
+    `    this.port.onmessage = function (ev) {`,
     `      const msg = ev.data;`,
     `      if (!msg) return;`,
     `      if (msg.type === 'init') {`,
-    `        this.player = new ModPlayer(new Uint8Array(msg.modBuffer), sampleRate);`,
-    `        if (typeof msg.pos === 'number') this.player.seek(msg.pos, msg.row || 0);`,
-    `        this.paused = !!msg.paused;`,
-    `        this.port.postMessage({ type: 'ready', syncWord: this.player.syncWord() });`,
-    `      } else if (msg.type === 'seek' && this.player) {`,
-    `        this.player.seek(msg.pos, msg.row || 0);`,
+    `        self.player = new ModPlayer(new Uint8Array(msg.modBuffer), sampleRate);`,
+    `        if (typeof msg.pos === 'number') self.player.seek(msg.pos, msg.row || 0);`,
+    `        self.paused = !!msg.paused;`,
+    `        self.port.postMessage({ type: 'ready', syncWord: self.player.syncWord() });`,
+    `      } else if (msg.type === 'seek' && self.player) {`,
+    `        self.player.seek(msg.pos, msg.row || 0);`,
     `      } else if (msg.type === 'pause') {`,
-    `        this.paused = !!msg.paused;`,
+    `        self.paused = !!msg.paused;`,
     `      }`,
     `    };`,
     `  }`,
@@ -541,7 +545,7 @@ export function buildModPlayerWorkletCode() {
     `    }`,
     `    const batch = this.vblBatch;`,
     `    batch.length = 0;`,
-    `    this.player.renderStereoF32(L, R, (sw) => batch.push(sw));`,
+    `    this.player.renderStereoF32(L, R, function (sw) { batch.push(sw); });`,
     `    if (batch.length > 0) {`,
     `      this.port.postMessage({ type: 'vbls', syncWords: batch.slice() });`,
     `    }`,

@@ -91,14 +91,15 @@ export class Part08Void {
     this.pbFontRaw = assets['part08_phaseb_font.bin'];
 
     const palRaw = assets['part08_palettes.bin'];
-    this.palettes = Array.from({ length: 4 }, (_, p) => {
+    this.palettes = [];
+    for (let p = 0; p < 4; p++) {
       const arr = new Uint32Array(32);
       for (let i = 0; i < 32; i++) {
         const rgb = readU32LE(palRaw, (p * 32 + i) * 4);
         arr[i] = packAbgr((rgb >>> 16) & 0xFF, (rgb >>> 8) & 0xFF, rgb & 0xFF);
       }
-      return arr;
-    });
+      this.palettes.push(arr);
+    }
     this.bgPal = new Uint32Array(4);
     for (let i = 0; i < 4; i++) {
       const rgb = readU32LE(palRaw, (128 + i) * 4);
@@ -128,9 +129,10 @@ export class Part08Void {
     this.pbBoltsFb = new Uint8Array(SRC_W * SRC_H);
     this.bgLive = new Uint32Array(4);
     this.pbPrng = new Uint16Array(3);
-    this.bolts = Array.from({ length: NUM_BOLTS }, () => ({
-      head: 0, z: 0, px: new Int16Array(8), py: new Int16Array(8),
-    }));
+    this.bolts = [];
+    for (let bi = 0; bi < NUM_BOLTS; bi++) {
+      this.bolts.push({ head: 0, z: 0, px: new Int16Array(8), py: new Int16Array(8) });
+    }
 
     for (let li = 0; li < PB_LINES.length; li++) {
       this._stampPhaseBLine(PB_LINES[li], 56 + li * 24);
@@ -369,8 +371,8 @@ export class Part08Void {
     const d6 = (a3 - az) & mask;
 
     const s4 = this.sin4k;
-    const sin = (i) => s4[i];
-    const cos = (i) => s4[1024 + i];
+    function sin(i) { return s4[i]; }
+    function cos(i) { return s4[1024 + i]; }
 
     const vxX = (cos(d2) + cos(d1)) >> 1;
     const vxY = (sin(d1) - sin(d2)) >> 1;

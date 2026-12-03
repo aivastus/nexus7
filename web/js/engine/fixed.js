@@ -34,6 +34,32 @@
  *      one native 32-bit word per pixel with zero per-pixel channel swizzling.
  */
 
+// Polyfill `TypedArray.prototype.fill` for iOS 9 Safari (added in Safari 10).
+// Modern browsers already have native `.fill()` and skip this loop completely.
+(function () {
+  var ctors = [
+    typeof Uint8Array !== 'undefined' ? Uint8Array : null,
+    typeof Uint16Array !== 'undefined' ? Uint16Array : null,
+    typeof Uint32Array !== 'undefined' ? Uint32Array : null,
+    typeof Int8Array !== 'undefined' ? Int8Array : null,
+    typeof Int16Array !== 'undefined' ? Int16Array : null,
+    typeof Int32Array !== 'undefined' ? Int32Array : null,
+    typeof Float32Array !== 'undefined' ? Float32Array : null,
+  ];
+  function polyFill(val, start, end) {
+    var len = this.length;
+    var s = start === undefined ? 0 : (start < 0 ? Math.max(len + start, 0) : Math.min(start, len));
+    var e = end === undefined ? len : (end < 0 ? Math.max(len + end, 0) : Math.min(end, len));
+    for (var i = s; i < e; i++) this[i] = val;
+    return this;
+  }
+  for (var i = 0; i < ctors.length; i++) {
+    if (ctors[i] && typeof ctors[i].prototype.fill !== 'function') {
+      ctors[i].prototype.fill = polyFill;
+    }
+  }
+})();
+
 export const SIN_PERIOD = 2048;
 export const SIN_MASK = SIN_PERIOD - 1;
 export const SIN_TABLE_LEN = 2560; // 2048 + 512 so cos(x) = sin[x + 512]
@@ -150,7 +176,8 @@ export function readU32BE(bytes, off) {
 }
 
 /** Reads `count` little-endian `u32` RGB24 colors into a packed ABGR32 `Uint32Array`. */
-export function readAbgrPalette(bytes, count, byteOffset = 0) {
+export function readAbgrPalette(bytes, count, byteOffset) {
+  if (byteOffset === undefined) byteOffset = 0;
   const pal = new Uint32Array(count);
   for (let i = 0; i < count; i++) {
     pal[i] = xrgbToAbgr(readU32LE(bytes, byteOffset + i * 4));

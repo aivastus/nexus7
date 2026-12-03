@@ -96,8 +96,10 @@ export class Part06Crack {
 
     this.crackX = new Int32Array(SRC_H);
     for (let seg = 0; seg < 8; seg++) {
-      const [x0, y0] = CRACK_PTS[seg];
-      const [x1, y1] = CRACK_PTS[seg + 1];
+      const p0 = CRACK_PTS[seg];
+      const p1 = CRACK_PTS[seg + 1];
+      const x0 = p0[0], y0 = p0[1];
+      const x1 = p1[0], y1 = p1[1];
       const dy = y1 - y0;
       for (let k = 0; k < dy; k++) {
         const y = y0 + k;
@@ -116,9 +118,10 @@ export class Part06Crack {
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.livePal = new Uint32Array(32);
     this.prng = new Uint16Array(4);
-    this.beams = Array.from({ length: 18 }, () => ({
-      life: 0, plane: 0, segIdx: 0, phase: 0, age: 0,
-    }));
+    this.beams = [];
+    for (let bi = 0; bi < 18; bi++) {
+      this.beams.push({ life: 0, plane: 0, segIdx: 0, phase: 0, age: 0 });
+    }
 
     this.reset();
   }

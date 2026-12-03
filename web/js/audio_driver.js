@@ -6,7 +6,7 @@
  *      (works identically in modular dev mode AND inside the single-file JS
  *      bundle, running on the dedicated real-time audio rendering thread).
  *   2. **Fallback**: `ScriptProcessorNode` (automatically used on `file://`
- *      origins or older browsers where `audioWorklet` is unavailable).
+ *      origins and older browsers down to iOS 9 Safari `webkitAudioContext`).
  *
  * Emits exact 50 Hz PAL VBL `syncWord` ticks (`(songPos << 8) | row`) back to
  * the main thread so visuals lock sample-accurately to the ProTracker clock
@@ -14,6 +14,17 @@
  */
 
 import { ModPlayer, buildModPlayerWorkletCode } from './engine/mod_player.js';
+
+var _G = typeof globalThis !== 'undefined'
+  ? globalThis
+  : (typeof window !== 'undefined' ? window : self);
+
+function asPromise(maybeThenable) {
+  if (maybeThenable && typeof maybeThenable.then === 'function') {
+    return maybeThenable;
+  }
+  return Promise.resolve();
+}
 
 export class WebAudioDriver {
   /**
@@ -37,11 +48,12 @@ export class WebAudioDriver {
   /**
    * Unlocks the browser `AudioContext` synchronously inside a user gesture so
    * playback can safely begin after a pre-roll pause (e.g. 5 seconds of black).
+   * Safe on legacy iOS 9 `webkitAudioContext` where `resume()` may return void.
    */
-  async unlock() {
-    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+  unlock() {
+    var AudioCtx = _G.AudioContext || _G.webkitAudioContext;
     if (!AudioCtx) {
-      throw new Error('Web Audio API is not supported in this browser.');
+      return Promise.reject(new Error('Web Audio API is not supported in this browser.'));
     }
     if (!this.ctx) {
       this.ctx = new AudioCtx();
@@ -49,18 +61,24 @@ export class WebAudioDriver {
       this.gainNode.gain.value = this.muted ? 0.0 : 1.0;
       this.gainNode.connect(this.ctx.destination);
     }
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
+
+    var p = (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function')
+      ? asPromise(this.ctx.resume())
+      : Promise.resolve();
+
     // Emit a 1-sample silent buffer inside the tap gesture so iOS Safari
-    // keeps the audio graph unlocked through the 5-second black pre-roll.
+    // (including iOS 9!) unlocks and keeps the audio graph alive through the
+    // 5-second black pre-roll.
     try {
-      const buf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
-      const src = this.ctx.createBufferSource();
+      var buf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      var src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.gainNode);
-      src.start(0);
+      if (typeof src.start === 'function') src.start(0);
+      else if (typeof src.noteOn === 'function') src.noteOn(0);
     } catch (_) {}
+
+    return p;
   }
 
   /**
@@ -70,89 +88,103 @@ export class WebAudioDriver {
    * @param {number} [row=0] - Initial pattern row.
    * @param {boolean} [startPaused=false] - Keep audio output silent until `setPaused(false)`.
    */
-  async start(pos = 0, row = 0, startPaused = false) {
-    await this.unlock();
-    this.paused = !!startPaused;
+  start(pos, row, startPaused) {
+    if (pos === undefined) pos = 0;
+    if (row === undefined) row = 0;
+    if (startPaused === undefined) startPaused = false;
 
-    if (this.mode !== 'idle') {
-      this.seek(pos, row);
-      this.setPaused(this.paused);
-      return;
-    }
+    var self = this;
+    return this.unlock().then(function () {
+      self.paused = !!startPaused;
 
-    // Prefer dedicated-thread AudioWorklet when available (HTTPS / localhost)
-    if (this.ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
-      try {
-        await this._initWorklet(pos, row, this.paused);
-        this.mode = 'worklet';
+      if (self.mode !== 'idle') {
+        self.seek(pos, row);
+        self.setPaused(self.paused);
         return;
-      } catch (err) {
-        console.warn('[Nexus7] AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
       }
-    }
 
-    // Fallback for file:// origins or browsers without AudioWorklet
-    this._initScriptProcessor(pos, row);
-    this.mode = 'script';
+      // Prefer dedicated-thread AudioWorklet when available (modern HTTPS / localhost)
+      if (self.ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        return self._initWorklet(pos, row, self.paused).then(function () {
+          self.mode = 'worklet';
+        }, function (err) {
+          console.warn('[Nexus7] AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
+          self._initScriptProcessor(pos, row);
+          self.mode = 'script';
+        });
+      }
+
+      // Fallback for file:// origins and legacy browsers (including iOS 9 Safari)
+      self._initScriptProcessor(pos, row);
+      self.mode = 'script';
+    });
   }
 
-  async _initWorklet(pos, row, startPaused) {
-    const code = buildModPlayerWorkletCode();
-    const blob = new Blob([code], { type: 'application/javascript' });
+  _initWorklet(pos, row, startPaused) {
+    var self = this;
+    var code = buildModPlayerWorkletCode();
+    var blob = new Blob([code], { type: 'application/javascript' });
     this._blobUrl = URL.createObjectURL(blob);
-    await this.ctx.audioWorklet.addModule(this._blobUrl);
 
-    const node = new AudioWorkletNode(this.ctx, 'nexus7-mod-worklet', {
-      numberOfInputs: 0,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-    });
+    return this.ctx.audioWorklet.addModule(this._blobUrl).then(function () {
+      var node = new AudioWorkletNode(self.ctx, 'nexus7-mod-worklet', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
 
-    node.port.onmessage = (ev) => {
-      const msg = ev.data;
-      if (msg && msg.type === 'vbls' && !this.paused) {
-        const list = msg.syncWords;
-        for (let i = 0; i < list.length; i++) {
-          this.onVbl(list[i]);
+      node.port.onmessage = function (ev) {
+        var msg = ev.data;
+        if (msg && msg.type === 'vbls' && !self.paused) {
+          var list = msg.syncWords;
+          for (var i = 0; i < list.length; i++) {
+            self.onVbl(list[i]);
+          }
         }
-      }
-    };
+      };
 
-    // Transfer a clean standalone ArrayBuffer copy of `nexus7.mod` to the audio thread
-    const modCopy = new Uint8Array(this.modBytes.byteLength);
-    modCopy.set(this.modBytes);
-    node.port.postMessage(
-      { type: 'init', modBuffer: modCopy.buffer, pos, row, paused: !!startPaused },
-      [modCopy.buffer]
-    );
+      var modCopy = new Uint8Array(self.modBytes.byteLength);
+      modCopy.set(self.modBytes);
+      node.port.postMessage(
+        { type: 'init', modBuffer: modCopy.buffer, pos: pos, row: row, paused: !!startPaused },
+        [modCopy.buffer]
+      );
 
-    node.connect(this.gainNode);
-    this.workletNode = node;
+      node.connect(self.gainNode);
+      self.workletNode = node;
+    });
   }
 
   _initScriptProcessor(pos, row) {
-    const player = new ModPlayer(this.modBytes, this.ctx.sampleRate);
+    var self = this;
+    var player = new ModPlayer(this.modBytes, this.ctx.sampleRate);
     player.seek(pos, row);
     this.fallbackPlayer = player;
 
-    const node = this.ctx.createScriptProcessor(1024, 0, 2);
-    node.onaudioprocess = (ev) => {
-      const outL = ev.outputBuffer.getChannelData(0);
-      const outR = ev.outputBuffer.getChannelData(1);
-      if (this.paused) {
-        outL.fill(0);
-        outR.fill(0);
+    // 2048-frame buffer (~46 ms at 44.1 kHz, ~2 VBLs per callback) gives smooth
+    // crackle-free playback even on older dual-core mobile CPUs like iPad 2 / iOS 9.
+    var createProc = this.ctx.createScriptProcessor || this.ctx.createJavaScriptNode;
+    var node = createProc.call(this.ctx, 2048, 0, 2);
+    node.onaudioprocess = function (ev) {
+      var outL = ev.outputBuffer.getChannelData(0);
+      var outR = ev.outputBuffer.getChannelData(1);
+      if (self.paused) {
+        for (var i = 0; i < outL.length; i++) {
+          outL[i] = 0;
+          outR[i] = 0;
+        }
         return;
       }
-      player.renderStereoF32(outL, outR, this.onVbl);
+      player.renderStereoF32(outL, outR, self.onVbl);
     };
     node.connect(this.gainNode);
     this.scriptNode = node;
   }
 
-  seek(pos, row = 0) {
+  seek(pos, row) {
+    if (row === undefined) row = 0;
     if (this.workletNode) {
-      this.workletNode.port.postMessage({ type: 'seek', pos, row });
+      this.workletNode.port.postMessage({ type: 'seek', pos: pos, row: row });
     } else if (this.fallbackPlayer) {
       this.fallbackPlayer.seek(pos, row);
     }
@@ -164,10 +196,12 @@ export class WebAudioDriver {
       this.workletNode.port.postMessage({ type: 'pause', paused: this.paused });
     }
     if (this.ctx) {
-      if (this.paused && this.ctx.state === 'running') {
-        this.ctx.suspend().catch(() => {});
-      } else if (!this.paused && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+      if (this.paused && this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
+        var sp = this.ctx.suspend();
+        if (sp && typeof sp.catch === 'function') sp.catch(function () {});
+      } else if (!this.paused && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        var rp = this.ctx.resume();
+        if (rp && typeof rp.catch === 'function') rp.catch(function () {});
       }
     }
   }
@@ -175,7 +209,11 @@ export class WebAudioDriver {
   setMuted(muted) {
     this.muted = !!muted;
     if (this.gainNode && this.ctx) {
-      this.gainNode.gain.setValueAtTime(this.muted ? 0.0 : 1.0, this.ctx.currentTime);
+      if (typeof this.gainNode.gain.setValueAtTime === 'function') {
+        this.gainNode.gain.setValueAtTime(this.muted ? 0.0 : 1.0, this.ctx.currentTime);
+      } else {
+        this.gainNode.gain.value = this.muted ? 0.0 : 1.0;
+      }
     }
   }
 
@@ -193,7 +231,10 @@ export class WebAudioDriver {
       this._blobUrl = null;
     }
     if (this.ctx) {
-      this.ctx.close().catch(() => {});
+      if (typeof this.ctx.close === 'function') {
+        var cp = this.ctx.close();
+        if (cp && typeof cp.catch === 'function') cp.catch(function () {});
+      }
       this.ctx = null;
     }
     this.mode = 'idle';

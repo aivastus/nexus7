@@ -168,7 +168,7 @@ export class Part01Intro {
   /** Replicates exact 68k PRNG ($0eec, seed $0fda) and word centering ($0c5a..$0cf8). */
   _initCreditsScatter() {
     let d0 = 0xAEC2, d1 = 0x3F2B, d2 = 0xE9AD, d3 = 0xA39E;
-    const nextRand = () => {
+    function nextRand() {
       let s = d1 + d0; d1 = s & 0xFFFF; let x = s >>> 16;
       s = d2 + d1 + x; d2 = s & 0xFFFF; x = s >>> 16;
       s = d3 + d2 + x; d3 = s & 0xFFFF; x = s >>> 16;
@@ -184,7 +184,7 @@ export class Part01Intro {
     }
 
     let rIdx = 0;
-    this.wordLetters = CREDITS.map((cred) => {
+    this.wordLetters = CREDITS.map(function (cred) {
       let totalW = 0;
       for (let i = 0; i < cred.text.length; i++) {
         totalW += GLYPH_WIDTHS[glyphIndex(cred.text[i])] + cred.spacing;

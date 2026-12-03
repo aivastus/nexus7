@@ -135,6 +135,31 @@ async function main() {
   }
   console.log(`[PASS] Embedded top-of-file gzip pack unpacked byte-for-byte identically (${ASSET_MANIFEST.length} files)`);
 
+  // 2b. Verify iOS 9 fallback path: pure-JS RFC 1951/1952 gunzipBytesSync (without DecompressionStream)
+  const legacySandbox = {
+    console,
+    Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array, Float32Array,
+    DataView, ArrayBuffer, Math, Number, String, Array, Object, Promise, Error,
+    atob,
+    __NEXUS7_NO_AUTOBOOT__: true,
+  };
+  legacySandbox.window = legacySandbox;
+  legacySandbox.self = legacySandbox;
+  vm.createContext(legacySandbox);
+  vm.runInContext(bundleSrc, legacySandbox, { filename: 'nexus7-demo-ios9-sim.js' });
+  const legacyAssets = await legacySandbox.Nexus7Demo.loadAllAssets();
+  for (const name of ASSET_MANIFEST) {
+    const a = diskAssets[name];
+    const b = legacyAssets[name];
+    if (!b || a.length !== b.length) {
+      throw new Error(`Legacy gunzip length mismatch for ${name}`);
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) throw new Error(`Legacy gunzip byte mismatch for ${name} at ${i}`);
+    }
+  }
+  console.log(`[PASS] iOS 9 legacy sandbox (no globalThis, no DecompressionStream, pure-JS gunzip) unpacked 56/56 files identically`);
+
   // 3. Compare Modular ES vs Single-File Bundle vs Native Zig across all 18 stages
   const modEngine = new DemoEngine(diskAssets, 44100);
   const bunEngine = new sandbox.Nexus7Demo.DemoEngine(bundleAssets, 44100);

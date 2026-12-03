@@ -283,7 +283,8 @@ export class Part14End {
     this.triY[8] = this.triY[0];
 
     // 1. Precompute exact 8 radial starburst frames (`15_part @ 0x4136..0x4152`)
-    this.starburst = Array.from({ length: 8 }, () => new Uint8Array(SRC_W * SRC_H));
+    this.starburst = [];
+    for (let sbi = 0; sbi < 8; sbi++) this.starburst.push(new Uint8Array(SRC_W * SRC_H));
     const initPrng = new Uint16Array([0xFDF6, 0xFEFF, 0xE803, 0xFE23]);
     const px4 = new Int32Array(4);
     const py4 = new Int32Array(4);
@@ -384,13 +385,10 @@ export class Part14End {
   reset() {
     this.vbl = 0;
     this.starIdx = 0;
-    this.beams = Array.from({ length: 15 }, () => ({
-      life: 0,
-      planeBit: 1,
-      edge: 0,
-      t0: 0,
-      age: 0,
-    }));
+    this.beams = [];
+    for (let bi = 0; bi < 15; bi++) {
+      this.beams.push({ life: 0, planeBit: 1, edge: 0, t0: 0, age: 0 });
+    }
     this.beamLayer.fill(0);
     this.resetFly();
   }

@@ -138,8 +138,10 @@ export class Part12Plasma {
     this.rowAbgr = new Uint32Array(320);
 
     // Pre-allocated triple buffers for zoom step
-    this.vTriples = Array.from({ length: 4 }, () => ({ srcA: 0, dst: 0, srcB: 0 }));
-    this.hTriples = Array.from({ length: 6 }, () => ({ left: 0, dst: 0, right: 0 }));
+    this.vTriples = [];
+    for (let vi = 0; vi < 4; vi++) this.vTriples.push({ srcA: 0, dst: 0, srcB: 0 });
+    this.hTriples = [];
+    for (let hi = 0; hi < 6; hi++) this.hTriples.push({ left: 0, dst: 0, right: 0 });
 
     this.reset();
   }

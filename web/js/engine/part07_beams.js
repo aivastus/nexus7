@@ -71,7 +71,10 @@ export class Part07Beams {
     this.portalMask = new Uint8Array(SRC_W * SRC_H);
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.livePal64 = new Uint32Array(64);
-    this.emittersRot = Array.from({ length: 6 }, () => ({ x: 0, y: 0, z: 1 }));
+    this.emittersRot = [];
+    for (let ei = 0; ei < 6; ei++) {
+      this.emittersRot.push({ x: 0, y: 0, z: 1 });
+    }
     this.reset();
   }
 
@@ -151,7 +154,8 @@ export class Part07Beams {
     const m8 = (cosQ8(d0) + cosQ8(a3)) >> 1;
 
     for (let i = 0; i < 6; i++) {
-      const [ex0, ey0, ez0] = EMITTERS[i];
+      const em = EMITTERS[i];
+      const ex0 = em[0], ey0 = em[1], ez0 = em[2];
       const er = this.emittersRot[i];
       er.x = (m0 * ex0 + m1 * ey0 + m2 * ez0) >> 8;
       er.y = (m3 * ex0 + m4 * ey0 + m5 * ez0) >> 8;

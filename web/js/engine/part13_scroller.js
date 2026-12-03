@@ -173,9 +173,9 @@ export class Part13Scroller {
           }
           if (cz.length > 0 && nc < MAX_CONTOURS) {
             contoursTmp.push({
-              z: Int32Array.from(cz),
-              x: Int32Array.from(cx),
-              y: Int32Array.from(cy),
+              z: new Int32Array(cz),
+              x: new Int32Array(cx),
+              y: new Int32Array(cy),
               count: cz.length,
             });
             nc++;
@@ -219,7 +219,10 @@ export class Part13Scroller {
     this.vbl = 0;
     // Exact triple-buffered mask ring (`$fd0 -> $fd8 -> $fd4`) +2 frame phase
     this.frameIdx = 2;
-    this.slots = Array.from({ length: MAX_SLOTS }, () => ({ contours: [], numContours: 0, timer: 0 }));
+    this.slots = [];
+    for (let si = 0; si < MAX_SLOTS; si++) {
+      this.slots.push({ contours: [], numContours: 0, timer: 0 });
+    }
     this.head = 0;
     this.tail = 1;
     this.slots[0].numContours = 0;

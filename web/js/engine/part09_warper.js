@@ -127,9 +127,14 @@ export class Part09Warper {
     this.texG = new Uint8Array(65536);
     this.texB = new Uint8Array(65536);
 
-    this.ringR = Array.from({ length: RING_LEN }, () => new Uint8Array(GRID_N));
-    this.ringG = Array.from({ length: RING_LEN }, () => new Uint8Array(GRID_N));
-    this.ringB = Array.from({ length: RING_LEN }, () => new Uint8Array(GRID_N));
+    this.ringR = [];
+    this.ringG = [];
+    this.ringB = [];
+    for (let ri = 0; ri < RING_LEN; ri++) {
+      this.ringR.push(new Uint8Array(GRID_N));
+      this.ringG.push(new Uint8Array(GRID_N));
+      this.ringB.push(new Uint8Array(GRID_N));
+    }
     this.sumR = new Uint16Array(GRID_N);
     this.sumG = new Uint16Array(GRID_N);
     this.sumB = new Uint16Array(GRID_N);

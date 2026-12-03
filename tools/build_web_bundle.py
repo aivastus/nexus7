@@ -119,9 +119,10 @@ def build_asset_pack_js(asset_names: list[str]) -> tuple[str, int, int]:
  * All {len(entries)} extracted Nexus 7 Amiga AGA assets ({len(raw_blob):,} bytes raw,
  * {len(gz_blob):,} bytes gzip-9, {len(b64_str):,} bytes Base64) are placed at the
  * top of this file so the browser downloads & caches them immediately before
- * parsing the engine, then unpacks them via native `DecompressionStream('gzip')`.
+ * parsing the engine, then unpacks them via native `DecompressionStream('gzip')`
+ * (or the built-in pure-JS RFC 1951/1952 gunzip fallback on iOS 9–16.3 Safari).
  */
-globalThis.__NEXUS7_ASSET_PAK__ = {{
+(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : self)).__NEXUS7_ASSET_PAK__ = {{
   version: 1,
   compression: 'gzip',
   totalRawBytes: {len(raw_blob)},
@@ -134,10 +135,12 @@ globalThis.__NEXUS7_ASSET_PAK__ = {{
     return js, len(raw_blob), len(gz_blob)
 
 
-def transform_es_module(rel_path: str, src: str, already_bound: set[str]) -> tuple[str, list[str]]:
+def transform_es_module(
+    mod_index: int, rel_path: str, src: str, already_bound: set[str]
+) -> tuple[str, list[str]]:
     """
-    Converts a clean ES module into a lexically scoped IIFE returning its exports
-    while preserving every comment, JSDoc, and blank line intact.
+    Converts a clean ES module into a lexically scoped iOS 9–compatible IIFE
+    returning its exports while preserving every comment, JSDoc, and blank line intact.
     """
     # 1. Strip ES `import ... from '...'` statements, preserving any `orig as alias` bindings
     alias_lines: list[str] = []
@@ -152,7 +155,7 @@ def transform_es_module(rel_path: str, src: str, already_bound: set[str]) -> tup
                     item,
                 )
                 if m_as:
-                    alias_lines.append(f"const {m_as.group(2)} = {m_as.group(1)};")
+                    alias_lines.append(f"var {m_as.group(2)} = {m_as.group(1)};")
         return ""
 
     body = RE_IMPORT.sub(_strip_import, src)
@@ -173,8 +176,7 @@ def transform_es_module(rel_path: str, src: str, already_bound: set[str]) -> tup
     if alias_lines:
         body = "\n".join(alias_lines) + "\n\n" + body
 
-    # Avoid re-binding names already destructured into the outer bundle scope
-    # (e.g., per-part `SRC_W` / `SRC_H` constants that aren't imported elsewhere)
+    # Avoid re-binding names already bound in the outer bundle scope
     outer_exports = [name for name in exported if name not in already_bound]
     already_bound.update(outer_exports)
 
@@ -186,18 +188,21 @@ def transform_es_module(rel_path: str, src: str, already_bound: set[str]) -> tup
     )
 
     if outer_exports:
-        binding = ", ".join(outer_exports)
+        mod_var = f"__mod{mod_index}"
+        ret_pairs = ", ".join(f"{name}: {name}" for name in outer_exports)
+        var_decls = ", ".join(f"{name} = {mod_var}.{name}" for name in outer_exports)
         wrapped = (
             f"{header}"
-            f"  const {{ {binding} }} = (() => {{\n"
+            f"  var {mod_var} = (function () {{\n"
             f"{indented}\n"
-            f"    return {{ {binding} }};\n"
+            f"    return {{ {ret_pairs} }};\n"
             f"  }})();\n"
+            f"  var {var_decls};\n"
         )
     else:
         wrapped = (
             f"{header}"
-            f"  (() => {{\n"
+            f"  (function () {{\n"
             f"{indented}\n"
             f"  }})();\n"
         )
@@ -211,12 +216,12 @@ def build_bundle() -> None:
 
     already_bound: set[str] = set()
     module_blocks: list[str] = []
-    for rel in MODULE_ORDER:
+    for idx, rel in enumerate(MODULE_ORDER):
         path = WEB_JS_DIR / rel
         if not path.is_file():
             raise FileNotFoundError(f"Missing JS module: {path}")
         src = path.read_text(encoding="utf-8")
-        wrapped, _ = transform_es_module(rel, src, already_bound)
+        wrapped, _ = transform_es_module(idx, rel, src, already_bound)
         module_blocks.append(wrapped)
 
     bundle = f"""/**
@@ -229,11 +234,12 @@ def build_bundle() -> None:
  *
  * Layout:
  *   1. Top of file: Embedded gzip-9 Base64 pack of all 56 extracted AGA assets
- *      (`globalThis.__NEXUS7_ASSET_PAK__`) so the browser caches assets first.
+ *      (`__NEXUS7_ASSET_PAK__`) so the browser caches assets first.
  *   2. Engine & UI: Complete 4-channel Paula ProTracker player (`ModPlayer`),
- *      inline-Blob `AudioWorkletProcessor` (with `ScriptProcessorNode` fallback),
- *      all 14 reverse-engineered AGA demo parts (18 stages), and 4:3 pixel-crisp
- *      Canvas2D player with minimal toggleable HUD.
+ *      inline-Blob `AudioWorkletProcessor` (with `ScriptProcessorNode` fallback
+ *      back to iOS 9 Safari), pure-JS RFC 1951/1952 `gunzip` fallback, all 14
+ *      reverse-engineered AGA demo parts (18 stages), and 4:3 pixel-crisp
+ *      Canvas2D player.
  *
  * Usage:
  *   Drop `<script src="nexus7-demo.js"></script>` into any HTML page (or open
@@ -244,21 +250,25 @@ def build_bundle() -> None:
 /* ============================================================================
  * PART 2: PURE JAVASCRIPT ENGINE, MOD PLAYER, AUDIO DRIVER, & BROWSER RUNTIME
  * ============================================================================ */
-(() => {{
+(function () {{
   'use strict';
+  var __root = typeof globalThis !== 'undefined'
+    ? globalThis
+    : (typeof window !== 'undefined' ? window : self);
 
 {chr(10).join(module_blocks)}
   // Expose clean programmatic API for host pages and headless verification
-  globalThis.Nexus7Demo = Object.freeze({{
-    ASSET_MANIFEST,
-    ActiveStage,
-    STAGE_MENU,
-    ModPlayer,
-    DemoEngine,
-    WebAudioDriver,
-    loadAllAssets,
-    unpackEmbeddedAssets,
-    bootNexus7Demo,
+  __root.Nexus7Demo = Object.freeze({{
+    ASSET_MANIFEST: ASSET_MANIFEST,
+    ActiveStage: ActiveStage,
+    STAGE_MENU: STAGE_MENU,
+    ModPlayer: ModPlayer,
+    DemoEngine: DemoEngine,
+    WebAudioDriver: WebAudioDriver,
+    gunzipBytesSync: gunzipBytesSync,
+    loadAllAssets: loadAllAssets,
+    unpackEmbeddedAssets: unpackEmbeddedAssets,
+    bootNexus7Demo: bootNexus7Demo,
   }});
 }})();
 """

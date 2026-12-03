@@ -93,7 +93,8 @@ export class DemoEngine {
    * @param {Record<string, Uint8Array>} assets - Map of all 56 extracted asset buffers.
    * @param {number} [sampleRate=44100] - Audio sample rate for the built-in `ModPlayer`.
    */
-  constructor(assets, sampleRate = 44100) {
+  constructor(assets, sampleRate) {
+    if (sampleRate === undefined) sampleRate = 44100;
     initFixedLut(assets['sin_lut.bin']);
     this.assets = assets;
     this.music = new ModPlayer(assets['nexus7.mod'], sampleRate);
@@ -243,7 +244,9 @@ export class DemoEngine {
       [ActiveStage.PART14_FLY]: [0x27, 0x2E],
       [ActiveStage.PART14_END]: [0x27, 0x3F],
     };
-    const [pos, row] = targets[stageId] || [0, 0];
+    const target = targets[stageId] || [0, 0];
+    const pos = target[0];
+    const row = target[1];
 
     this.endReached = stageId === ActiveStage.PART14_END;
     this.music.seek(pos, row);
