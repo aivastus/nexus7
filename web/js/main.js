@@ -401,52 +401,76 @@ export function bootNexus7Demo(options) {
     }
 
     var slowFrames = 0;
-    var renderStride = 1;
-    var renderFrameCtr = 0;
+    var lastRafMs = 0;
+    var vblAccumMs = 0;
 
     function renderLoop() {
       rafId = requestAnimationFrame(renderLoop);
-      if (!started || engine.paused) return;
+      if (!started || engine.paused) {
+        lastRafMs = 0;
+        return;
+      }
 
-      if (vblQueue.length > 0) {
-        var count = vblQueue.length;
-        if (count > 12) {
-          vblQueue.splice(0, count - 4);
-          count = vblQueue.length;
+      var now = nowMs();
+      var dt = lastRafMs > 0 ? Math.min(100, now - lastRafMs) : 20;
+      lastRafMs = now;
+
+      if (vblQueue.length === 0) {
+        vblAccumMs = 0;
+        return;
+      }
+
+      var steps = 0;
+      if (audio.mode === 'worklet') {
+        // AudioWorklet emits VBLs individually at exact 50 Hz — drain cleanly
+        if (vblQueue.length > 12) {
+          vblQueue.splice(0, vblQueue.length - 4);
         }
-        for (var i = 0; i < count; i++) {
-          engine.stepVbl(vblQueue[i]);
+        steps = vblQueue.length;
+      } else {
+        // ScriptProcessorNode(4096) delivers 4–5 VBLs every ~93 ms.
+        // Pace them out smoothly at 1 VBL per 20 ms (50 Hz) instead of
+        // dumping all 5 at once (which would look like a 10 fps slideshow).
+        if (vblQueue.length > 16) {
+          vblQueue.splice(0, vblQueue.length - 6);
         }
-        vblQueue.length = 0;
+        vblAccumMs += dt;
+        while (vblAccumMs >= 19.5 && steps < vblQueue.length && steps < 3) {
+          vblAccumMs -= 20;
+          steps++;
+        }
+        // Catch up gently if queue stays deeper than one 93 ms audio chunk
+        if (steps === 0 && vblQueue.length >= 6) {
+          steps = 1;
+          vblAccumMs = 0;
+        }
+        if (steps === 0) return;
+      }
 
-        renderFrameCtr++;
-        if ((renderFrameCtr % renderStride) !== 0) return;
+      for (var i = 0; i < steps; i++) {
+        engine.stepVbl(vblQueue[i]);
+      }
+      vblQueue.splice(0, steps);
 
-        var r0 = nowMs();
-        engine.render(fb32, renderW, renderH);
-        presentFrame();
-        var rMs = nowMs() - r0;
+      var r0 = nowMs();
+      engine.render(fb32, renderW, renderH);
+      presentFrame();
+      var rMs = nowMs() - r0;
 
-        // Adaptive low-CPU guard (never triggers on modern devices where rMs < 3 ms):
-        // if a slow legacy CPU (e.g. 2011 iPad 2 A5) takes > 30 ms to render 640×256,
-        // drop to 320×256 and 25 Hz cadence so ScriptProcessorNode audio never starves.
-        if (rMs > 30) {
-          slowFrames++;
-          if (slowFrames >= 3) {
-            if (renderW > 320) {
-              setRenderWidth(320);
-              slowFrames = 0;
-            } else if (renderStride < 2) {
-              renderStride = 2;
-              slowFrames = 0;
-            }
-          }
-        } else {
+      // Adaptive low-CPU guard (never triggers on modern devices where rMs < 3 ms):
+      // if a slow legacy CPU (e.g. 2011 iPad 2 A5) takes > 28 ms to render 640×256,
+      // drop to 320×256 (2× faster pixel blit) while staying smoothly paced.
+      if (rMs > 28 && renderW > 320) {
+        slowFrames++;
+        if (slowFrames >= 3) {
+          setRenderWidth(320);
           slowFrames = 0;
         }
-
-        if (hudVisible) updateHud();
+      } else {
+        slowFrames = 0;
       }
+
+      if (hudVisible) updateHud();
     }
 
     function startDemo() {
