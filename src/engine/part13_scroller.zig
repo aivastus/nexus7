@@ -285,9 +285,9 @@ pub const Part13Scroller = struct {
 
     pub fn stepVbl(self: *Part13Scroller) void {
         self.vbl += 1;
-        // Authentic stock 14 MHz A1200 decrunch lead-in of the 287 KB `14_part_0a3562.bin` chunk
-        // (`13_part` exits ~1.1s before `$24:00`, decrunch + `0x04d4` init finishes 38 VBLs past `$24:00`)
-        if (self.vbl <= 38) return;
+        // Authentic stock 14 MHz A1200 HD/RAM decrunch lead-in of `14_part_0a3562.bin`
+        // (`13_part` exits 31 VBLs before `$24:00`, decrunch + `0x04d4` init finishes 4 VBLs past `$24:00`)
+        if (self.vbl <= 4) return;
         // 1. Exact 16-frame loop of the pre-raytraced metallic ribbon (`14_part @ 0x00a4`)
         self.frame_idx = (self.frame_idx + 1) & (NUM_FRAMES - 1);
 
