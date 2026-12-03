@@ -357,8 +357,11 @@ export class Part12Plasma {
     const rowAbgr = this.rowAbgr;
     let cachedPhysRow = GRID_H;
 
+    const is320 = width === 320 && height === 256;
+    const is640 = width === 640 && height === 256;
+
     for (let dy = 0; dy < height; dy++) {
-      const sy = ((dy * 256) / height) | 0;
+      const sy = (is320 || is640) ? dy : (((dy * 256) / height) | 0);
       const physRow = rowOrder[Math.min(GRID_H - 1, ((sy + 1) / 3) | 0)];
       if (physRow !== cachedPhysRow) {
         cachedPhysRow = physRow;
@@ -370,6 +373,46 @@ export class Part12Plasma {
 
       const inSprY = hasSpr && sy >= 14 && sy < 46;
       const dstBase = dy * width;
+
+      if (is320) {
+        outFb.set(rowAbgr, dstBase);
+        if (inSprY) {
+          const sprRowOff = (sy - 14) * 128;
+          let dx0 = sprX > 0 ? ((sprX + 1) >> 1) : 0;
+          let dx1 = (sprX + 127) >> 1;
+          if (dx1 > 319) dx1 = 319;
+          for (let dx = dx0; dx <= dx1; dx++) {
+            const lx = (dx << 1) - sprX;
+            if (lx >= 0 && lx < 128) {
+              const sv = sprRaw[sprRowOff + lx];
+              if (sv !== 0) {
+                outFb[dstBase + dx] = sv === 1 ? SPR_COL1 : (sv === 2 ? SPR_COL2 : BLACK_ABGR);
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      if (is640) {
+        for (let sx = 0, d = dstBase; sx < 320; sx++, d += 2) {
+          const c = rowAbgr[sx];
+          outFb[d] = c;
+          outFb[d + 1] = c;
+        }
+        if (inSprY) {
+          const sprRowOff = (sy - 14) * 128;
+          const x0 = sprX > 0 ? sprX : 0;
+          const x1 = sprX + 128 < 640 ? sprX + 128 : 640;
+          for (let hx = x0; hx < x1; hx++) {
+            const sv = sprRaw[sprRowOff + (hx - sprX)];
+            if (sv !== 0) {
+              outFb[dstBase + hx] = sv === 1 ? SPR_COL1 : (sv === 2 ? SPR_COL2 : BLACK_ABGR);
+            }
+          }
+        }
+        continue;
+      }
 
       if (!inSprY) {
         for (let dx = 0; dx < width; dx++) {

@@ -298,7 +298,8 @@ export class Part02Voxel {
     const camMx = (originX >>> 16) & 511;
     const camMy = (originY >>> 16) & 511;
     const camH = this.voxelMap[(camMy << 9) | camMx] & 0xFF;
-    const elev = Math.min(ELEV_LEVELS - 1, camH >>> 1);
+    const elevRaw = camH >> 1;
+    const elev = elevRaw > ELEV_LEVELS - 1 ? ELEV_LEVELS - 1 : elevRaw;
     const projBase = elev * DEPTH_STEPS * HEIGHT_LEVELS;
 
     const vmap = this.voxelMap;

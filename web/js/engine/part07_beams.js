@@ -60,6 +60,11 @@ export class Part07Beams {
   /** @param {Record<string, Uint8Array>} assets */
   constructor(assets) {
     this.bgPixels = assets['part04_bg.bin'];
+    // Pre-remap 2-bit backdrop once into shifted palette high bits (`bg << 4`)
+    this.bgShifted = new Uint8Array(SRC_W * SRC_H);
+    for (let i = 0; i < SRC_W * SRC_H; i++) {
+      this.bgShifted[i] = BG_REMAP[this.bgPixels[i] & 3] << 4;
+    }
 
     const palBytes = assets['part07_palette.bin'];
     this.targetPalRgb = new Uint32Array(64);
@@ -284,30 +289,49 @@ export class Part07Beams {
     }
 
     // 3. Compose exact 6-bitplane AGA palette index per pixel
-    const bgPx = this.bgPixels;
+    // Precompute exact integer sphere chord `[sx0, sx1]` per row instead of testing
+    // `dx*dx + dy2 <= sphR2` 81,920 times, and write directly into `outFb` at 320×256!
+    const bgShifted = this.bgShifted;
     const beamCnt = this.beamCount;
     const pal64 = this.livePal64;
-    const canvas = this.canvas;
+    const direct320 = width === SRC_W && height === SRC_H;
+    const dstBuf = direct320 ? outFb : this.canvas;
 
     for (let y = 0; y < SRC_H; y++) {
       const dy = y - cyB;
-      const dy2 = dy * dy;
+      const rem = sphR2 - dy * dy;
       const rowBase = y * SRC_W;
-      for (let x = 0; x < SRC_W; x++) {
-        const dx = x - cxB;
-        const inSphere = (dx * dx + dy2 <= sphR2) ? 1 : 0;
-        const bg = BG_REMAP[bgPx[rowBase + x] & 3];
-        const bc = beamCnt[rowBase + x];
-        const beams = bc < 3 ? bc : 3;
-        const portal = portalMask[rowBase + x];
-        canvas[rowBase + x] = pal64[(bg << 4) | (inSphere << 3) | (beams << 1) | portal];
+
+      if (rem < 0) {
+        for (let x = 0; x < SRC_W; x++) {
+          const idx = rowBase + x;
+          const bc = beamCnt[idx];
+          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+        }
+      } else {
+        const half = Math.floor(Math.sqrt(rem));
+        const sx0 = cxB - half > 0 ? cxB - half : 0;
+        const sx1 = cxB + half < SRC_W - 1 ? cxB + half : SRC_W - 1;
+        for (let x = 0; x < sx0; x++) {
+          const idx = rowBase + x;
+          const bc = beamCnt[idx];
+          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+        }
+        for (let x = sx0; x <= sx1; x++) {
+          const idx = rowBase + x;
+          const bc = beamCnt[idx];
+          dstBuf[idx] = pal64[bgShifted[idx] | 8 | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+        }
+        for (let x = sx1 + 1; x < SRC_W; x++) {
+          const idx = rowBase + x;
+          const bc = beamCnt[idx];
+          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+        }
       }
     }
 
-    if (width === SRC_W && height === SRC_H) {
-      outFb.set(canvas);
-      return;
-    }
+    if (direct320) return;
+    const canvas = this.canvas;
     if (width === 640 && height === SRC_H) {
       for (let i = 0, d = 0; i < SRC_W * SRC_H; i++, d += 2) {
         const px = canvas[i];

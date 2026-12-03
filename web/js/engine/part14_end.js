@@ -323,6 +323,10 @@ export class Part14End {
     // 2. Rasterize static inverted Andromeda triangle BEFORE `+1` nudge on v3, v4
     this.triMask = new Uint8Array(SRC_W * SRC_H);
     fillPolyXor(this.triMask, this.triX, this.triY, 8, 1);
+    this.triMaskShifted = new Uint8Array(SRC_W * SRC_H);
+    for (let i = 0; i < SRC_W * SRC_H; i++) {
+      this.triMaskShifted[i] = this.triMask[i] << 4;
+    }
 
     this.triX[3] += 1;
     this.triX[4] += 1;
@@ -332,6 +336,17 @@ export class Part14End {
     this.drawTextLine('nexus 7', 80);
     this.drawTextLine('andromeda', 128);
     this.drawTextLine('in mcmxciv', 152);
+    // Track which scanlines actually contain text so `render()` skips textLayer on 211/256 rows!
+    this.textRowNonEmpty = new Uint8Array(SRC_H);
+    for (let sy = 0; sy < SRC_H; sy++) {
+      const hOff = sy * HIRES_W;
+      for (let hx = 0; hx < HIRES_W; hx++) {
+        if (this.textLayer[hOff + hx] !== 0) {
+          this.textRowNonEmpty[sy] = 1;
+          break;
+        }
+      }
+    }
 
     this.beamLayer = new Uint8Array(SRC_W * SRC_H);
     this.flyCanvas = new Uint32Array(SRC_W * SRC_H);
@@ -347,6 +362,15 @@ export class Part14End {
     this.flyFy = new Int32Array(8);
     this.flyVisIdx = new Uint8Array(9);
     this.flyVisZ = new Int32Array(9);
+    this.flyVisCount = 0;
+    this.flyDirty = false;
+
+    // Deferred beam quad list (stepVbl updates PRNG/state; render rasterizes ONCE!)
+    this.abCount = 0;
+    this.abQx = new Int32Array(15 * 4);
+    this.abQy = new Int32Array(15 * 4);
+    this.abBit = new Uint8Array(15);
+    this.beamDirty = false;
 
     this.prng = new Uint16Array(initPrng);
     this.reset();
@@ -399,6 +423,8 @@ export class Part14End {
       this.beams.push({ life: 0, planeBit: 1, edge: 0, t0: 0, age: 0 });
     }
     this.beamLayer.fill(0);
+    this.abCount = 0;
+    this.beamDirty = false;
     this.resetFly();
   }
 
@@ -410,6 +436,8 @@ export class Part14End {
     this.flyPal.fill(BLACK_ABGR);
     for (let i = 1; i < 8; i++) this.flyPal[i] = this.flyRamp[20];
     this.flyCanvas.fill(BLACK_ABGR);
+    this.flyVisCount = 0;
+    this.flyDirty = false;
   }
 
   stepFlyVbl() {
@@ -495,18 +523,9 @@ export class Part14End {
       visZ[j] = kz;
     }
 
-    this.flyCanvas.fill(BLACK_ABGR);
-    const fx = this.flyFx;
-    const fy = this.flyFy;
-    for (let i = 0; i < visCount; i++) {
-      const face = FLY_FACES[visIdx[i]];
-      const n = face.verts.length;
-      for (let k = 0; k < n; k++) {
-        fx[k] = px[face.verts[k]];
-        fy[k] = py[face.verts[k]];
-      }
-      fillPolyColor(this.flyCanvas, fx, fy, n, this.flyPal[face.col]);
-    }
+    // Defer 320×256 polygon rasterization to `renderFly()` so catch-up VBLs cost <0.02 ms!
+    this.flyVisCount = visCount;
+    this.flyDirty = true;
 
     if (this.flyZ < 0x0C80) {
       this.flyA0 += 5;
@@ -517,6 +536,28 @@ export class Part14End {
   }
 
   renderFly(outFb, width, height) {
+    if (this.flyDirty) {
+      this.flyDirty = false;
+      const direct320 = width === SRC_W && height === SRC_H;
+      const dstBuf = direct320 ? outFb : this.flyCanvas;
+      dstBuf.fill(BLACK_ABGR);
+      const px = this.flyPx;
+      const py = this.flyPy;
+      const fx = this.flyFx;
+      const fy = this.flyFy;
+      const visIdx = this.flyVisIdx;
+      const visCount = this.flyVisCount;
+      for (let i = 0; i < visCount; i++) {
+        const face = FLY_FACES[visIdx[i]];
+        const n = face.verts.length;
+        for (let k = 0; k < n; k++) {
+          fx[k] = px[face.verts[k]];
+          fy[k] = py[face.verts[k]];
+        }
+        fillPolyColor(dstBuf, fx, fy, n, this.flyPal[face.col]);
+      }
+      if (direct320) return;
+    }
     const flyCanvas = this.flyCanvas;
     if (width === SRC_W && height === SRC_H) {
       outFb.set(flyCanvas);
@@ -549,12 +590,12 @@ export class Part14End {
     this.vbl++;
     this.starIdx = this.starIdx === 0 ? 7 : this.starIdx - 1;
 
-    this.beamLayer.fill(0);
-
     const ox = 160;
     const oy = 123;
-    const qx = this.qxScratch;
-    const qy = this.qyScratch;
+    const abQx = this.abQx;
+    const abQy = this.abQy;
+    const abBit = this.abBit;
+    let abCount = 0;
 
     for (let i = 0; i < this.beams.length; i++) {
       const b = this.beams[i];
@@ -596,17 +637,48 @@ export class Part14End {
         const pxLo = vx0 + ((dxE * tLo) >> 7);
         const pyLo = vy0 + ((dyE * tLo) >> 7);
 
-        qx[0] = pxLo; qx[1] = pxHi; qx[2] = ox + (pxHi - ox) * 32; qx[3] = ox + (pxLo - ox) * 32;
-        qy[0] = pyLo; qy[1] = pyHi; qy[2] = oy + (pyHi - oy) * 32; qy[3] = oy + (pyLo - oy) * 32;
-        fillPolyXor(this.beamLayer, qx, qy, 4, b.planeBit);
+        const qBase = abCount * 4;
+        abQx[qBase] = pxLo;
+        abQx[qBase + 1] = pxHi;
+        abQx[qBase + 2] = ox + (pxHi - ox) * 32;
+        abQx[qBase + 3] = ox + (pxLo - ox) * 32;
+        abQy[qBase] = pyLo;
+        abQy[qBase + 1] = pyHi;
+        abQy[qBase + 2] = oy + (pyHi - oy) * 32;
+        abQy[qBase + 3] = oy + (pyLo - oy) * 32;
+        abBit[abCount] = b.planeBit;
+        abCount++;
       }
 
       b.t0 += 2;
       b.age += 1;
     }
+
+    this.abCount = abCount;
+    this.beamDirty = true;
+  }
+
+  _rebuildBeamLayer() {
+    this.beamDirty = false;
+    const beamLayer = this.beamLayer;
+    beamLayer.fill(0);
+    const abQx = this.abQx;
+    const abQy = this.abQy;
+    const abBit = this.abBit;
+    const qx = this.qxScratch;
+    const qy = this.qyScratch;
+    const count = this.abCount;
+    for (let i = 0; i < count; i++) {
+      const qBase = i * 4;
+      qx[0] = abQx[qBase]; qx[1] = abQx[qBase + 1]; qx[2] = abQx[qBase + 2]; qx[3] = abQx[qBase + 3];
+      qy[0] = abQy[qBase]; qy[1] = abQy[qBase + 1]; qy[2] = abQy[qBase + 2]; qy[3] = abQy[qBase + 3];
+      fillPolyXor(beamLayer, qx, qy, 4, abBit[i]);
+    }
   }
 
   render(outFb, width, height) {
+    if (this.beamDirty) this._rebuildBeamLayer();
+
     const fadeStep = this.vbl < FADE_STEPS.length ? FADE_STEPS[this.vbl] : 10;
 
     const pal32 = this.pal32Scratch;
@@ -615,9 +687,57 @@ export class Part14End {
     for (let i = 0; i < 4; i++) tpal4[i] = fadeFromWhiteAbgr(this.textPal[i], fadeStep);
 
     const bgStar = this.starburst[this.starIdx];
-    const triMask = this.triMask;
+    const triShifted = this.triMaskShifted;
     const beamLayer = this.beamLayer;
     const textLayer = this.textLayer;
+    const textRowNonEmpty = this.textRowNonEmpty;
+
+    if (width === SRC_W && height === SRC_H) {
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const rowOff = sy * SRC_W;
+        if (textRowNonEmpty[sy] === 0) {
+          for (let sx = 0; sx < SRC_W; sx++) {
+            const off = rowOff + sx;
+            outFb[off] = pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+          }
+        } else {
+          const hrowOff = sy * HIRES_W;
+          for (let sx = 0; sx < SRC_W; sx++) {
+            const tv = textLayer[hrowOff + (sx << 1)];
+            const off = rowOff + sx;
+            outFb[off] = tv !== 0
+              ? tpal4[tv & 3]
+              : pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+          }
+        }
+      }
+      return;
+    }
+
+    if (width === HIRES_W && height === SRC_H) {
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const rowOff = sy * SRC_W;
+        const dstBase = sy * HIRES_W;
+        if (textRowNonEmpty[sy] === 0) {
+          for (let sx = 0, d = dstBase; sx < SRC_W; sx++, d += 2) {
+            const off = rowOff + sx;
+            const c = pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+            outFb[d] = c;
+            outFb[d + 1] = c;
+          }
+        } else {
+          for (let sx = 0, d = dstBase; sx < SRC_W; sx++, d += 2) {
+            const off = rowOff + sx;
+            const c = pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+            const tv0 = textLayer[d];
+            const tv1 = textLayer[d + 1];
+            outFb[d] = tv0 !== 0 ? tpal4[tv0 & 3] : c;
+            outFb[d + 1] = tv1 !== 0 ? tpal4[tv1 & 3] : c;
+          }
+        }
+      }
+      return;
+    }
 
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * SRC_H) / height) | 0;
@@ -634,7 +754,7 @@ export class Part14End {
         }
         const sx = ((dx * SRC_W) / width) | 0;
         const off = rowOff + sx;
-        const colIdx = (triMask[off] << 4) | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1);
+        const colIdx = triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1);
         outFb[dstBase + dx] = pal32[colIdx];
       }
     }

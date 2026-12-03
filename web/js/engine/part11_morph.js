@@ -260,6 +260,23 @@ export class Part11Morph {
     this.rigOps = new Uint32Array(14);
     this.splineFrames = new Uint16Array(14);
 
+    // Pre-allocated flat scratch arrays for `renderRoomMesh()` — avoids per-call
+    // TypedArray / object allocations & works around an iOS 7.1.2 JSC ARMv7 DFG
+    // JIT miscompilation triggered on Scene 3 after ~1,000 Gouraud triangle calls.
+    this.rmSx = new Int32Array(MAX_ROOM_VERTS);
+    this.rmSy = new Int32Array(MAX_ROOM_VERTS);
+    this.rmRx = new Int32Array(MAX_ROOM_VERTS);
+    this.rmRy = new Int32Array(MAX_ROOM_VERTS);
+    this.rmRz = new Int32Array(MAX_ROOM_VERTS);
+    this.rmQ0 = new Uint16Array(MAX_ROOM_QUADS);
+    this.rmQ1 = new Uint16Array(MAX_ROOM_QUADS);
+    this.rmQ2 = new Uint16Array(MAX_ROOM_QUADS);
+    this.rmQ3 = new Uint16Array(MAX_ROOM_QUADS);
+    this.rmQz = new Int32Array(MAX_ROOM_QUADS);
+    this.rmQChk = new Uint8Array(MAX_ROOM_QUADS);
+    this.rmOrder = new Uint16Array(MAX_ROOM_QUADS);
+    this.rmVc = new Int32Array(4);
+
     // Scratch buffers for sphere Phong palette banks (8 × 32) & 2-VBL surface cache
     this.banks = new Uint32Array(8 * 32);
     this.bgLive = new Uint32Array(4);
@@ -334,34 +351,46 @@ export class Part11Morph {
 
     // Render static Gouraud checkerboard 3D room/staircase backdrop once for this scene
     this.roomBg.fill(this.pal11a[0]);
-    this.renderRoomMesh(sc.meshAV, sc.meshAF, sc.focal, sc.dxOff, sc.dyOff, sc.extraDx, sc.extraDy, sc.extraDz);
+    this.renderRoomMesh(sc, false);
     if (sc.meshBV >= 0 && sc.meshBF >= 0) {
-      this.renderRoomMesh(sc.meshBV, sc.meshBF, sc.focal, sc.dxOff, sc.dyOff, 0, 0, 0);
+      this.renderRoomMesh(sc, true);
     }
     this.canvas.set(this.roomBg);
   }
 
-  renderRoomMesh(voff, foff, focal, dxOff, dyOff, tx, ty, tz) {
+  renderRoomMesh(sc, isMeshB) {
     const data = this.data11a;
-    const nv = Math.min(MAX_ROOM_VERTS, readU32BE(data, voff) + 1);
-    const nfRaw = readU32BE(data, foff) + 1;
-    const nq = Math.min(MAX_ROOM_QUADS, nfRaw >>> 1);
+    const voff = isMeshB ? sc.meshBV : sc.meshAV;
+    const foff = isMeshB ? sc.meshBF : sc.meshAF;
+    const focal = sc.focal;
+    const tx = isMeshB ? 0 : sc.extraDx;
+    const ty = isMeshB ? 0 : sc.extraDy;
+    const tz = isMeshB ? 0 : sc.extraDz;
 
-    const sx = new Int32Array(nv);
-    const sy = new Int32Array(nv);
-    const rxArr = new Int32Array(nv);
-    const ryArr = new Int32Array(nv);
-    const rzArr = new Int32Array(nv);
+    // Avoid `Math.min(const, (readU32BE(...) + 1) >>> 1)` which triggers an
+    // iOS 7.1.2 JavaScriptCore ARMv7 DFG JIT miscompilation (`nq` -> 0 after call #4!).
+    const nvRaw = (readU32BE(data, voff) | 0) + 1;
+    const nv = nvRaw > MAX_ROOM_VERTS ? MAX_ROOM_VERTS : nvRaw;
+    const nfRaw = (readU32BE(data, foff) | 0) + 1;
+    const nqRaw = nfRaw >> 1;
+    const nq = nqRaw > MAX_ROOM_QUADS ? MAX_ROOM_QUADS : nqRaw;
+
+    const sx = this.rmSx;
+    const sy = this.rmSy;
+    const rxArr = this.rmRx;
+    const ryArr = this.rmRy;
+    const rzArr = this.rmRz;
 
     const m = this.camMat;
     // Exact `10c_part` center: `0x05ae` `176` + `DDFSTRT=$30` (-16) + `BPLCON1=$55` (+5) = `165`.
-    const cxScr = 165 + dxOff;
-    const cyScr = 128 + dyOff;
+    const cxScr = 165 + sc.dxOff;
+    const cyScr = 128 + sc.dyOff;
 
     for (let i = 0; i < nv; i++) {
-      const x0 = ((readI16BE(data, voff + 4 + i * 6) * 0x164) >> 8) + tx;
-      const y0 = ((readI16BE(data, voff + 4 + i * 6 + 2) * 0x164) >> 8) + 0x46 + ty;
-      const z0 = ((readI16BE(data, voff + 4 + i * 6 + 4) * 0x164) >> 8) + tz;
+      const offV = voff + 4 + i * 6;
+      const x0 = ((readI16BE(data, offV) * 0x164) >> 8) + tx;
+      const y0 = ((readI16BE(data, offV + 2) * 0x164) >> 8) + 0x46 + ty;
+      const z0 = ((readI16BE(data, offV + 4) * 0x164) >> 8) + tz;
 
       const xr = (x0 * m[0] + y0 * m[1] + z0 * m[2]) >> 8;
       const yr = (x0 * m[3] + y0 * m[4] + z0 * m[5]) >> 8;
@@ -376,48 +405,62 @@ export class Part11Morph {
       sy[i] = cyScr + divTrunc(yr * focal, denom);
     }
 
-    const quads = new Array(nq);
+    const q0Arr = this.rmQ0;
+    const q1Arr = this.rmQ1;
+    const q2Arr = this.rmQ2;
+    const q3Arr = this.rmQ3;
+    const qzArr = this.rmQz;
+    const qChk = this.rmQChk;
+    const order = this.rmOrder;
     for (let qi = 0; qi < nq; qi++) {
-      const q0 = readU16BE(data, foff + 4 + qi * 8);
-      const q1 = readU16BE(data, foff + 4 + qi * 8 + 2);
-      const q2 = readU16BE(data, foff + 4 + qi * 8 + 4);
-      const q3 = readU16BE(data, foff + 4 + qi * 8 + 6);
-      const avgZ = (rzArr[q0] + rzArr[q1] + rzArr[q2] + rzArr[q3]) >> 2;
-      quads[qi] = { q0: q0, q1: q1, q2: q2, q3: q3, z: avgZ, checker: (qi & 1) !== 0 ? 4 : 0 };
+      const offF = foff + 4 + qi * 8;
+      const q0 = readU16BE(data, offF);
+      const q1 = readU16BE(data, offF + 2);
+      const q2 = readU16BE(data, offF + 4);
+      const q3 = readU16BE(data, offF + 6);
+      q0Arr[qi] = q0;
+      q1Arr[qi] = q1;
+      q2Arr[qi] = q2;
+      q3Arr[qi] = q3;
+      qzArr[qi] = (rzArr[q0] + rzArr[q1] + rzArr[q2] + rzArr[q3]) >> 2;
+      qChk[qi] = (qi & 1) !== 0 ? 4 : 0;
+      order[qi] = qi;
     }
 
-    // Painter's insertion sort back-to-front (largest Z first)
+    // Painter's insertion sort back-to-front (largest Z first, zero object allocations)
     for (let i = 1; i < nq; i++) {
-      const key = quads[i];
+      const ki = order[i];
+      const kz = qzArr[ki];
       let j = i;
-      while (j > 0 && quads[j - 1].z < key.z) {
-        quads[j] = quads[j - 1];
+      while (j > 0 && qzArr[order[j - 1]] < kz) {
+        order[j] = order[j - 1];
         j--;
       }
-      quads[j] = key;
+      order[j] = ki;
     }
 
-    const vc = new Int32Array(4);
-    for (let qi = 0; qi < nq; qi++) {
-      const q = quads[qi];
-      const v0 = q.q0, v1 = q.q1, v2 = q.q2, v3 = q.q3;
+    const vc = this.rmVc;
+    for (let oi = 0; oi < nq; oi++) {
+      const qi = order[oi];
+      const v0 = q0Arr[qi], v1 = q1Arr[qi], v2 = q2Arr[qi], v3 = q3Arr[qi];
       const dx1 = rxArr[v1] - rxArr[v0];
       const dy1 = ryArr[v1] - ryArr[v0];
       const dx2 = rxArr[v3] - rxArr[v0];
       const dy2 = ryArr[v3] - ryArr[v0];
       const areaAbs = Math.abs(dx1 * dy2 - dy1 * dx2);
-      const baseShade = divTrunc(areaAbs * 15, 4450) + 12 + q.checker;
+      const baseShade = divTrunc(areaAbs * 15, 4450) + 12 + qChk[qi];
 
-      const idxArr = [v0, v1, v2, v3];
-      for (let k = 0; k < 4; k++) {
-        const vi = idxArr[k];
-        const r2 = (rxArr[vi] * rxArr[vi] + ryArr[vi] * ryArr[vi] + rzArr[vi] * rzArr[vi]) >> 14;
-        const vig = Math.max(0, 32 - r2);
-        vc[k] = clamp((baseShade * vig) >> 5, 1, 31);
-      }
+      let r2 = (rxArr[v0] * rxArr[v0] + ryArr[v0] * ryArr[v0] + rzArr[v0] * rzArr[v0]) >> 14;
+      vc[0] = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+      r2 = (rxArr[v1] * rxArr[v1] + ryArr[v1] * ryArr[v1] + rzArr[v1] * rzArr[v1]) >> 14;
+      vc[1] = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+      r2 = (rxArr[v2] * rxArr[v2] + ryArr[v2] * ryArr[v2] + rzArr[v2] * rzArr[v2]) >> 14;
+      vc[2] = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+      r2 = (rxArr[v3] * rxArr[v3] + ryArr[v3] * ryArr[v3] + rzArr[v3] * rzArr[v3]) >> 14;
+      vc[3] = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
 
-      this.drawGouraudTri(this.roomBg, sx[v0], sy[v0], vc[0], sx[v1], sy[v1], vc[1], sx[v2], sy[v2], vc[2]);
-      this.drawGouraudTri(this.roomBg, sx[v0], sy[v0], vc[0], sx[v2], sy[v2], vc[2], sx[v3], sy[v3], vc[3]);
+      this.drawRoomTri(v0, vc[0], v1, vc[1], v2, vc[2]);
+      this.drawRoomTri(v0, vc[0], v2, vc[2], v3, vc[3]);
     }
   }
 
@@ -746,6 +789,58 @@ export class Part11Morph {
     } else {
       this.renderTexturedSphere();
       this.sphereVbl++;
+    }
+  }
+
+  drawRoomTri(i0, c0, i1, c1, i2, c2) {
+    const sx = this.rmSx;
+    const sy = this.rmSy;
+    let x0 = sx[i0], y0 = sy[i0];
+    let x1 = sx[i1], y1 = sy[i1];
+    let x2 = sx[i2], y2 = sy[i2];
+    let t;
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = c0; c0 = c1; c1 = t; }
+    if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; t = c1; c1 = c2; c2 = t; }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = c0; c0 = c1; c1 = t; }
+    if (y0 === y2) return;
+
+    const dst = this.roomBg;
+    const yStart = y0 > 0 ? y0 : 0;
+    const yEnd = y2 < SRC_H - 1 ? y2 : SRC_H - 1;
+    const dy02 = y2 - y0;
+    const dy01 = y1 - y0;
+    const dy12 = y2 - y1;
+    const pal = this.pal11a;
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const xa = x0 + divTrunc((x2 - x0) * (y - y0), dy02);
+      const ca = c0 + divTrunc((c2 - c0) * (y - y0), dy02);
+
+      let xb, cb;
+      if (y < y1 && dy01 > 0) {
+        xb = x0 + divTrunc((x1 - x0) * (y - y0), dy01);
+        cb = c0 + divTrunc((c1 - c0) * (y - y0), dy01);
+      } else if (dy12 > 0) {
+        xb = x1 + divTrunc((x2 - x1) * (y - y1), dy12);
+        cb = c1 + divTrunc((c2 - c1) * (y - y1), dy12);
+      } else {
+        xb = x1;
+        cb = c1;
+      }
+
+      let lx = xa, rx = xb, lc = ca, rc = cb;
+      if (lx > rx) { t = lx; lx = rx; rx = t; t = lc; lc = rc; rc = t; }
+      if (rx < 0 || lx >= SRC_W) continue;
+
+      const span = rx - lx > 1 ? rx - lx : 1;
+      const cx0 = lx > 0 ? lx : 0;
+      const cx1 = rx < SRC_W - 1 ? rx : SRC_W - 1;
+      const rowBase = y * SRC_W;
+
+      for (let x = cx0; x <= cx1; x++) {
+        const ci = clamp(lc + divTrunc((rc - lc) * (x - lx), span), 1, 31);
+        dst[rowBase + x] = pal[ci];
+      }
     }
   }
 

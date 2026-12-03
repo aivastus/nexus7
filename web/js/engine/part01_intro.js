@@ -160,6 +160,10 @@ export class Part01Intro {
     }
 
     this.wordLetters = [];
+    this._sampleW = 0;
+    this._sampleByte = null;
+    this._sampleShift = null;
+    this._sampleSx = null;
     this._initCreditsScatter();
     this.reset();
   }
@@ -422,15 +426,38 @@ export class Part01Intro {
     const hasText = this.textDirtyMinY <= this.textDirtyMaxY;
     const txtMinY = this.textDirtyMinY;
     const txtMaxY = this.textDirtyMaxY;
-    const lineRgb = this.lineRgb;
-    const stepFp = ((SRC_W << 16) / (dstW || 1)) >>> 0;
     let cachedSy = -1;
+
+    // Precompute exact fixed-point horizontal sampling LUT per output width:
+    // unpacks ONLY the `dstW` sampled bitplane pixels (320 instead of 704 on iPad 2!)
+    // directly into `outFb` with zero intermediate `lineRgb` buffer.
+    if (this._sampleW !== dstW) {
+      this._sampleW = dstW;
+      const bArr = new Int16Array(dstW);
+      const sArr = new Uint8Array(dstW);
+      const xArr = new Int16Array(dstW);
+      const stepFp = ((SRC_W << 16) / (dstW || 1)) >>> 0;
+      let sxFp = 0;
+      for (let dx = 0; dx < dstW; dx++) {
+        const sx = sxFp >>> 16;
+        bArr[dx] = sx >>> 3;
+        sArr[dx] = 7 - (sx & 7);
+        xArr[dx] = sx;
+        sxFp = (sxFp + stepFp) >>> 0;
+      }
+      this._sampleByte = bArr;
+      this._sampleShift = sArr;
+      this._sampleSx = xArr;
+    }
+    const sampleByte = this._sampleByte;
+    const sampleShift = this._sampleShift;
+    const sampleSx = this._sampleSx;
 
     for (let dy = 0; dy < dstH; dy++) {
       const sy = ((dy * SRC_H) / dstH) | 0;
       const dstBase = (yOffset + dy) * width;
 
-      // Skip re-decoding the same 704px bitplane scanline when vertical scaling repeats `sy`!
+      // Skip re-decoding the same bitplane scanline when vertical scaling repeats `sy`!
       if (sy === cachedSy) {
         outFb.set(outFb.subarray(dstBase - width, dstBase), dstBase);
         continue;
@@ -438,48 +465,34 @@ export class Part01Intro {
       cachedSy = sy;
 
       const half0Row = sy * INTERLEAVED_STRIDE;
+      const half0P1 = half0Row + ROW_BYTES;
       const half1Row = HALF_BUF_BYTES + half0Row;
+      const half1P3 = half1Row + ROW_BYTES;
       const rowHasText = hasText && sy >= txtMinY && sy <= txtMaxY;
-      const txtBase = sy * SRC_W;
 
-      let x = 0;
       if (rowHasText) {
-        for (let bx = 0; bx < ROW_BYTES; bx++) {
-          const p0 = front[half0Row + bx];
-          const p1 = front[half0Row + ROW_BYTES + bx];
-          const p2 = front[half1Row + bx];
-          const p3 = front[half1Row + ROW_BYTES + bx];
-          for (let shift = 7; shift >= 0; shift--) {
-            const bgIdx =
-              ((p0 >>> shift) & 1) |
-              (((p1 >>> shift) & 1) << 1) |
-              (((p2 >>> shift) & 1) << 2) |
-              (((p3 >>> shift) & 1) << 3);
-            lineRgb[x] = pal[(overlay[txtBase + x] << 4) | bgIdx];
-            x++;
-          }
+        const txtBase = sy * SRC_W;
+        for (let dx = 0; dx < dstW; dx++) {
+          const bx = sampleByte[dx];
+          const sh = sampleShift[dx];
+          const bgIdx =
+            ((front[half0Row + bx] >>> sh) & 1) |
+            (((front[half0P1 + bx] >>> sh) & 1) << 1) |
+            (((front[half1Row + bx] >>> sh) & 1) << 2) |
+            (((front[half1P3 + bx] >>> sh) & 1) << 3);
+          outFb[dstBase + dx] = pal[(overlay[txtBase + sampleSx[dx]] << 4) | bgIdx];
         }
       } else {
-        for (let bx = 0; bx < ROW_BYTES; bx++) {
-          const p0 = front[half0Row + bx];
-          const p1 = front[half0Row + ROW_BYTES + bx];
-          const p2 = front[half1Row + bx];
-          const p3 = front[half1Row + ROW_BYTES + bx];
-          for (let shift = 7; shift >= 0; shift--) {
-            const bgIdx =
-              ((p0 >>> shift) & 1) |
-              (((p1 >>> shift) & 1) << 1) |
-              (((p2 >>> shift) & 1) << 2) |
-              (((p3 >>> shift) & 1) << 3);
-            lineRgb[x++] = pal[bgIdx];
-          }
+        for (let dx = 0; dx < dstW; dx++) {
+          const bx = sampleByte[dx];
+          const sh = sampleShift[dx];
+          const bgIdx =
+            ((front[half0Row + bx] >>> sh) & 1) |
+            (((front[half0P1 + bx] >>> sh) & 1) << 1) |
+            (((front[half1Row + bx] >>> sh) & 1) << 2) |
+            (((front[half1P3 + bx] >>> sh) & 1) << 3);
+          outFb[dstBase + dx] = pal[bgIdx];
         }
-      }
-
-      let sxFp = 0;
-      for (let dx = 0; dx < dstW; dx++) {
-        outFb[dstBase + dx] = lineRgb[sxFp >>> 16];
-        sxFp = (sxFp + stepFp) >>> 0;
       }
     }
   }

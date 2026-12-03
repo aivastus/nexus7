@@ -208,9 +208,12 @@ export class Part13Scroller {
     this.mask = new Uint8Array(FRAME_W * FRAME_H);
     this.fb96 = new Uint8Array(FRAME_W * FRAME_H);
     this.colVal = new Uint8Array(FRAME_W);
+    this.row95Abgr320 = new Uint32Array(320);
+    this.row95Abgr640 = new Uint32Array(640);
     this.nodesScratch = new Int32Array(MAX_PTS);
     this.sxScratch = new Int32Array(MAX_PTS);
     this.syScratch = new Int32Array(MAX_PTS);
+    this.dirty = true;
 
     this.reset();
   }
@@ -231,6 +234,7 @@ export class Part13Scroller {
     this.finished = false;
     this.mask.fill(0);
     this.fb96.fill(0);
+    this.dirty = false;
   }
 
   drawFilledPoly(ptsX, ptsY, n) {
@@ -334,11 +338,18 @@ export class Part13Scroller {
       slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);
     }
 
+    // Mark raster dirty so `render()` builds `mask` & `fb96` ONCE per drawn frame
+    // instead of repeating 33,792-pixel extrusion on every catch-up VBL!
+    this.dirty = true;
+  }
+
+  _rebuildFrame() {
+    this.dirty = false;
     // 3. Project & XOR-fill all active 3D contours onto 352×96 bitplane 5
     this.mask.fill(0);
     const sx = this.sxScratch;
     const sy = this.syScratch;
-    slotIdx = this.head;
+    let slotIdx = this.head;
     while (slotIdx !== this.tail) {
       const slot = this.slots[slotIdx];
       for (let ci = 0; ci < slot.numContours; ci++) {
@@ -386,9 +397,54 @@ export class Part13Scroller {
   }
 
   render(outFb, width, height) {
+    if (this.dirty) this._rebuildFrame();
     const pal = this.pal;
     const fb96 = this.fb96;
     const lastRow = (FRAME_H - 1) * FRAME_W;
+
+    if (width === 320 && height === 256) {
+      outFb.fill(BLACK_ABGR, 0, 96 * 320);
+      for (let sy = 0; sy < 96; sy++) {
+        const rowOff = sy * FRAME_W + 16;
+        const dstBase = (sy + 96) * 320;
+        for (let dx = 0; dx < 320; dx++) {
+          outFb[dstBase + dx] = pal[fb96[rowOff + dx]];
+        }
+      }
+      const r95 = this.row95Abgr320;
+      const lastOff = lastRow + 16;
+      for (let dx = 0; dx < 320; dx++) {
+        r95[dx] = pal[fb96[lastOff + dx] & 0x0F];
+      }
+      for (let sy = 192; sy < 256; sy++) {
+        outFb.set(r95, sy * 320);
+      }
+      return;
+    }
+
+    if (width === 640 && height === 256) {
+      outFb.fill(BLACK_ABGR, 0, 96 * 640);
+      for (let sy = 0; sy < 96; sy++) {
+        const rowOff = sy * FRAME_W + 16;
+        const dstBase = (sy + 96) * 640;
+        for (let sx = 0, d = dstBase; sx < 320; sx++, d += 2) {
+          const c = pal[fb96[rowOff + sx]];
+          outFb[d] = c;
+          outFb[d + 1] = c;
+        }
+      }
+      const r95 = this.row95Abgr640;
+      const lastOff = lastRow + 16;
+      for (let sx = 0, d = 0; sx < 320; sx++, d += 2) {
+        const c = pal[fb96[lastOff + sx] & 0x0F];
+        r95[d] = c;
+        r95[d + 1] = c;
+      }
+      for (let sy = 192; sy < 256; sy++) {
+        outFb.set(r95, sy * 640);
+      }
+      return;
+    }
 
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * 256) / height) | 0;
