@@ -15,6 +15,7 @@
  *   - Mouse cursor hides immediately whenever not moving.
  */
 
+import { packAbgr } from './engine/fixed.js';
 import { loadAllAssets } from './assets.js';
 import { DemoEngine, STAGE_MENU } from './engine/demo.js';
 import { WebAudioDriver } from './audio_driver.js';
@@ -29,6 +30,7 @@ var _raf = typeof requestAnimationFrame === 'function'
 
 var CANVAS_W = 640;
 var CANVAS_H = 256;
+var BLACK_PIXEL = packAbgr(0, 0, 0);
 var START_PAUSE_MS = 5000;
 var CURSOR_IDLE_HIDE_MS = 350;
 
@@ -175,7 +177,7 @@ export function bootNexus7Demo(options) {
   var ctx2d = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
   var imgData = ctx2d.createImageData(renderW, renderH);
   var fb32 = new Uint32Array(imgData.data.buffer);
-  fb32.fill(0xFF000000);
+  fb32.fill(BLACK_PIXEL);
   ctx2d.putImageData(imgData, 0, 0);
 
   function setRenderWidth(newW) {
@@ -504,7 +506,7 @@ export function bootNexus7Demo(options) {
       starting = true;
 
       overlay.classList.add('hidden');
-      fb32.fill(0xFF000000);
+      fb32.fill(BLACK_PIXEL);
       presentFrame();
       hideCursorNow();
 

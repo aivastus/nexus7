@@ -61,7 +61,7 @@ import {
 const SRC_W = 320;
 const HIRES_W = 640;
 const SRC_H = 256;
-const BLACK_ABGR = 0xFF000000;
+const BLACK_ABGR = packAbgr(0, 0, 0);
 const ALPHA = 'abcdefghijklmnopqrstuvwxyz.7';
 
 /** Exact edge selection table from `15_part @ 0x02b0..0x02df`. */

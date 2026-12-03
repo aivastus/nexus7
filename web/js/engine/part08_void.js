@@ -36,7 +36,7 @@
  *      mind"*) materialize in lockstep with the beats.
  */
 
-import { packAbgr, divTrunc, readU16LE, readU32LE } from './fixed.js';
+import { packAbgr, abgrR, abgrG, abgrB, divTrunc, readU16LE, readU32LE } from './fixed.js';
 
 export const SRC_W = 320;
 export const HIRES_W = 640;
@@ -77,9 +77,9 @@ const CAP_COL2 = packAbgr(0x8F, 0x8F, 0x8F);
 function fadeFromWhiteAbgr(targetAbgr, step) {
   if (step >= 16) return targetAbgr;
   const inv = 16 - step;
-  const r = (255 * inv + (targetAbgr & 0xFF) * step) >>> 4;
-  const g = (255 * inv + ((targetAbgr >>> 8) & 0xFF) * step) >>> 4;
-  const b = (255 * inv + ((targetAbgr >>> 16) & 0xFF) * step) >>> 4;
+  const r = (255 * inv + abgrR(targetAbgr) * step) >>> 4;
+  const g = (255 * inv + abgrG(targetAbgr) * step) >>> 4;
+  const b = (255 * inv + abgrB(targetAbgr) * step) >>> 4;
   return packAbgr(r, g, b);
 }
 

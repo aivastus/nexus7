@@ -182,13 +182,26 @@ export function cosQ8(angle) {
   return SIN_LUT[(angle & SIN_MASK) + 512];
 }
 
-/** Packs 8-bit `(r, g, b)` into little-endian Canvas2D `Uint32Array` (`0xAABBGGRR`). */
+/** True on big-endian hosts (e.g. PowerPC AmigaOS 4 / MorphOS Wayfarer & OWB). */
+export const IS_BIG_ENDIAN =
+  (new Uint8Array(new Uint32Array([0x01020304]).buffer))[0] === 0x01;
+
+/**
+ * Packs 8-bit `(r, g, b)` into native host-endian Canvas2D `Uint32Array` pixel
+ * (`0xAABBGGRR` on little-endian x86/ARM, `0xRRGGBBAA` on big-endian PowerPC).
+ */
 export function packAbgr(r, g, b) {
+  if (IS_BIG_ENDIAN) {
+    return (((r & 0xFF) << 24) | ((g & 0xFF) << 16) | ((b & 0xFF) << 8) | 0xFF) >>> 0;
+  }
   return (0xFF000000 | ((b & 0xFF) << 16) | ((g & 0xFF) << 8) | (r & 0xFF)) >>> 0;
 }
 
-/** Converts a `0xFFRRGGBB` (or `0x00RRGGBB`) word into little-endian `0xAABBGGRR`. */
+/** Converts a `0xFFRRGGBB` (or `0x00RRGGBB`) word into native Canvas2D pixel order. */
 export function xrgbToAbgr(xrgb) {
+  if (IS_BIG_ENDIAN) {
+    return (((xrgb & 0x00FFFFFF) << 8) | 0xFF) >>> 0;
+  }
   return (
     0xFF000000 |
     ((xrgb & 0xFF) << 16) |
@@ -197,10 +210,10 @@ export function xrgbToAbgr(xrgb) {
   ) >>> 0;
 }
 
-/** Extracts `(r, g, b)` components from a packed `0xAABBGGRR` pixel. */
-export function abgrR(c) { return c & 0xFF; }
-export function abgrG(c) { return (c >>> 8) & 0xFF; }
-export function abgrB(c) { return (c >>> 16) & 0xFF; }
+/** Extracts `(r, g, b)` components from a packed native Canvas2D pixel. */
+export function abgrR(c) { return IS_BIG_ENDIAN ? ((c >>> 24) & 0xFF) : (c & 0xFF); }
+export function abgrG(c) { return IS_BIG_ENDIAN ? ((c >>> 16) & 0xFF) : ((c >>> 8) & 0xFF); }
+export function abgrB(c) { return IS_BIG_ENDIAN ? ((c >>> 8) & 0xFF) : ((c >>> 16) & 0xFF); }
 
 /** Signed integer truncating division matching 68020 `divs` / Zig `@divTrunc`. */
 export function divTrunc(a, b) {

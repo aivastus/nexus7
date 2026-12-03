@@ -43,7 +43,7 @@
  * lead-in matching stock 14 MHz A1200 timing past `$24:00`!
  */
 
-import { sinQ8, cosQ8, divTrunc, readU16LE, readI16LE, readAbgrPalette } from './fixed.js';
+import { sinQ8, cosQ8, packAbgr, divTrunc, readU16LE, readI16LE, readAbgrPalette } from './fixed.js';
 
 const FRAME_W = 352;
 const FRAME_H = 96;
@@ -52,7 +52,7 @@ const MAX_GLYPHS = 30;
 const MAX_CONTOURS = 4;
 const MAX_PTS = 24;
 const MAX_SLOTS = 16;
-const BLACK_ABGR = 0xFF000000;
+const BLACK_ABGR = packAbgr(0, 0, 0);
 
 function sByte(byteOff) {
   return sinQ8((byteOff & 0x0FFF) >> 1);

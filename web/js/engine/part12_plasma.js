@@ -61,7 +61,7 @@ const SEED_A4 = 0x1029FEFF >>> 0;
 const SEED_A5 = 0xE803FE23 >>> 0;
 const SEED_A6 = 0x03021731 >>> 0;
 
-const BLACK_ABGR = 0xFF000000;
+const BLACK_ABGR = packAbgr(0, 0, 0);
 const SPR_COL1 = packAbgr(0xEE, 0xEE, 0xEE);
 const SPR_COL2 = packAbgr(0x88, 0x88, 0x88);
 

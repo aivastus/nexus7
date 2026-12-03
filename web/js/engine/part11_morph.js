@@ -69,7 +69,7 @@ const SRC_H = 256;
 const MAX_ROOM_VERTS = 256;
 const MAX_ROOM_QUADS = 256;
 const MAX_NODES_WORDS = 256; // 512 bytes covers all lamp nodes + 40 verts
-const BLACK_ABGR = 0xFF000000;
+const BLACK_ABGR = packAbgr(0, 0, 0);
 
 /** Exact 3 scenes from `10c_part @ 0x034e`, `0x039e`, and `0x0422`. */
 const SCENES = [

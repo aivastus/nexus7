@@ -37,7 +37,7 @@
  */
 
 import {
-  packAbgr, clamp, divTrunc,
+  packAbgr, abgrR, abgrG, abgrB, clamp, divTrunc,
   readU16LE, readI16BE, readU32LE, readU32BE,
 } from './fixed.js';
 
@@ -104,9 +104,9 @@ function blendRgbToAbgr(fromRgb, toRgb, alpha128) {
 function blendAbgrToRgb(fromAbgr, toRgb, alpha128) {
   const a = alpha128 > 128 ? 128 : alpha128;
   const inv = 128 - a;
-  const r0 = fromAbgr & 0xFF;
-  const g0 = (fromAbgr >>> 8) & 0xFF;
-  const b0 = (fromAbgr >>> 16) & 0xFF;
+  const r0 = abgrR(fromAbgr);
+  const g0 = abgrG(fromAbgr);
+  const b0 = abgrB(fromAbgr);
   const r1 = (toRgb >>> 16) & 0xFF;
   const g1 = (toRgb >>> 8) & 0xFF;
   const b1 = toRgb & 0xFF;
