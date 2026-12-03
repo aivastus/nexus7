@@ -401,56 +401,24 @@ export function bootNexus7Demo(options) {
     }
 
     var slowFrames = 0;
-    var lastRafMs = 0;
-    var vblAccumMs = 0;
 
     function renderLoop() {
       rafId = requestAnimationFrame(renderLoop);
-      if (!started || engine.paused) {
-        lastRafMs = 0;
-        return;
+      if (!started || engine.paused) return;
+
+      // Flush hardware-clock-locked VBLs when running on AudioBuffer fallback
+      audio.pollVbls();
+
+      if (vblQueue.length === 0) return;
+
+      if (vblQueue.length > 12) {
+        vblQueue.splice(0, vblQueue.length - 4);
       }
-
-      var now = nowMs();
-      var dt = lastRafMs > 0 ? Math.min(100, now - lastRafMs) : 20;
-      lastRafMs = now;
-
-      if (vblQueue.length === 0) {
-        vblAccumMs = 0;
-        return;
-      }
-
-      var steps = 0;
-      if (audio.mode === 'worklet') {
-        // AudioWorklet emits VBLs individually at exact 50 Hz — drain cleanly
-        if (vblQueue.length > 12) {
-          vblQueue.splice(0, vblQueue.length - 4);
-        }
-        steps = vblQueue.length;
-      } else {
-        // ScriptProcessorNode(4096) delivers 4–5 VBLs every ~93 ms.
-        // Pace them out smoothly at 1 VBL per 20 ms (50 Hz) instead of
-        // dumping all 5 at once (which would look like a 10 fps slideshow).
-        if (vblQueue.length > 16) {
-          vblQueue.splice(0, vblQueue.length - 6);
-        }
-        vblAccumMs += dt;
-        while (vblAccumMs >= 19.5 && steps < vblQueue.length && steps < 3) {
-          vblAccumMs -= 20;
-          steps++;
-        }
-        // Catch up gently if queue stays deeper than one 93 ms audio chunk
-        if (steps === 0 && vblQueue.length >= 6) {
-          steps = 1;
-          vblAccumMs = 0;
-        }
-        if (steps === 0) return;
-      }
-
+      var steps = vblQueue.length;
       for (var i = 0; i < steps; i++) {
         engine.stepVbl(vblQueue[i]);
       }
-      vblQueue.splice(0, steps);
+      vblQueue.length = 0;
 
       var r0 = nowMs();
       engine.render(fb32, renderW, renderH);
@@ -459,7 +427,7 @@ export function bootNexus7Demo(options) {
 
       // Adaptive low-CPU guard (never triggers on modern devices where rMs < 3 ms):
       // if a slow legacy CPU (e.g. 2011 iPad 2 A5) takes > 28 ms to render 640×256,
-      // drop to 320×256 (2× faster pixel blit) while staying smoothly paced.
+      // drop to 320×256 (2× faster pixel blit) while audio plays smoothly off-thread.
       if (rMs > 28 && renderW > 320) {
         slowFrames++;
         if (slowFrames >= 3) {
@@ -484,7 +452,7 @@ export function bootNexus7Demo(options) {
 
       var t0 = nowMs();
       vblQueue.length = 0;
-      var audioInitPromise = audio.start(0, 0, true);
+      var audioInitPromise = audio.start(0, 0, true, START_PAUSE_MS / 1000);
       enterBestFullscreen();
 
       audioInitPromise.then(function () {
@@ -492,7 +460,9 @@ export function bootNexus7Demo(options) {
         var waitMs = Math.max(0, START_PAUSE_MS - (nowMs() - t0));
         setTimeout(function () {
           vblQueue.length = 0;
-          audio.setPaused(false);
+          if (audio.mode === 'worklet') {
+            audio.setPaused(false);
+          }
           started = true;
           engine.render(fb32, renderW, renderH);
           presentFrame();

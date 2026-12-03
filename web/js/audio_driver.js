@@ -2,22 +2,26 @@
  * Nexus 7 — Web Audio Driver (`WebAudioDriver`)
  *
  * Drives the 4-channel Paula ProTracker player (`ModPlayer`) via:
- *   1. **Primary**: `AudioWorkletNode` instantiated from an inline `Blob` URL
- *      (works identically in modular dev mode AND inside the single-file JS
- *      bundle, running on the dedicated real-time audio rendering thread).
- *   2. **Fallback**: `ScriptProcessorNode` (automatically used on `file://`
- *      origins and older browsers down to iOS 9 Safari `webkitAudioContext`).
- *
- * Emits exact 50 Hz PAL VBL `syncWord` ticks (`(songPos << 8) | row`) back to
- * the main thread so visuals lock sample-accurately to the ProTracker clock
- * with zero drift.
+ *   1. **Primary (Modern HTTPS / localhost)**: `AudioWorkletNode` instantiated
+ *      from an inline `Blob` URL running on the dedicated real-time audio thread.
+ *   2. **Fallback (iOS 9–14 Safari & `file://` origins)**: Lookahead
+ *      `AudioBufferSourceNode` scheduler queueing 0.5 s stereo chunks ~1.5 s
+ *      ahead into native C++ CoreAudio / OS mixer threads. Because audio plays
+ *      off the main thread in native hardware buffers, music stays 100% crisp
+ *      and crackle-free even on a 2011 iPad 2 (iOS 9.3.5) when heavy 3D frames
+ *      take > 25 ms — while `pollVbls()` locks visuals to `ctx.currentTime` at
+ *      exact 50.000 Hz!
  */
 
-import { ModPlayer, buildModPlayerWorkletCode } from './engine/mod_player.js';
+import { ModPlayer, PAL_VBL_HZ, buildModPlayerWorkletCode } from './engine/mod_player.js';
 
 var _G = typeof globalThis !== 'undefined'
   ? globalThis
   : (typeof window !== 'undefined' ? window : self);
+
+var CHUNK_VBLS = 25;         // 0.50 s per pre-rendered AudioBuffer (exact 25 PAL VBLs)
+var LOOKAHEAD_SEC = 1.5;     // Keep 1.5 s of native audio queued ahead of ctx.currentTime
+var VBL_PERIOD_SEC = 1.0 / PAL_VBL_HZ;
 
 function asPromise(maybeThenable) {
   if (maybeThenable && typeof maybeThenable.then === 'function') {
@@ -37,17 +41,21 @@ export class WebAudioDriver {
     this.ctx = null;
     this.gainNode = null;
     this.workletNode = null;
-    this.scriptNode = null;
     this.fallbackPlayer = null;
-    this.mode = 'idle'; // 'worklet' | 'script' | 'idle'
+    this.mode = 'idle'; // 'worklet' | 'buffer' | 'idle'
     this.paused = false;
     this.muted = false;
     this._blobUrl = null;
+
+    // Lookahead AudioBufferSourceNode scheduler state (iOS 9 / file:// fallback)
+    this._activeSources = [];
+    this._vblTimeline = [];
+    this._nextChunkTime = 0;
+    this._schedTimer = 0;
   }
 
   /**
-   * Unlocks the browser `AudioContext` synchronously inside a user gesture so
-   * playback can safely begin after a pre-roll pause (e.g. 5 seconds of black).
+   * Unlocks the browser `AudioContext` synchronously inside a user gesture.
    * Safe on legacy iOS 9 `webkitAudioContext` where `resume()` may return void.
    */
   unlock() {
@@ -81,16 +89,18 @@ export class WebAudioDriver {
   }
 
   /**
-   * Initializes Web Audio inside a user gesture, optionally starting in silent
-   * paused mode so iOS Safari stays unlocked during a pre-roll pause.
+   * Initializes Web Audio inside a user gesture.
    * @param {number} [pos=0] - Initial song order position.
    * @param {number} [row=0] - Initial pattern row.
-   * @param {boolean} [startPaused=false] - Keep audio output silent until `setPaused(false)`.
+   * @param {boolean} [startPaused=false] - Keep audio silent until `setPaused(false)` (worklet)
+   *   or start after `delaySec` seconds directly on the hardware clock (buffer fallback).
+   * @param {number} [delaySec=0] - Optional hardware-timed pre-roll delay in seconds.
    */
-  start(pos, row, startPaused) {
+  start(pos, row, startPaused, delaySec) {
     if (pos === undefined) pos = 0;
     if (row === undefined) row = 0;
     if (startPaused === undefined) startPaused = false;
+    if (delaySec === undefined) delaySec = 0;
 
     var self = this;
     var unlockPromise = this.unlock();
@@ -102,13 +112,13 @@ export class WebAudioDriver {
       return unlockPromise;
     }
 
-    // Legacy / file:// path (including iOS 9 Safari): attach ScriptProcessorNode
-    // SYNCHRONOUSLY inside the user tap gesture (not deferred into `.then()`),
-    // which is required for iOS 9 WebKit to keep Web Audio unmuted and running.
+    // Legacy / file:// path (including iOS 9 Safari): schedule native AudioBuffers
+    // SYNCHRONOUSLY inside the user tap gesture so CoreAudio hardware plays with
+    // zero crackles even on a 2011 iPad 2!
     if (!this.ctx || !this.ctx.audioWorklet || typeof Blob === 'undefined' || typeof URL === 'undefined') {
       if (this.ctx) {
-        this._initScriptProcessor(pos, row);
-        this.mode = 'script';
+        this._initBufferScheduler(pos, row, delaySec);
+        this.mode = 'buffer';
       }
       return unlockPromise;
     }
@@ -118,9 +128,9 @@ export class WebAudioDriver {
       return self._initWorklet(pos, row, self.paused).then(function () {
         self.mode = 'worklet';
       }, function (err) {
-        console.warn('[Nexus7] AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
-        self._initScriptProcessor(pos, row);
-        self.mode = 'script';
+        console.warn('[Nexus7] AudioWorklet unavailable, falling back to AudioBuffer scheduler:', err);
+        self._initBufferScheduler(pos, row, delaySec);
+        self.mode = 'buffer';
       });
     });
   }
@@ -160,31 +170,107 @@ export class WebAudioDriver {
     });
   }
 
-  _initScriptProcessor(pos, row) {
+  _initBufferScheduler(pos, row, delaySec) {
     var self = this;
     var player = new ModPlayer(this.modBytes, this.ctx.sampleRate);
     player.seek(pos, row);
     this.fallbackPlayer = player;
+    this._clearScheduledBuffers();
 
-    // 4096-frame buffer (~93 ms at 44.1 kHz) with 1 input channel avoids the
-    // iOS 9 WebKit 0-input ScriptProcessor stall and prevents audio underruns
-    // on older mobile CPUs (e.g. iPad 2 A5).
-    var createProc = this.ctx.createScriptProcessor || this.ctx.createJavaScriptNode;
-    var node = createProc.call(this.ctx, 4096, 1, 2);
-    node.onaudioprocess = function (ev) {
-      var outL = ev.outputBuffer.getChannelData(0);
-      var outR = ev.outputBuffer.getChannelData(1);
-      if (self.paused) {
-        for (var i = 0; i < outL.length; i++) {
-          outL[i] = 0;
-          outR[i] = 0;
-        }
-        return;
-      }
-      player.renderStereoF32(outL, outR, self.onVbl);
-    };
-    node.connect(this.gainNode);
-    this.scriptNode = node;
+    // Schedule first audio chunk directly at `currentTime + delaySec` inside the
+    // tap gesture so iOS 9 Safari locks in the hardware audio session immediately!
+    this.paused = false;
+    this._nextChunkTime = this.ctx.currentTime + Math.max(0.05, delaySec || 0);
+    this._pumpBufferQueue();
+
+    if (this._schedTimer) clearInterval(this._schedTimer);
+    this._schedTimer = setInterval(function () {
+      self._pumpBufferQueue();
+    }, 200);
+  }
+
+  _clearScheduledBuffers() {
+    for (var i = 0; i < this._activeSources.length; i++) {
+      try {
+        if (typeof this._activeSources[i].stop === 'function') this._activeSources[i].stop(0);
+        this._activeSources[i].disconnect();
+      } catch (_) {}
+    }
+    this._activeSources.length = 0;
+    this._vblTimeline.length = 0;
+  }
+
+  _pumpBufferQueue() {
+    if (this.mode !== 'buffer' && !this.fallbackPlayer) return;
+    if (!this.ctx || !this.fallbackPlayer || this.paused) return;
+
+    var now = this.ctx.currentTime;
+    // Recover cleanly if tab was backgrounded
+    if (this._nextChunkTime < now - 0.1) {
+      this._nextChunkTime = now + 0.05;
+    }
+
+    var player = this.fallbackPlayer;
+    var chunkFrames = player.samplesPerTick * CHUNK_VBLS;
+    var chunkDur = chunkFrames / this.ctx.sampleRate;
+    var targetHorizon = now + LOOKAHEAD_SEC;
+    // Always schedule 1 chunk immediately on initial pre-roll so iOS 9 locks
+    // the hardware audio session synchronously inside the tap gesture.
+    if (this._activeSources.length === 0 && targetHorizon <= this._nextChunkTime) {
+      targetHorizon = this._nextChunkTime + 0.01;
+    }
+
+    // Limit to at most 2 chunks per pump call so scheduling stays snappy (~15 ms)
+    var built = 0;
+    while (this._nextChunkTime < targetHorizon && built < 2) {
+      var chunkStart = this._nextChunkTime;
+      var audioBuf = this.ctx.createBuffer(2, chunkFrames, this.ctx.sampleRate);
+      var outL = audioBuf.getChannelData(0);
+      var outR = audioBuf.getChannelData(1);
+
+      var vblIdx = 0;
+      var timeline = this._vblTimeline;
+      player.renderStereoF32(outL, outR, function (sw) {
+        timeline.push({ time: chunkStart + vblIdx * VBL_PERIOD_SEC, sw: sw });
+        vblIdx++;
+      });
+
+      var src = this.ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(this.gainNode);
+      var self = this;
+      src.onended = function () {
+        var idx = self._activeSources.indexOf(src);
+        if (idx >= 0) self._activeSources.splice(idx, 1);
+      };
+      if (typeof src.start === 'function') src.start(chunkStart);
+      else if (typeof src.noteOn === 'function') src.noteOn(chunkStart);
+      this._activeSources.push(src);
+
+      this._nextChunkTime = chunkStart + chunkDur;
+      built++;
+    }
+  }
+
+  /**
+   * Flushes any scheduled VBL ticks whose hardware `AudioContext.currentTime`
+   * has arrived (no-op in `AudioWorklet` mode where ticks arrive via port).
+   */
+  pollVbls() {
+    if (this.mode !== 'buffer' || !this.ctx || this.paused) return;
+    var now = this.ctx.currentTime;
+    var tl = this._vblTimeline;
+    var flushed = 0;
+    while (flushed < tl.length && tl[flushed].time <= now) {
+      this.onVbl(tl[flushed].sw);
+      flushed++;
+    }
+    if (flushed > 0) {
+      tl.splice(0, flushed);
+    }
+    if (this._nextChunkTime < now + LOOKAHEAD_SEC) {
+      this._pumpBufferQueue();
+    }
   }
 
   seek(pos, row) {
@@ -192,7 +278,12 @@ export class WebAudioDriver {
     if (this.workletNode) {
       this.workletNode.port.postMessage({ type: 'seek', pos: pos, row: row });
     } else if (this.fallbackPlayer) {
+      this._clearScheduledBuffers();
       this.fallbackPlayer.seek(pos, row);
+      if (!this.paused && this.ctx) {
+        this._nextChunkTime = this.ctx.currentTime + 0.05;
+        this._pumpBufferQueue();
+      }
     }
   }
 
@@ -200,6 +291,13 @@ export class WebAudioDriver {
     this.paused = !!paused;
     if (this.workletNode) {
       this.workletNode.port.postMessage({ type: 'pause', paused: this.paused });
+    } else if (this.fallbackPlayer && this.ctx) {
+      if (this.paused) {
+        this._clearScheduledBuffers();
+      } else {
+        this._nextChunkTime = this.ctx.currentTime + 0.05;
+        this._pumpBufferQueue();
+      }
     }
     if (this.ctx) {
       if (this.paused && this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
@@ -224,13 +322,14 @@ export class WebAudioDriver {
   }
 
   dispose() {
+    if (this._schedTimer) {
+      clearInterval(this._schedTimer);
+      this._schedTimer = 0;
+    }
+    this._clearScheduledBuffers();
     if (this.workletNode) {
       this.workletNode.disconnect();
       this.workletNode = null;
-    }
-    if (this.scriptNode) {
-      this.scriptNode.disconnect();
-      this.scriptNode = null;
     }
     if (this._blobUrl) {
       URL.revokeObjectURL(this._blobUrl);
