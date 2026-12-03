@@ -60,6 +60,10 @@ import {
 
 const SRC_W = 320;
 const HIRES_W = 640;
+const WIDE_LO_W = 424; // 52 left + 320 center + 52 right (exact PAL 16:9 LoRes)
+const WIDE_HIRES_W = 848; // 104 left + 640 center + 104 right (exact PAL 16:9 HIRES)
+const WIDE_PAD_LO = 52;
+const WIDE_PAD_HIRES = 104;
 const SRC_H = 256;
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const ALPHA = 'abcdefghijklmnopqrstuvwxyz.7';
@@ -145,7 +149,7 @@ function nextRand16(state) {
 
 const POLY_NODES = new Int32Array(16);
 
-function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
+function fillPolyXorW(dst, strideW, ptsX, ptsY, n, maskBit) {
   if (n < 3) return;
   let minY = SRC_H;
   let maxY = -1;
@@ -181,10 +185,10 @@ function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
       }
       nodes[b] = key;
     }
-    const rowBase = y * SRC_W;
+    const rowBase = y * strideW;
     for (let k = 0; k + 1 < nc; k += 2) {
       const x0 = Math.max(0, nodes[k]);
-      const x1 = Math.min(SRC_W - 1, nodes[k + 1]);
+      const x1 = Math.min(strideW - 1, nodes[k + 1]);
       for (let x = x0; x <= x1; x++) {
         dst[rowBase + x] ^= maskBit;
       }
@@ -192,10 +196,15 @@ function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
   }
 }
 
+function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
+  fillPolyXorW(dst, SRC_W, ptsX, ptsY, n, maskBit);
+}
+
 const BEAM_EDGE_STRIDE = 324; // >= SRC_W + 1 and multiple of 4 for fast Uint32Array zero-fill
+const WIDE_EDGE_STRIDE = 428; // >= WIDE_LO_W + 1 and multiple of 4 for fast Uint32Array zero-fill
 
 /** Scanline XOR-edge differential fill (2 byte writes per scanline vs ~150 pixel XORs!). */
-function fillPolyXorEdge(edgeBuf, ptsX, ptsY, n, maskBit) {
+function fillPolyXorEdgeW(edgeBuf, strideW, maxW, ptsX, ptsY, n, maskBit) {
   if (n < 3) return;
   let minY = SRC_H;
   let maxY = -1;
@@ -231,10 +240,10 @@ function fillPolyXorEdge(edgeBuf, ptsX, ptsY, n, maskBit) {
       }
       nodes[b] = key;
     }
-    const eRow = y * BEAM_EDGE_STRIDE;
+    const eRow = y * strideW;
     for (let k = 0; k + 1 < nc; k += 2) {
       const x0 = nodes[k] > 0 ? nodes[k] : 0;
-      const x1 = nodes[k + 1] < SRC_W - 1 ? nodes[k + 1] : SRC_W - 1;
+      const x1 = nodes[k + 1] < maxW - 1 ? nodes[k + 1] : maxW - 1;
       if (x0 <= x1) {
         edgeBuf[eRow + x0] ^= maskBit;
         edgeBuf[eRow + x1 + 1] ^= maskBit;
@@ -243,7 +252,11 @@ function fillPolyXorEdge(edgeBuf, ptsX, ptsY, n, maskBit) {
   }
 }
 
-function fillPolyColor(dst, ptsX, ptsY, n, color) {
+function fillPolyXorEdge(edgeBuf, ptsX, ptsY, n, maskBit) {
+  fillPolyXorEdgeW(edgeBuf, BEAM_EDGE_STRIDE, SRC_W, ptsX, ptsY, n, maskBit);
+}
+
+function fillPolyColorW(dst, strideW, ptsX, ptsY, n, color) {
   if (n < 3) return;
   let minY = SRC_H;
   let maxY = -1;
@@ -279,15 +292,19 @@ function fillPolyColor(dst, ptsX, ptsY, n, color) {
       }
       nodes[b] = key;
     }
-    const rowBase = y * SRC_W;
+    const rowBase = y * strideW;
     for (let k = 0; k + 1 < nc; k += 2) {
       const x0 = Math.max(0, nodes[k]);
-      const x1 = Math.min(SRC_W - 1, nodes[k + 1]);
+      const x1 = Math.min(strideW - 1, nodes[k + 1]);
       if (x0 <= x1) {
         dst.fill(color, rowBase + x0, rowBase + x1 + 1);
       }
     }
   }
+}
+
+function fillPolyColor(dst, ptsX, ptsY, n, color) {
+  fillPolyColorW(dst, SRC_W, ptsX, ptsY, n, color);
 }
 
 function fadeFromWhiteAbgr(target, step) {
@@ -425,9 +442,75 @@ export class Part14End {
     this.abQy = new Int32Array(15 * 4);
     this.abBit = new Uint8Array(15);
     this.beamDirty = false;
+    this.wideBeamDirty = false;
+    this.wideFlyDirty = false;
+
+    // Lazy 16:9 widescreen (`424×256` LoRes / `848×256` HIRES) buffers — allocated only on
+    // widescreen displays so 4:3 legacy devices (iPad 2) pay zero memory or boot cost!
+    this.wideStarburst = null;
+    this.wideTriShifted = null;
+    this.wideBeamXorEdge = null;
+    this.wideBeamXorEdge32 = null;
+    this.wideFlyCanvas = null;
 
     this.prng = new Uint16Array(initPrng);
     this.reset();
+  }
+
+  /** Lazily builds exact 16:9 starburst (`424×256`, center `x = 212`) + centered triangle mask. */
+  _ensureWideBuffers() {
+    if (this.wideStarburst) return;
+    this.wideStarburst = [];
+    for (let sbi = 0; sbi < 8; sbi++) this.wideStarburst.push(new Uint8Array(WIDE_LO_W * SRC_H));
+
+    // Exact same PRNG seed (`$fdf6, $feff, $e803, $fe23`) and 240 wedges per frame as 4:3 —
+    // original wedges already reach radius 374px, filling the 16:9 wings seamlessly!
+    const initPrng = new Uint16Array([0xFDF6, 0xFEFF, 0xE803, 0xFE23]);
+    const px4 = new Int32Array(4);
+    const py4 = new Int32Array(4);
+    const cx = 160 + WIDE_PAD_LO; // 212
+
+    for (let fr = 0; fr < 8; fr++) {
+      const dst = this.wideStarburst[fr];
+      for (let w = 0; w < 240; w++) {
+        const ang0Byte = nextRand16(initPrng) & 0x0FFE;
+        const ang0Idx = ang0Byte >> 1;
+        const r0 = nextRand16(initPrng) % 200;
+        const s0 = sinQ8(ang0Idx);
+        const c0 = cosQ8(ang0Idx);
+
+        const x0 = cx + ((s0 * r0) >> 8);
+        const y0 = 128 + ((c0 * r0) >> 8);
+        const x1 = cx + divTrunc(s0 * r0, 136);
+        const y1 = 128 + divTrunc(c0 * r0, 136);
+
+        const ang1Idx = ((ang0Byte + 0x24) & 0x0FFE) >> 1;
+        const s1 = sinQ8(ang1Idx);
+        const c1 = cosQ8(ang1Idx);
+
+        const x2 = cx + ((s1 * r0) >> 8);
+        const y2 = 128 + ((c1 * r0) >> 8);
+        const x3 = cx + divTrunc(s1 * r0, 136);
+        const y3 = 128 + divTrunc(c1 * r0, 136);
+
+        px4[0] = x0; px4[1] = x1; px4[2] = x3; px4[3] = x2;
+        py4[0] = y0; py4[1] = y1; py4[2] = y3; py4[3] = y2;
+        fillPolyXorW(dst, WIDE_LO_W, px4, py4, 4, 1);
+      }
+    }
+
+    this.wideTriShifted = new Uint8Array(WIDE_LO_W * SRC_H);
+    for (let sy = 0; sy < SRC_H; sy++) {
+      const srcOff = sy * SRC_W;
+      const dstOff = sy * WIDE_LO_W + WIDE_PAD_LO;
+      for (let sx = 0; sx < SRC_W; sx++) {
+        this.wideTriShifted[dstOff + sx] = this.triMaskShifted[srcOff + sx];
+      }
+    }
+
+    this.wideBeamXorEdge = new Uint8Array(SRC_H * WIDE_EDGE_STRIDE);
+    this.wideBeamXorEdge32 = new Uint32Array(this.wideBeamXorEdge.buffer);
+    this.wideBeamDirty = true;
   }
 
   drawTextLine(line, baseY) {
@@ -477,8 +560,10 @@ export class Part14End {
       this.beams.push({ life: 0, planeBit: 1, edge: 0, t0: 0, age: 0 });
     }
     this.beamXorEdge32.fill(0);
+    if (this.wideBeamXorEdge32) this.wideBeamXorEdge32.fill(0);
     this.abCount = 0;
     this.beamDirty = false;
+    this.wideBeamDirty = false;
     this.resetFly();
   }
 
@@ -490,8 +575,10 @@ export class Part14End {
     this.flyPal.fill(BLACK_ABGR);
     for (let i = 1; i < 8; i++) this.flyPal[i] = this.flyRamp[20];
     this.flyCanvas.fill(BLACK_ABGR);
+    if (this.wideFlyCanvas) this.wideFlyCanvas.fill(BLACK_ABGR);
     this.flyVisCount = 0;
     this.flyDirty = false;
+    this.wideFlyDirty = false;
   }
 
   stepFlyVbl() {
@@ -580,6 +667,7 @@ export class Part14End {
     // Defer 320×256 polygon rasterization to `renderFly()` so catch-up VBLs cost <0.02 ms!
     this.flyVisCount = visCount;
     this.flyDirty = true;
+    this.wideFlyDirty = true;
 
     if (this.flyZ < 0x0C80) {
       this.flyA0 += 5;
@@ -590,6 +678,51 @@ export class Part14End {
   }
 
   renderFly(outFb, width, height) {
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) — unclipped 3D tumble!
+    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
+      if (!this.wideFlyCanvas) {
+        this.wideFlyCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+        this.wideFlyDirty = true;
+      }
+      if (this.wideFlyDirty) {
+        this.wideFlyDirty = false;
+        const direct424 = width === WIDE_LO_W;
+        const dstBuf = direct424 ? outFb : this.wideFlyCanvas;
+        dstBuf.fill(BLACK_ABGR);
+        const px = this.flyPx;
+        const py = this.flyPy;
+        const fx = this.flyFx;
+        const fy = this.flyFy;
+        const visIdx = this.flyVisIdx;
+        const visCount = this.flyVisCount;
+        for (let i = 0; i < visCount; i++) {
+          const face = FLY_FACES[visIdx[i]];
+          const n = face.verts.length;
+          for (let k = 0; k < n; k++) {
+            fx[k] = px[face.verts[k]] + WIDE_PAD_LO;
+            fy[k] = py[face.verts[k]];
+          }
+          fillPolyColorW(dstBuf, WIDE_LO_W, fx, fy, n, this.flyPal[face.col]);
+        }
+        if (direct424) return;
+      }
+      const wCanvas = this.wideFlyCanvas;
+      if (width === WIDE_LO_W) {
+        outFb.set(wCanvas);
+        return;
+      }
+      for (let y = 0; y < SRC_H; y++) {
+        const srcBase = y * WIDE_LO_W;
+        const dstBase = y * WIDE_HIRES_W;
+        for (let sx = 0, d = dstBase; sx < WIDE_LO_W; sx++, d += 2) {
+          const c = wCanvas[srcBase + sx];
+          outFb[d] = c;
+          outFb[d + 1] = c;
+        }
+      }
+      return;
+    }
+
     if (this.flyDirty) {
       this.flyDirty = false;
       const direct320 = width === SRC_W && height === SRC_H;
@@ -710,6 +843,7 @@ export class Part14End {
 
     this.abCount = abCount;
     this.beamDirty = true;
+    this.wideBeamDirty = true;
   }
 
   _rebuildBeamLayer() {
@@ -730,9 +864,28 @@ export class Part14End {
     }
   }
 
-  render(outFb, width, height) {
-    if (this.beamDirty) this._rebuildBeamLayer();
+  _rebuildWideBeamLayer() {
+    this.wideBeamDirty = false;
+    this.wideBeamXorEdge32.fill(0);
+    const edgeBuf = this.wideBeamXorEdge;
+    const abQx = this.abQx;
+    const abQy = this.abQy;
+    const abBit = this.abBit;
+    const qx = this.qxScratch;
+    const qy = this.qyScratch;
+    const count = this.abCount;
+    for (let i = 0; i < count; i++) {
+      const qBase = i * 4;
+      qx[0] = abQx[qBase] + WIDE_PAD_LO;
+      qx[1] = abQx[qBase + 1] + WIDE_PAD_LO;
+      qx[2] = abQx[qBase + 2] + WIDE_PAD_LO;
+      qx[3] = abQx[qBase + 3] + WIDE_PAD_LO;
+      qy[0] = abQy[qBase]; qy[1] = abQy[qBase + 1]; qy[2] = abQy[qBase + 2]; qy[3] = abQy[qBase + 3];
+      fillPolyXorEdgeW(edgeBuf, WIDE_EDGE_STRIDE, WIDE_LO_W, qx, qy, 4, abBit[i]);
+    }
+  }
 
+  render(outFb, width, height) {
     const fadeStep = this.vbl < FADE_STEPS.length ? FADE_STEPS[this.vbl] : 10;
 
     const pal32 = this.pal32Scratch;
@@ -740,11 +893,92 @@ export class Part14End {
     const tpal4 = this.tpal4Scratch;
     for (let i = 0; i < 4; i++) tpal4[i] = fadeFromWhiteAbgr(this.textPal[i], fadeStep);
 
+    const textLayer = this.textLayer;
+    const textRowNonEmpty = this.textRowNonEmpty;
+
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
+    // All 15 volumetric light shafts + 8-frame radial starburst shoot all the way out to
+    // the 16:9 edges while the center 320×256 and HIRES typography stay bit-identical!
+    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
+      this._ensureWideBuffers();
+      if (this.wideBeamDirty) this._rebuildWideBeamLayer();
+
+      const wStar = this.wideStarburst[this.starIdx];
+      const wTri = this.wideTriShifted;
+      const wEdge = this.wideBeamXorEdge;
+
+      if (width === WIDE_HIRES_W) {
+        for (let sy = 0; sy < SRC_H; sy++) {
+          const rowOff = sy * WIDE_LO_W;
+          const eRow = sy * WIDE_EDGE_STRIDE;
+          const dstBase = sy * WIDE_HIRES_W;
+          let b = 0;
+          if (textRowNonEmpty[sy] === 0) {
+            for (let sx = 0, d = dstBase; sx < WIDE_LO_W; sx++, d += 2) {
+              const ev = wEdge[eRow + sx];
+              if (ev !== 0) b ^= ev;
+              const off = rowOff + sx;
+              const c = pal32[wTri[off] | ((b & 7) << 1) | (wStar[off] & 1)];
+              outFb[d] = c;
+              outFb[d + 1] = c;
+            }
+          } else {
+            const hrowOff = sy * HIRES_W;
+            for (let sx = 0, d = dstBase; sx < WIDE_LO_W; sx++, d += 2) {
+              const ev = wEdge[eRow + sx];
+              if (ev !== 0) b ^= ev;
+              const off = rowOff + sx;
+              const c = pal32[wTri[off] | ((b & 7) << 1) | (wStar[off] & 1)];
+              const hx = (sx - WIDE_PAD_LO) << 1;
+              if (hx >= 0 && hx < HIRES_W) {
+                const tv0 = textLayer[hrowOff + hx];
+                const tv1 = textLayer[hrowOff + hx + 1];
+                outFb[d] = tv0 !== 0 ? tpal4[tv0 & 3] : c;
+                outFb[d + 1] = tv1 !== 0 ? tpal4[tv1 & 3] : c;
+              } else {
+                outFb[d] = c;
+                outFb[d + 1] = c;
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      // 424×256 widescreen LoRes adaptive path
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const rowOff = sy * WIDE_LO_W;
+        const eRow = sy * WIDE_EDGE_STRIDE;
+        let b = 0;
+        if (textRowNonEmpty[sy] === 0) {
+          for (let sx = 0; sx < WIDE_LO_W; sx++) {
+            const ev = wEdge[eRow + sx];
+            if (ev !== 0) b ^= ev;
+            const off = rowOff + sx;
+            outFb[off] = pal32[wTri[off] | ((b & 7) << 1) | (wStar[off] & 1)];
+          }
+        } else {
+          const hrowOff = sy * HIRES_W;
+          for (let sx = 0; sx < WIDE_LO_W; sx++) {
+            const ev = wEdge[eRow + sx];
+            if (ev !== 0) b ^= ev;
+            const off = rowOff + sx;
+            const hx = (sx - WIDE_PAD_LO) << 1;
+            const tv = (hx >= 0 && hx < HIRES_W) ? textLayer[hrowOff + hx] : 0;
+            outFb[off] = tv !== 0
+              ? tpal4[tv & 3]
+              : pal32[wTri[off] | ((b & 7) << 1) | (wStar[off] & 1)];
+          }
+        }
+      }
+      return;
+    }
+
+    if (this.beamDirty) this._rebuildBeamLayer();
+
     const bgStar = this.starburst[this.starIdx];
     const triShifted = this.triMaskShifted;
     const edgeBuf = this.beamXorEdge;
-    const textLayer = this.textLayer;
-    const textRowNonEmpty = this.textRowNonEmpty;
 
     if (width === SRC_W && height === SRC_H) {
       for (let sy = 0; sy < SRC_H; sy++) {

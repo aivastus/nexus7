@@ -322,6 +322,14 @@ export class DemoEngine {
       this.part3.render(outFb, width, height);
       return;
     }
+    if (this.prevStage === ActiveStage.PART14_FLY) {
+      this.part14.renderFly(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART14_END) {
+      this.part14.render(outFb, width, height);
+      return;
+    }
     if (width === 640 || width === 320) {
       this._renderStage(outFb, width, height);
       return;

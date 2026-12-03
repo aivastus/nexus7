@@ -66,6 +66,15 @@ body.n7-hide-cursor * {
   height: min(100dvh, calc(100dvw * 9 / 16));
 }
 
+/* Keep a 1px unoccluded perimeter around the full-viewport TV wake <video> (z-index: 0)
+   so Chromium's OcclusionTracker never culls LG webOS's hardware video hole-punch quad! */
+#nexus7-stage.n7-wide.n7-tv-wake {
+  width: min(calc(100vw - 2px), calc((100vh - 2px) * 16 / 9));
+  height: min(calc(100vh - 2px), calc((100vw - 2px) * 9 / 16));
+  width: min(calc(100dvw - 2px), calc((100dvh - 2px) * 16 / 9));
+  height: min(calc(100dvh - 2px), calc((100dvw - 2px) * 9 / 16));
+}
+
 #nexus7-sprite {
   position: absolute;
   left: 0;

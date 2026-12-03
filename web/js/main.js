@@ -76,6 +76,10 @@ var INLINE_FALLBACK_CSS = [
   '  -webkit-justify-content: center; justify-content: center; background: #000; overflow: hidden; z-index: 2; }',
   '#nexus7-stage.n7-wide { width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16));',
   '  width: min(100dvw, calc(100dvh * 16 / 9)); height: min(100dvh, calc(100dvw * 9 / 16)); }',
+  '#nexus7-stage.n7-wide.n7-tv-wake { width: min(calc(100vw - 2px), calc((100vh - 2px) * 16 / 9));',
+  '  height: min(calc(100vh - 2px), calc((100vw - 2px) * 9 / 16));',
+  '  width: min(calc(100dvw - 2px), calc((100dvh - 2px) * 16 / 9));',
+  '  height: min(calc(100dvh - 2px), calc((100dvw - 2px) * 9 / 16)); }',
   '#nexus7-sprite { position: absolute; left: 0; top: 0; width: 20%; height: 12.5%;',
   '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
   '  image-rendering: crisp-edges; image-rendering: pixelated;',
@@ -520,6 +524,7 @@ export function bootNexus7Demo(options) {
       initWebOsBridgeWake();
       if (tvWakeActive) return;
       tvWakeActive = true;
+      if (stage) stage.classList.add('n7-tv-wake');
       respawnTvWakeVideo();
       if (tvWakePulseTimer) clearInterval(tvWakePulseTimer);
       // Every 55 s (safely inside LG OLED's 120 s screensaver timeout), spawn a fresh
@@ -534,6 +539,7 @@ export function bootNexus7Demo(options) {
     function setTvWakePaused(isPaused) {
       if (isPaused) {
         tvWakeActive = false;
+        if (stage) stage.classList.remove('n7-tv-wake');
         if (tvWakePulseTimer) {
           clearInterval(tvWakePulseTimer);
           tvWakePulseTimer = 0;
