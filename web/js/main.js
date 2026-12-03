@@ -34,6 +34,17 @@ var BLACK_PIXEL = packAbgr(0, 0, 0);
 var START_PAUSE_MS = 5000;
 var CURSOR_IDLE_HIDE_MS = 350;
 
+// Capture the directory hosting `nexus7.js` so `wake.mp4` resolves over real HTTP(S)
+// (required by LG webOS `uMediaServer`, which ignores `blob:` and `data:` URLs!).
+var SCRIPT_DIR = '';
+try {
+  if (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) {
+    var _csSrc = document.currentScript.src;
+    var _csSlash = _csSrc.lastIndexOf('/');
+    if (_csSlash >= 0) SCRIPT_DIR = _csSrc.slice(0, _csSlash + 1);
+  }
+} catch (_) {}
+
 /**
  * Tiny 6.0 KB real 320×240 25 fps H.264 Baseline 3.0 + 48 kHz 64 kbps silent stereo AAC-LC MP4.
  * Routed through Smart TV hardware media pipelines (e.g. LG webOS `uMediaServer`)
@@ -326,31 +337,39 @@ export function bootNexus7Demo(options) {
     var tvWakeBlob = null;
     var tvWakeBlobUrl = null;
     var tvWakePulseTimer = 0;
+    var tvWakePulseCount = 0;
+    var tvWakeHttpFailed = false;
     var tvWakeActive = false;
     var webOsBridge = null;
+    var tvWakeHttpUrl = options.wakeVideoUrl || (SCRIPT_DIR ? (SCRIPT_DIR + 'wake.mp4') : 'wake.mp4');
 
     /**
      * LG OLED webOS 5.0 (`Linux; NetCast; U; Chrome/79`) Screensaver Bypass
      * ---------------------------------------------------------------------
-     * Verified on real LG CX 65" OLED hardware (`6.5+ minutes`, zero screensaver):
+     * Verified on real LG CX 65" OLED hardware (`10+ minutes` / 11 pulses, zero screensaver):
      *   - LG OLED TVs remove the user screensaver toggle and enforce a hard 2-minute
      *     fireworks OLED burn-in screensaver inside the built-in Web Browser.
      *   - What DOES NOT stop it (all verified on real LG CX hardware):
      *       * `navigator.wakeLock` (not implemented in Chrome 79)
      *       * `canvas.captureStream()` into `<video>` (even with `video.requestFullscreen()`)
      *       * `128×96` / `8 kbps` AAC MP4 (rejected by LG `uMediaServer` with `MEDIA_ERR_DECODE`)
-     *       * A single continuously-looping `320×240` H.264+AAC MP4 (reuses one `uMediaServer`
-     *         session, so LG's 2-minute idle timer expires right at ~135 s)
+     *       * `blob:` and `data:` MP4 URLs! Because LG's `uMediaServer` is an out-of-process OS
+     *         daemon, `WebMediaPlayerNeva` ONLY routes `http://` and `https://` URLs to
+     *         `uMediaServer` over Luna IPC — `blob:` and `data:` fall back to in-process
+     *         Chromium FFmpeg, which NEVER notifies `tvpower` to reset the OLED timer!
+     *       * A single continuously-looping HTTP(S) MP4 (reuses one `uMediaServer` session,
+     *         so LG's 2-minute idle timer still expires at ~135 s)
      *   - What DOES stop it:
-     *       * Tearing down and spawning a **brand-new** `<video>` element with a **fresh
-     *         unique `Blob` URL** every **55 seconds** playing a `uMediaServer`-valid
-     *         `320×240` 25 fps H.264 Baseline 3.0 + 48 kHz 64 kbps silent stereo AAC-LC MP4
-     *         at `100% × 100%`, `opacity: 1`, `muted: false`, `volume: 0.05` (`z-index: 0`,
-     *         pure `#000000` black right behind `#nexus7-stage` at `z-index: 2`).
-     *       * Each fresh `<video>` + unique `Blob` URL triggers a brand-new `uMediaServer`
-     *         media-start IPC on LG's Luna bus, resetting the 2-minute OLED idle timer!
-     *       * Revoking the previous `Blob` URL guarantees zero memory growth, and pausing
-     *         the demo stops the pulse so OLED burn-in protection remains intact when paused.
+     *       * Tearing down and spawning a **brand-new** `<video>` element every **55 seconds**
+     *         pointing to a **real HTTP(S) URL with a unique query string** (`wake.mp4?p=N&t=TS`)
+     *         serving a `uMediaServer`-valid `320×240` 25 fps H.264 Baseline 3.0 + 48 kHz
+     *         64 kbps silent stereo AAC-LC pure-black MP4 at `100% × 100%`, `opacity: 1`,
+     *         `muted: false`, `volume: 0.05` (`z-index: 0`, right behind `#nexus7-stage`).
+     *       * Each fresh `<video>` + unique HTTP(S) URL forces `WebMediaPlayerNeva` to open
+     *         a brand-new `uMediaServer` session on the Luna bus, resetting the 2-minute OLED
+     *         screensaver timer indefinitely!
+     *       * Falls back cleanly to the embedded `TV_WAKE_MP4_B64` Blob URL on `file://` or
+     *         standalone single-file deployments without `wake.mp4` alongside `nexus7.js`.
      */
     function initWebOsBridgeWake() {
       if (webOsBridge || typeof _G.WebOSServiceBridge !== 'function') return;
@@ -378,6 +397,7 @@ export function bootNexus7Demo(options) {
     function teardownTvWakeVideo() {
       if (tvWakeVideo) {
         try {
+          tvWakeVideo.onerror = null;
           tvWakeVideo.pause();
           tvWakeVideo.removeAttribute('src');
           tvWakeVideo.load();
@@ -399,13 +419,6 @@ export function bootNexus7Demo(options) {
         if (!('playsInline' in v)) return;
         teardownTvWakeVideo();
 
-        if (!tvWakeBlob && typeof Blob !== 'undefined') {
-          var bin = atob(TV_WAKE_MP4_B64);
-          var bytes = new Uint8Array(bin.length);
-          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          tvWakeBlob = new Blob([bytes], { type: 'video/mp4' });
-        }
-
         v.loop = true;
         v.playsInline = true;
         v.setAttribute('playsinline', '');
@@ -414,13 +427,33 @@ export function bootNexus7Demo(options) {
         v.volume = 0.05;
         v.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;object-fit:fill;pointer-events:none;z-index:0;';
 
-        if (tvWakeBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          tvWakeBlobUrl = URL.createObjectURL(tvWakeBlob);
-          v.src = tvWakeBlobUrl;
+        var isHttp = typeof location !== 'undefined' &&
+          (location.protocol === 'http:' || location.protocol === 'https:');
+        if (isHttp && !tvWakeHttpFailed) {
+          tvWakePulseCount++;
+          var sep = tvWakeHttpUrl.indexOf('?') >= 0 ? '&' : '?';
+          v.src = tvWakeHttpUrl + sep + 'p=' + tvWakePulseCount + '&t=' + (+new Date());
+          v.onerror = function () {
+            if (v !== tvWakeVideo) return;
+            tvWakeHttpFailed = true;
+            respawnTvWakeVideo();
+          };
         } else {
-          v.src = 'data:video/mp4;base64,' + TV_WAKE_MP4_B64;
+          if (!tvWakeBlob && typeof Blob !== 'undefined') {
+            var bin = atob(TV_WAKE_MP4_B64);
+            var bytes = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            tvWakeBlob = new Blob([bytes], { type: 'video/mp4' });
+          }
+          if (tvWakeBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            tvWakeBlobUrl = URL.createObjectURL(tvWakeBlob);
+            v.src = tvWakeBlobUrl;
+          } else {
+            v.src = 'data:video/mp4;base64,' + TV_WAKE_MP4_B64;
+          }
         }
 
+        tvWakeVideo = v;
         (root || document.body).appendChild(v);
         var vp = v.play();
         if (vp && typeof vp.then === 'function') {
@@ -433,7 +466,6 @@ export function bootNexus7Demo(options) {
             } catch (_) {}
           });
         }
-        tvWakeVideo = v;
       } catch (_) {
         tvWakeVideo = null;
       }

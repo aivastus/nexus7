@@ -106,7 +106,7 @@ python3 tools/build_web_bundle.py     # Emits work/nexus7-demo.js + work/nexus7-
 node tools/verify_web_parity.mjs      # Verifies 18/18 stages: Modular ES == Bundle == iOS 7.1.2 ES5 Sandbox == Native Zig
 ```
 
-Verified on real hardware across **Desktop**, **iPhone 15 Pro Max** (4:3 `captureStream` fullscreen), **LG CX 65" OLED TV** (webOS 5.0 Chrome 79 — zero sound drops via 2.5 s lookahead audio scheduler + 55-second fresh `uMediaServer` MP4 Blob-URL pulse defeating the 2-minute OLED screensaver), **2011 iPad 2** (non-jailbroken iOS 7.1.2 Safari — pure ES5 + `25.6–45.7 fps` across all 18 stages), and big-endian PowerPC Canvas2D pixel packing. See [docs/WEB_PORT_HARDWARE_NOTES.md](docs/WEB_PORT_HARDWARE_NOTES.md) for the complete engineering breakdown.
+Verified on real hardware across **Desktop**, **iPhone 15 Pro Max** (4:3 `captureStream` fullscreen), **LG CX 65" OLED TV** (webOS 5.0 Chrome 79 — zero sound drops via 2.5 s lookahead audio scheduler + 55-second fresh `uMediaServer` HTTP(S) MP4 pulse defeating the 2-minute OLED screensaver), **2011 iPad 2** (non-jailbroken iOS 7.1.2 Safari — pure ES5 + `25.6–45.7 fps` across all 18 stages), and big-endian PowerPC Canvas2D pixel packing. See [docs/WEB_PORT_HARDWARE_NOTES.md](docs/WEB_PORT_HARDWARE_NOTES.md) for the complete engineering breakdown.
 
 ## Credits & License
 

@@ -15,18 +15,20 @@ LG OLED TVs remove the user "Screen Saver On/Off" toggle and enforce a hard **2-
 | `navigator.wakeLock` | `undefined` on webOS 5.0 Chrome 79 |
 | `canvas.captureStream(5)` → muted `<video>` (`2×2`, `opacity: 0.01`) | Screensaver triggered at `t = 132 s` (`rAF` throttled to `1.0 Hz`) |
 | `128×96` 25 fps H.264 + `8 kbps` 48 kHz AAC MP4 (`Blob`) | LG `uMediaServer` hardware decoder rejected stream with `MEDIA_ERR_DECODE (err: 3)` (`ct = 0`) |
-| Single continuously-looping `320×240` H.264 Baseline 3.0 + `64 kbps` silent AAC-LC MP4 (`100% × 100%`, `opacity: 1`, `muted: false`) | Decoded cleanly (`err = 0, readyState = 4`), **but** reusing one `uMediaServer` session still allowed the screensaver to trigger at `t = 135 s` |
+| `data:` or `blob:` `320×240` H.264 Baseline 3.0 + `64 kbps` silent AAC-LC MP4 (even with 55-second respawn!) | Decoded cleanly (`err = 0, readyState = 4, ct = 1.23 s` immediate start), **but** because LG's `uMediaServer` is an out-of-process OS daemon, `WebMediaPlayerNeva` ONLY routes `http://` and `https://` URLs over Luna IPC — `blob:` and `data:` silently fall back to in-process Chromium FFmpeg and **never** reset `tvpower`'s 2-minute OLED timer! |
 | `canvas.captureStream(25)` → `video.requestFullscreen()` (`fullscreenElement.tagName === 'VIDEO'`, `640×480`, `muted: false`) | Entered true `<video>` fullscreen (`ct` advancing smoothly), **still** triggered screensaver at `t = 136 s` because `MediaStream` bypasses `uMediaServer` |
 
-#### The Working Solution (**Verified `6.5+ minutes` / 7 consecutive pulses, ZERO screensaver!**):
-In `web/js/main.js` (`startTvWakeVideo` / `respawnTvWakeVideo`):
-1. Embed a tiny **6.0 KB** standards-compliant pure-black MP4 (`TV_WAKE_MP4_B64`):
+#### The Working Solution (**Verified `10+ minutes` / 11 consecutive pulses, ZERO screensaver!**):
+In `web/js/main.js` (`startTvWakeVideo` / `respawnTvWakeVideo`) + `web/wake.mp4`:
+1. Host a tiny **6.0 KB** standards-compliant pure-black MP4 (`wake.mp4`) alongside `nexus7.js`:
    - **Video**: `320×240`, 25 fps, H.264 Baseline Profile Level 3.0 (`yuv420p`, `crf 35`, `+faststart`) — meets LG `uMediaServer` hardware decode minimums.
    - **Audio**: 48 kHz stereo silent AAC-LC at **`64 kbps`** (`anullsrc`) — meets LG hardware AAC minimums while outputting digital silence.
 2. Render it at **`position: fixed; top: 0; left: 0; width: 100%; height: 100%; object-fit: fill; z-index: 0`** with **`opacity: 1`**, `muted = false`, `volume = 0.05` directly behind the centered 4:3 `#nexus7-stage` (`z-index: 2`). Because the MP4 is pure `#000000`, it is visually identical to OLED black pillarbox bars.
-3. **The key breakthrough — 55-Second Fresh `uMediaServer` Session Pulse**:
-   Every **55 seconds** (safely inside LG's 120-second idle timer), tear down the previous `<video>` (`pause()`, `removeAttribute('src')`, `load()`, remove from DOM), revoke its old `Blob` URL (`URL.revokeObjectURL`), and mount a **brand-new `<video>` with a newly allocated unique `Blob` URL** (`URL.createObjectURL(tvWakeBlob)`).
-   - Each new `<video>` + unique URL forces Chromium/webOS to open a **fresh `uMediaServer` media-start IPC session on the Luna bus**, resetting webOS's 2-minute OLED screensaver timer back to zero without ever interrupting fullscreen visuals or audio!
+3. **The two-part breakthrough — Real `http(s)://` URL + 55-Second Fresh `uMediaServer` Session Pulse**:
+   Every **55 seconds** (safely inside LG's 120-second idle timer), tear down the previous `<video>` (`onerror = null`, `pause()`, `removeAttribute('src')`, `load()`, remove from DOM) and mount a **brand-new `<video>` pointing to a real HTTP(S) URL with a fresh cache-busting query string** (`wake.mp4?p=N&t=<timestamp>`).
+   - **Why `http(s)://` is mandatory (and `blob:` / `data:` fail)**: `/tv-vidtest` telemetry proved that `http(s)://.../wake.mp4` takes ~1.4 s to spin up (`ct = 0` at 1.4 s) because `WebMediaPlayerNeva` hands the URL out-of-process to LG's `uMediaServer` daemon over Luna IPC, whereas `blob:` and `data:` start instantly (`ct = 1.23 s`) inside Chromium's in-process FFmpeg and never talk to `tvpower`!
+   - Each new `<video>` + unique `http(s)://` URL forces `uMediaServer` to open a **fresh media-start IPC session on the Luna bus**, resetting webOS's 2-minute OLED screensaver timer indefinitely without ever interrupting visuals or audio!
+   - Standalone single-file / `file://` deployments without `wake.mp4` fall back gracefully to the embedded `TV_WAKE_MP4_B64` Blob URL via `onerror`.
    - When the user pauses the demo (`Space` / HUD Pause), the pulse timer stops and the video pauses so LG's OLED burn-in protection remains intact while paused.
    - If ever packaged as a native webOS `.ipk`, `initWebOsBridgeWake()` also subscribes to `luna://com.webos.service.tvpower/power/registerScreenSaverRequest` and responds `ack: false`.
 

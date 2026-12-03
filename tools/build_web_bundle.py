@@ -468,6 +468,10 @@ def build_bundle() -> None:
 """
     OUT_HTML.write_text(launcher_html, encoding="utf-8")
 
+    wake_src = ROOT / "web" / "wake.mp4"
+    if wake_src.exists():
+        shutil.copy2(wake_src, OUT_JS.parent / "wake.mp4")
+
     out_size = OUT_JS.stat().st_size
     print(f"Built {OUT_JS.relative_to(ROOT)} ({out_size:,} bytes / {out_size / 1024:.1f} KB)")
     print(f"  Assets: {len(asset_names)} files, {raw_bytes:,} B raw -> {gz_bytes:,} B gzip-9")
