@@ -66,14 +66,13 @@ export class WebAudioDriver {
       ? asPromise(this.ctx.resume())
       : Promise.resolve();
 
-    // Emit a 1-sample silent buffer inside the tap gesture so iOS Safari
-    // (including iOS 9!) unlocks and keeps the audio graph alive through the
-    // 5-second black pre-roll.
+    // Emit a 1-sample silent buffer directly to `destination` inside the tap
+    // gesture — the classic iOS 9 Safari WebKit unlock sequence.
     try {
-      var buf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      var buf = this.ctx.createBuffer(1, 1, 22050);
       var src = this.ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(this.gainNode);
+      src.connect(this.ctx.destination);
       if (typeof src.start === 'function') src.start(0);
       else if (typeof src.noteOn === 'function') src.noteOn(0);
     } catch (_) {}

@@ -483,8 +483,18 @@ export function bootNexus7Demo(options) {
       });
     }
 
-    // UI event bindings
+    // UI event bindings (include `touchend` for iOS 9 Safari Web Audio unlock!)
+    startBtn.addEventListener('touchend', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      startDemo();
+    });
     startBtn.addEventListener('click', function (e) { e.stopPropagation(); startDemo(); });
+    document.addEventListener('touchend', function () {
+      if (starting || started) {
+        audio.unlock();
+      }
+    });
     selectEl.addEventListener('change', function () { jumpToStageId(selectEl.value); selectEl.blur(); });
     prevBtn.addEventListener('click', function () { stepStage(-1); });
     nextBtn.addEventListener('click', function () { stepStage(1); });
