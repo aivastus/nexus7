@@ -377,10 +377,11 @@ pub const Part01Intro = struct {
     pub fn render(self: *Part01Intro, out_fb: []u32, width: usize, height: usize) void {
         @memset(out_fb, 0xFF00_0000);
 
-        // Amiga HIRES 704x136 has 2:1 pixel aspect (= 704x272 square pixels).
-        // Scale to fit display width cleanly while preserving exact 704:272 aspect!
+        // Part 1 displays `SRC_H = 136` active PAL scanlines centered inside the
+        // 256-line PAL frame (53.1% of 4:3 screen height — exact cinemascope ratio
+        // whether `out_fb` is non-square 640×256/320×256 or square-pixel 4:3!).
         const dst_w: usize = width;
-        const dst_h: usize = @min(height, (dst_w * (SRC_H * 2)) / SRC_W);
+        const dst_h: usize = @min(height, (height * SRC_H) / 256);
         const y_offset: usize = (height - dst_h) / 2;
 
         const front = &self.bg_bufs[self.front_idx];

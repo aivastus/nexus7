@@ -401,7 +401,10 @@ export class Part01Intro {
    */
   render(outFb, width, height) {
     const dstW = width;
-    const dstH = Math.min(height, ((dstW * (SRC_H * 2)) / SRC_W) | 0);
+    // Part 1 displays `SRC_H = 136` active PAL scanlines centered inside the
+    // 256-line PAL frame (53.1% of 4:3 screen height — exact cinemascope ratio
+    // whether `outFb` is non-square 640×256/320×256 or square-pixel 4:3!).
+    const dstH = Math.min(height, ((height * SRC_H) / 256) | 0);
     const yOffset = ((height - dstH) / 2) | 0;
 
     // Only clear top & bottom black letterbox bars (middle `dstH` rows are overwritten)
