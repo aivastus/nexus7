@@ -867,22 +867,24 @@ def main() -> None:
 
     # 15. Part 13 (Raytraced Scroller: 14_part_0a3562)
     p13 = unpacked["14_part_0a3562"]
-    # 16-color 24-bit AGA metallic palette @ 0x4310 (hi) & 0x4394 (lo) + text color @ 0x4354/0x43d8
-    c13_hi = [0] * 18
-    c13_lo = [0] * 18
+    # Full 32-color 24-bit AGA palette @ 0x430C..0x4414:
+    #   0..15  (p5=0): darker silver-blue extruded vertical walls
+    #   16..31 (p5=1): brighter silver-blue lit top surface of the 3D letters
+    c13_hi = [0] * 32
+    c13_lo = [0] * 32
     is_lo = False
-    for o in range(0x430C, 0x43E0, 4):
+    for o in range(0x430C, 0x4414, 4):
         r, v = struct.unpack(">HH", p13[o : o + 4])
         if r == 0x0106:
             is_lo = bool(v & 0x0200)
-        elif 0x0180 <= r <= 0x01A2:
+        elif 0x0180 <= r <= 0x01BE:
             ci = (r - 0x0180) >> 1
             if is_lo:
                 c13_lo[ci] = v
             else:
                 c13_hi[ci] = v
-    p13_pal = [aga_hilo_to_24(c13_hi[i], c13_lo[i]) for i in range(18)]
-    (ASSETS_DIR / "part13_palette.bin").write_bytes(struct.pack("<18I", *p13_pal))
+    p13_pal = [aga_hilo_to_24(c13_hi[i], c13_lo[i]) for i in range(32)]
+    (ASSETS_DIR / "part13_palette.bin").write_bytes(struct.pack("<32I", *p13_pal))
 
     # 16 frames of 352x96x4bpp raytraced background @ 0x4434 (packed 2px/byte nibbles = 270,336 bytes)
     p13_frames = bytearray(16 * 96 * 176)
