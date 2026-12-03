@@ -90,7 +90,7 @@ function initCubic64(d0, d1, d2, d4) {
     f: d0 << 24,
     df: (cS + bS + aS) | 0,
     d2f: ((bS << 1) + d3f) | 0,
-    d3f,
+    d3f: d3f,
   };
 }
 
@@ -107,7 +107,7 @@ function initCubic128(d0, d1, d2, d4) {
     f: d0 << 24,
     df: (cS + bS + aS) | 0,
     d2f: ((bS << 1) + d3f) | 0,
-    d3f,
+    d3f: d3f,
   };
 }
 
