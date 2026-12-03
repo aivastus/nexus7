@@ -28,8 +28,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OURS = ROOT / "work" / "nexus7_1080p50_lossless.mkv"
-DEFAULT_REF = Path.home() / "Movies" / "nexus7.webm"
-DEFAULT_REPORT = ROOT / "work" / "flip_report"
+DEFAULT_REF = ROOT / "work" / "nexus7_uae_lossless.mkv"
+DEFAULT_REPORT = ROOT / "work" / "flip_report_uae"
 
 CMP_W = 640
 CMP_H = 512

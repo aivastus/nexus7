@@ -408,7 +408,9 @@ pub const Part11Morph = struct {
         var rz_arr: [MAX_ROOM_VERTS]i32 = undefined;
 
         const m = self.cam_mat.m;
-        const cx_scr: i32 = 160 + dx_off;
+        // Exact `10c_part` center: `0x05ae` `cx_buf = 176` (`0x3c5e` `208 - 32 = 176`),
+        // Copper `DDFSTRT=$0030` (-16 LoRes vs `$38`) + `BPLCON1=$0055` (+5 LoRes) -> `176 - 16 + 5 = 165`.
+        const cx_scr: i32 = 165 + dx_off;
         const cy_scr: i32 = 128 + dy_off;
 
         // Exact 0x34f2 prescale (`* 0x164 >> 8`, `y += 0x46`) + 0x3c7a camera transform
@@ -717,7 +719,8 @@ pub const Part11Morph = struct {
 
         const sc = SCENES[self.scene_idx];
         const m = self.cam_mat.m;
-        const cx_scr: i32 = 160 + sc.dx_off;
+        // Exact `10c_part` center: `0x05ae` `176` + `DDFSTRT=$30` (-16) + `BPLCON1=$55` (+5) = `165`.
+        const cx_scr: i32 = 165 + sc.dx_off;
         const cy_scr: i32 = 128 + sc.dy_off;
 
         // Project all 40 live lamp vertices (`nodes[18..258]`) through exact scene camera (`0x05a0..0x064c`)
@@ -971,13 +974,19 @@ pub const Part11Morph = struct {
         else
             128;
 
-        // Live 4-color background (fades from #000000 -> burgundy cloud nebula)
+        // Live 4-color background (fades from #000000 -> burgundy cloud nebula).
+        // `10d @ 0x1074`: `DIWSTRT = $2b81` (1 scanline above standard PAL `$2c` -> shift up by 1 row).
         var bg_live: [4]u32 = undefined;
         for (0..4) |i| {
             bg_live[i] = lerpRgb(0xFF00_0000, self.bg11b_pal[i], color_t);
         }
-        for (0..SRC_W * SRC_H) |i| {
-            self.canvas[i] = bg_live[BG11B_RAW[i] & 3];
+        for (0..SRC_H) |sy| {
+            const src_y = if (sy + 1 < SRC_H) sy + 1 else SRC_H - 1;
+            const dst_row = self.canvas[sy * SRC_W ..][0..SRC_W];
+            const src_row = BG11B_RAW[src_y * SRC_W ..][0..SRC_W];
+            for (0..SRC_W) |sx| {
+                dst_row[sx] = bg_live[src_row[sx] & 3];
+            }
         }
 
         // Build live 8-bank × 32-color Phong palette (`10d @ 0x0ab0..0x0b16`):

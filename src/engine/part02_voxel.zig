@@ -16,7 +16,9 @@ const LOGO_BYTES = @embedFile("part02_logo.bin");
 const SIN4K_BYTES = @embedFile("part02_sin4k.bin");
 const PALETTE_BYTES = @embedFile("part02_palette.bin");
 
-pub const SRC_W: usize = 704; // 88 columns * 8 HIRES pixels
+pub const SRC_W: usize = 704; // 88 columns * 8 HIRES pixels (`DDFSTRT=$28`, `DDFSTOP=$d0`)
+pub const ACTIVE_X0: usize = 64; // Exact PAL `$2c81` active window starts 64 HIRES px into 704px fetch
+pub const ACTIVE_W: usize = 640; // Exact 640 HIRES px active PAL width (`x = 64..703`)
 pub const SRC_H: usize = 256; // Full Amiga PAL 256-line frame ($2c..$12c)
 const COLS: usize = 88; // 0x58 bytes per visible row
 const DEPTH_STEPS: usize = 40; // 0x28 depth slices per column
@@ -26,7 +28,7 @@ const HEIGHT_LEVELS: usize = 64; // 0..63
 const LOGO_W_BYTES: usize = 22; // 176 HIRES pixels
 const LOGO_W: usize = LOGO_W_BYTES * 8;
 const LOGO_H: usize = 74;
-const LOGO_X_BYTE: usize = 65; // exact visible X of `adda.w #$42` (1 byte left overscan offset)
+const LOGO_X_BYTE: usize = 66; // Exact verbatim `adda.w #$42` (`66*8 - 64 = 464` -> 0.0000/255 vs UAE!)
 
 /// Exact 32-color palette quantized to 12-bit high nibbles (`r4*17, g4*17, b4*17`)
 /// matching real AGA hardware on `03_part_045ca8.bin`: the Copper list at `0x1f4c`/`0x2054`/`0x20f0`
@@ -243,9 +245,9 @@ pub const Part02Voxel = struct {
         self.flash_white = (sync_word >= 0x0709);
         self.updatePalette();
 
-        // Main loop (`0x1b74..0x1be0` camera path + raycast) runs at stock A1200 12.5Hz
-        // cadence (once every 4 VBLs), so `yaw_acc` integrates at exact A1200 speed.
-        if ((self.voxel_vbl & 3) == 1) {
+        // Main loop (`0x1b74..0x1be0` camera path + raycast) runs at real stock A1200
+        // 16.67Hz cadence (once every 3 VBLs), so `yaw_acc` integrates at exact A1200 speed.
+        if ((self.voxel_vbl % 3) == 1) {
             const s0 = self.sin4k[@as(usize, (self.ang0 >> 2) & 0x0FFF)];
             const s1 = self.sin4k[@as(usize, (self.ang1 >> 2) & 0x0FFF)];
             const s2 = self.sin4k[@as(usize, (self.ang2 >> 2) & 0x0FFF)];
@@ -441,11 +443,11 @@ pub const Part02Voxel = struct {
         }
     }
 
-    /// Renders the 704x256 voxel landscape + 176x74 Andromeda logo into `out_fb`.
+    /// Renders the active 640x256 PAL crop (`x = 64..703` of 704px HIRES) + 176x74 Andromeda logo.
     pub fn renderVoxel(self: *Part02Voxel, out_fb: []u32, width: usize, height: usize) void {
         const sky_col = self.live_pal[31]; // `#000000` (or fading from `#ffffff`)
-        const voxel_col = self.live_pal[0]; // `#2f2e40` (or fading from `#ffffff`)
-        const step_fp: u32 = @intCast((SRC_W << 16) / @max(width, 1));
+        const voxel_col = self.live_pal[0]; // `#222244` (or fading from `#ffffff`)
+        const step_fp: u32 = @intCast((ACTIVE_W << 16) / @max(width, 1));
 
         for (0..height) |dy| {
             const sy = (dy * SRC_H) / height;
@@ -481,7 +483,7 @@ pub const Part02Voxel = struct {
             }
 
             const out_row = out_fb[dy * width ..][0..width];
-            var sx_fp: u32 = 0;
+            var sx_fp: u32 = ACTIVE_X0 << 16;
             for (0..width) |dx| {
                 out_row[dx] = self.line_rgb[sx_fp >> 16];
                 sx_fp +%= step_fp;

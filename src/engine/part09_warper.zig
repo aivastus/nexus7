@@ -317,9 +317,9 @@ pub const Part09Warper = struct {
         }
         d0 -= 0x23F;
         if (d0 < 0) {
-            // Resting position: `d1 = $02a8` -> `SPRxPOS = $55` -> HIRES X = 82
+            // Resting position: `d1 = $02a8` (680 SHRES) -> `(680 >> 1) - 256 = 84` HIRES px
             self.spr_visible = true;
-            self.spr_hx = 82;
+            self.spr_hx = 84;
             return;
         }
         const slide: i32 = (d0 * d0) >> 3; // SHRES units (half-HIRES)
@@ -329,7 +329,7 @@ pub const Part09Warper = struct {
             return;
         }
         self.spr_visible = true;
-        self.spr_hx = (d1 >> 1) - 258;
+        self.spr_hx = (d1 >> 1) - 256;
     }
 
     pub fn stepVbl(self: *Part09Warper, sync_word: u16) void {
