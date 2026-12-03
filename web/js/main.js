@@ -471,11 +471,16 @@ export function bootNexus7Demo(options) {
         if (isHttp && !tvWakeHttpFailed) {
           tvWakePulseCount++;
           var sep = tvWakeHttpUrl.indexOf('?') >= 0 ? '&' : '?';
-          v.src = tvWakeHttpUrl + sep + 'p=' + tvWakePulseCount + '&t=' + (+new Date());
+          v.src = tvWakeHttpUrl + sep + 'p=' + tvWakePulseCount;
           v.onerror = function () {
+            // ONLY fall back to embedded Blob if `wake.mp4` is genuinely missing (HTTP 404:
+            // readyState === 0, networkState === NETWORK_NO_SOURCE (3), MEDIA_ERR_SRC_NOT_SUPPORTED (4)).
+            // Never latch fallback on transient LG `uMediaServer` seek/loop errors!
             if (v !== tvWakeVideo) return;
-            tvWakeHttpFailed = true;
-            respawnTvWakeVideo();
+            if (v.readyState === 0 && v.networkState === 3 && v.error && v.error.code === 4) {
+              tvWakeHttpFailed = true;
+              respawnTvWakeVideo();
+            }
           };
         } else {
           if (!tvWakeBlob && typeof Blob !== 'undefined') {
