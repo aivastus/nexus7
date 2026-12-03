@@ -64,6 +64,7 @@ const SEED_A6 = 0x03021731 >>> 0;
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const SPR_COL1 = packAbgr(0xEE, 0xEE, 0xEE);
 const SPR_COL2 = packAbgr(0x88, 0x88, 0x88);
+const SPR_PAL12 = new Uint32Array([0, SPR_COL1, SPR_COL2, BLACK_ABGR]);
 
 /** Precomputed 4096-entry RGB12 (`0x0RGB`) -> little-endian Canvas2D ABGR32 LUT. */
 const RGB12_TO_ABGR = new Uint32Array(4096);
@@ -117,6 +118,7 @@ export class Part12Plasma {
   constructor(assets) {
     const rampsRaw = assets['part12_ramps.bin'];
     this.sprRaw = assets['part12_sprites.bin'];
+    this.suppressSprite = false;
 
     this.rampA = new Uint16Array(15);
     this.rampB = new Uint16Array(15);
@@ -349,7 +351,7 @@ export class Part12Plasma {
       rowOrder[43 + i] = botRows[i];
     }
 
-    const sprXOpt = spriteXPos(this.vbl);
+    const sprXOpt = this.suppressSprite ? null : spriteXPos(this.vbl);
     const hasSpr = sprXOpt !== null;
     const sprX = hasSpr ? sprXOpt : 0;
     const sprRaw = this.sprRaw;
@@ -436,5 +438,20 @@ export class Part12Plasma {
         }
       }
     }
+  }
+
+  /** Returns active HIRES 128×32 hardware sprite descriptor for GPU overlay compositing. */
+  getHardwareSprite() {
+    if (this.done) return null;
+    const hx = spriteXPos(this.vbl);
+    if (hx === null || hx >= 640 || hx + 128 <= 0) return null;
+    return {
+      pixels: this.sprRaw,
+      pal: SPR_PAL12,
+      w: 128,
+      h: 32,
+      hx: hx,
+      y: 14,
+    };
   }
 }

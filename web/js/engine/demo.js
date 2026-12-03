@@ -326,4 +326,17 @@ export class DemoEngine {
       case ActiveStage.PART14_END: this.part14.render(outFb, width, height); break;
     }
   }
+
+  /** Enables/disables GPU hardware-sprite separation for HIRES labels in 320×256 LoRes mode. */
+  setHardwareSpriteMode(enabled) {
+    this.part9.suppressSprite = !!enabled;
+    this.part12.suppressSprite = !!enabled;
+  }
+
+  /** Returns active HIRES hardware sprite (`"MOTION BLUR"` / `"PLASMA ZOOM"`) for GPU overlay. */
+  getHardwareSprite() {
+    if (this.prevStage === ActiveStage.PART9_WARPER) return this.part9.getHardwareSprite();
+    if (this.prevStage === ActiveStage.PART12_PLASMA) return this.part12.getHardwareSprite();
+    return null;
+  }
 }

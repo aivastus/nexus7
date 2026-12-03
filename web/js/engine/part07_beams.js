@@ -72,7 +72,9 @@ export class Part07Beams {
       this.targetPalRgb[i] = readU32LE(palBytes, i * 4);
     }
 
-    this.beamCount = new Uint8Array(SRC_W * SRC_H);
+    // Scanline differential buffer (`SRC_W + 1` stride) replaces 180k per-pixel
+    // `beamCount++` writes + 82k `.fill(0)` with 2 writes per triangle scanline!
+    this.beamDelta = new Int8Array(SRC_H * (SRC_W + 1));
     this.portalMask = new Uint8Array(SRC_W * SRC_H);
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.livePal64 = new Uint32Array(64);
@@ -98,7 +100,7 @@ export class Part07Beams {
     this.drawCx = INIT_CX;
     this.drawCy = INIT_CY;
     this.drawScale = INIT_SCALE;
-    this.beamCount.fill(0);
+    this.beamDelta.fill(0);
     this.portalMask.fill(0);
     this.canvas.fill(packAbgr(255, 255, 255));
     this._updateRotation();
@@ -195,9 +197,7 @@ export class Part07Beams {
   }
 
   render(outFb, width, height) {
-    this.beamCount.fill(0);
-    this.portalMask.fill(0);
-
+    // Note: `beamDelta` and `portalMask` are cleared on-the-fly during Step 3!
     const cxB = this.drawCx;
     const cyB = this.drawCy;
     const scB = this.drawScale;
@@ -274,60 +274,110 @@ export class Part07Beams {
       const invMaj2 = 1.0 / (rMaj * rMaj);
       const invMin2 = 1.0 / (rMin * rMin);
 
+      // Exact per-row quadratic chord solve (`A*rx^2 + B*rx + C <= 0`) replaces
+      // ~43,000 double-precision per-pixel evaluations with O(rows) math!
+      const qA = ux * ux * invMin2 + uy * uy * invMaj2;
+      const qBk = 2.0 * ux * uy * (invMin2 - invMaj2);
+      const qCk = uy * uy * invMin2 + ux * ux * invMaj2;
+      const inv2A = 0.5 / qA;
+
       for (let y = iy0; y <= iy1; y++) {
         const ry = y - py;
-        const rowBase = y * SRC_W;
-        for (let x = ix0; x <= ix1; x++) {
-          const rx = x - px;
-          const along = rx * ux + ry * uy;
-          const perp = -rx * uy + ry * ux;
-          if (along * along * invMin2 + perp * perp * invMaj2 <= 1.0) {
-            portalMask[rowBase + x] = 1;
-          }
+        const qB = qBk * ry;
+        const qC = qCk * ry * ry - 1.0;
+        const disc = qB * qB - 4.0 * qA * qC;
+        if (disc < 0) continue;
+        const sd = Math.sqrt(disc);
+        let x0 = Math.ceil(px + (-qB - sd) * inv2A);
+        let x1 = Math.floor(px + (-qB + sd) * inv2A);
+        if (x0 < ix0) x0 = ix0;
+        if (x1 > ix1) x1 = ix1;
+        // Guard exact 1-ULP IEEE-754 boundary parity against `along^2*invMin2 + perp^2*invMaj2 <= 1.0`
+        while (x0 > ix0) {
+          const rx = (x0 - 1) - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) x0--; else break;
+        }
+        while (x0 <= x1) {
+          const rx = x0 - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) break; else x0++;
+        }
+        while (x1 < ix1) {
+          const rx = (x1 + 1) - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) x1++; else break;
+        }
+        while (x1 >= x0) {
+          const rx = x1 - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) break; else x1--;
+        }
+        if (x0 <= x1) {
+          const rowBase = y * SRC_W;
+          portalMask.fill(1, rowBase + x0, rowBase + x1 + 1);
         }
       }
     }
 
-    // 3. Compose exact 6-bitplane AGA palette index per pixel
-    // Precompute exact integer sphere chord `[sx0, sx1]` per row instead of testing
-    // `dx*dx + dy2 <= sphR2` 81,920 times, and write directly into `outFb` at 320×256!
+    // 3. Single-pass prefix-sum + 6-bitplane AGA palette compose + on-the-fly clear!
     const bgShifted = this.bgShifted;
-    const beamCnt = this.beamCount;
+    const beamDelta = this.beamDelta;
     const pal64 = this.livePal64;
     const direct320 = width === SRC_W && height === SRC_H;
     const dstBuf = direct320 ? outFb : this.canvas;
+    const dStride = SRC_W + 1;
 
     for (let y = 0; y < SRC_H; y++) {
       const dy = y - cyB;
       const rem = sphR2 - dy * dy;
       const rowBase = y * SRC_W;
+      const dRow = y * dStride;
+      let bc = 0;
 
       if (rem < 0) {
         for (let x = 0; x < SRC_W; x++) {
+          const d = beamDelta[dRow + x];
+          if (d !== 0) { bc += d; beamDelta[dRow + x] = 0; }
           const idx = rowBase + x;
-          const bc = beamCnt[idx];
-          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+          const p = portalMask[idx];
+          if (p !== 0) portalMask[idx] = 0;
+          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
         }
       } else {
         const half = Math.floor(Math.sqrt(rem));
         const sx0 = cxB - half > 0 ? cxB - half : 0;
         const sx1 = cxB + half < SRC_W - 1 ? cxB + half : SRC_W - 1;
         for (let x = 0; x < sx0; x++) {
+          const d = beamDelta[dRow + x];
+          if (d !== 0) { bc += d; beamDelta[dRow + x] = 0; }
           const idx = rowBase + x;
-          const bc = beamCnt[idx];
-          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+          const p = portalMask[idx];
+          if (p !== 0) portalMask[idx] = 0;
+          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
         }
         for (let x = sx0; x <= sx1; x++) {
+          const d = beamDelta[dRow + x];
+          if (d !== 0) { bc += d; beamDelta[dRow + x] = 0; }
           const idx = rowBase + x;
-          const bc = beamCnt[idx];
-          dstBuf[idx] = pal64[bgShifted[idx] | 8 | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+          const p = portalMask[idx];
+          if (p !== 0) portalMask[idx] = 0;
+          dstBuf[idx] = pal64[bgShifted[idx] | 8 | ((bc < 3 ? bc : 3) << 1) | p];
         }
         for (let x = sx1 + 1; x < SRC_W; x++) {
+          const d = beamDelta[dRow + x];
+          if (d !== 0) { bc += d; beamDelta[dRow + x] = 0; }
           const idx = rowBase + x;
-          const bc = beamCnt[idx];
-          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | portalMask[idx]];
+          const p = portalMask[idx];
+          if (p !== 0) portalMask[idx] = 0;
+          dstBuf[idx] = pal64[bgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
         }
       }
+      beamDelta[dRow + SRC_W] = 0;
     }
 
     if (direct320) return;
@@ -367,7 +417,8 @@ export class Part07Beams {
     const iyEnd = Math.min(SRC_H - 1, Math.floor(y2));
     if (iyStart > iyEnd) return;
 
-    const beamCnt = this.beamCount;
+    const beamDelta = this.beamDelta;
+    const dStride = SRC_W + 1;
     for (let y = iyStart; y <= iyEnd; y++) {
       const xa = x0 + (x2 - x0) * ((y - y0) / totalH);
       let xb;
@@ -382,10 +433,9 @@ export class Part07Beams {
       const ix1 = Math.min(SRC_W - 1, Math.floor(xa > xb ? xa : xb));
       if (ix0 > ix1) continue;
 
-      const rowBase = y * SRC_W;
-      for (let x = ix0; x <= ix1; x++) {
-        if (beamCnt[rowBase + x] < 255) beamCnt[rowBase + x]++;
-      }
+      const dRow = y * dStride;
+      beamDelta[dRow + ix0]++;
+      beamDelta[dRow + ix1 + 1]--;
     }
   }
 }

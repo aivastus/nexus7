@@ -53,7 +53,11 @@ var INLINE_FALLBACK_CSS = [
   '  width: min(100vw, calc(100vh * 4 / 3)); height: min(100vh, calc(100vw * 3 / 4));',
   '  width: min(100dvw, calc(100dvh * 4 / 3)); height: min(100dvh, calc(100dvw * 3 / 4));',
   '  display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;',
-  '  -webkit-justify-content: center; justify-content: center; background: #000; }',
+  '  -webkit-justify-content: center; justify-content: center; background: #000; overflow: hidden; }',
+  '#nexus7-sprite { position: absolute; left: 0; top: 0; width: 20%; height: 12.5%;',
+  '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
+  '  image-rendering: crisp-edges; image-rendering: pixelated;',
+  '  -webkit-backface-visibility: hidden; backface-visibility: hidden; }',
   '#nexus7-canvas { width: 100%; height: 100%; display: block; background: #000;',
   '  image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges;',
   '  image-rendering: pixelated; }',
@@ -179,6 +183,27 @@ export function bootNexus7Demo(options) {
   var fb32 = new Uint32Array(imgData.data.buffer);
   fb32.fill(BLACK_PIXEL);
   ctx2d.putImageData(imgData, 0, 0);
+
+  // Authentic AGA Lisa-style GPU hardware-sprite layer (`128×32` HIRES overlay):
+  // engaged automatically when low-end CPUs drop the playfield to `320×256` LoRes
+  // so `"MOTION BLUR"` and `"PLASMA ZOOM"` stay razor-sharp & glide smoothly at 640-wide HIRES!
+  var sprCanvas = document.getElementById('nexus7-sprite');
+  if (!sprCanvas && stage) {
+    sprCanvas = document.createElement('canvas');
+    sprCanvas.id = 'nexus7-sprite';
+    sprCanvas.width = 128;
+    sprCanvas.height = 32;
+    stage.appendChild(sprCanvas);
+  }
+  var sprCtx = sprCanvas ? sprCanvas.getContext('2d') : null;
+  var sprImg = sprCtx ? sprCtx.createImageData(128, 32) : null;
+  var sprFb32 = sprImg ? new Uint32Array(sprImg.data.buffer) : null;
+  var sprLoadedPixels = null;
+  var sprShowing = false;
+  var sprLastHx = -99999;
+  var sprLastY = -1;
+  var sprLastStageW = 0;
+  var hwSpriteActive = false;
 
   function setRenderWidth(newW) {
     if (renderW === newW) return;
@@ -483,15 +508,20 @@ export function bootNexus7Demo(options) {
       var r0 = nowMs();
       engine.render(fb32, renderW, renderH);
       presentFrame();
+      updateHardwareSprite();
       var rMs = nowMs() - r0;
 
       // Adaptive low-CPU guard (never triggers on modern devices where rMs < 3 ms):
       // if a slow legacy CPU (e.g. 2011 iPad 2 A5) takes > 28 ms to render 640×256,
-      // drop to 320×256 (2× faster pixel blit) while audio plays smoothly off-thread.
+      // drop to 320×256 LoRes playfield + GPU hardware-sprite HIRES overlays!
       if (rMs > 28 && renderW > 320) {
         slowFrames++;
         if (slowFrames >= 3) {
           setRenderWidth(320);
+          if (sprCanvas && sprFb32) {
+            hwSpriteActive = true;
+            engine.setHardwareSpriteMode(true);
+          }
           slowFrames = 0;
         }
       } else {
@@ -499,6 +529,47 @@ export function bootNexus7Demo(options) {
       }
 
       if (hudVisible) updateHud();
+    }
+
+    function updateHardwareSprite() {
+      if (!hwSpriteActive || !sprCanvas || !sprFb32) return;
+      var sp = engine.getHardwareSprite();
+      if (!sp) {
+        if (sprShowing) {
+          sprCanvas.style.display = 'none';
+          sprShowing = false;
+          sprLastHx = -99999;
+        }
+        return;
+      }
+      if (sp.pixels !== sprLoadedPixels) {
+        sprLoadedPixels = sp.pixels;
+        var px = sp.pixels;
+        var pal = sp.pal;
+        var len = sp.w * sp.h;
+        for (var k = 0; k < len; k++) {
+          var ci = px[k];
+          sprFb32[k] = ci !== 0 ? pal[ci] : 0;
+        }
+        sprCtx.putImageData(sprImg, 0, 0);
+      }
+      if (!sprShowing) {
+        sprCanvas.style.display = 'block';
+        sprShowing = true;
+      }
+      if (sp.y !== sprLastY) {
+        sprLastY = sp.y;
+        sprCanvas.style.top = ((sp.y * 100) / 256) + '%';
+      }
+      var sw = stage ? stage.clientWidth : 640;
+      if (sp.hx !== sprLastHx || sw !== sprLastStageW) {
+        sprLastHx = sp.hx;
+        sprLastStageW = sw;
+        var tx = ((sp.hx * sw) / 640).toFixed(2) + 'px';
+        var tf = 'translate3d(' + tx + ',0,0)';
+        sprCanvas.style.webkitTransform = tf;
+        sprCanvas.style.transform = tf;
+      }
     }
 
     function startDemo() {

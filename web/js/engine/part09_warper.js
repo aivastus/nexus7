@@ -122,6 +122,7 @@ export class Part09Warper {
   constructor(assets) {
     this.texRaw = assets['part09_texture.bin'];
     this.spriteData = assets['part09_sprites.bin'];
+    this.suppressSprite = false;
 
     this.texR = new Uint8Array(65536);
     this.texG = new Uint8Array(65536);
@@ -368,7 +369,7 @@ export class Part09Warper {
       }
     }
 
-    if (this.sprVisible) {
+    if (this.sprVisible && !this.suppressSprite) {
       const spr = this.spriteData;
       const sprHx = this.sprHx;
       if (sprHx < 640 && sprHx + SPR_W > 0) {
@@ -392,6 +393,20 @@ export class Part09Warper {
         }
       }
     }
+  }
+
+  /** Returns active HIRES 128×32 hardware sprite descriptor for GPU overlay compositing. */
+  getHardwareSprite() {
+    if (!this.displayOn || !this.sprVisible) return null;
+    if (this.sprHx >= 640 || this.sprHx + SPR_W <= 0) return null;
+    return {
+      pixels: this.spriteData,
+      pal: SPR_PAL,
+      w: SPR_W,
+      h: SPR_H,
+      hx: this.sprHx,
+      y: SPR_Y0,
+    };
   }
 }
 

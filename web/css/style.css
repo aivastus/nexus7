@@ -55,6 +55,23 @@ body.n7-hide-cursor * {
   -webkit-justify-content: center;
   justify-content: center;
   background: #000000;
+  overflow: hidden;
+}
+
+#nexus7-sprite {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 20%;
+  height: 12.5%;
+  display: none;
+  pointer-events: none;
+  z-index: 5;
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 #nexus7-canvas {

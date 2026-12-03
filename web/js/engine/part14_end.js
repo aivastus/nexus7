@@ -192,6 +192,57 @@ function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
   }
 }
 
+const BEAM_EDGE_STRIDE = 324; // >= SRC_W + 1 and multiple of 4 for fast Uint32Array zero-fill
+
+/** Scanline XOR-edge differential fill (2 byte writes per scanline vs ~150 pixel XORs!). */
+function fillPolyXorEdge(edgeBuf, ptsX, ptsY, n, maskBit) {
+  if (n < 3) return;
+  let minY = SRC_H;
+  let maxY = -1;
+  for (let i = 0; i < n; i++) {
+    const py = ptsY[i];
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  if (minY < 0) minY = 0;
+  if (maxY > SRC_H - 1) maxY = SRC_H - 1;
+  if (minY > maxY) return;
+
+  const nodes = POLY_NODES;
+  for (let y = minY; y <= maxY; y++) {
+    let nc = 0;
+    let j = n - 1;
+    for (let i = 0; i < n; i++) {
+      const yi = ptsY[i];
+      const yj = ptsY[j];
+      if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+        if (nc < 16) {
+          nodes[nc++] = ptsX[i] + divTrunc((y - yi) * (ptsX[j] - ptsX[i]), yj - yi);
+        }
+      }
+      j = i;
+    }
+    for (let a = 1; a < nc; a++) {
+      const key = nodes[a];
+      let b = a;
+      while (b > 0 && nodes[b - 1] > key) {
+        nodes[b] = nodes[b - 1];
+        b--;
+      }
+      nodes[b] = key;
+    }
+    const eRow = y * BEAM_EDGE_STRIDE;
+    for (let k = 0; k + 1 < nc; k += 2) {
+      const x0 = nodes[k] > 0 ? nodes[k] : 0;
+      const x1 = nodes[k + 1] < SRC_W - 1 ? nodes[k + 1] : SRC_W - 1;
+      if (x0 <= x1) {
+        edgeBuf[eRow + x0] ^= maskBit;
+        edgeBuf[eRow + x1 + 1] ^= maskBit;
+      }
+    }
+  }
+}
+
 function fillPolyColor(dst, ptsX, ptsY, n, color) {
   if (n < 3) return;
   let minY = SRC_H;
@@ -348,7 +399,10 @@ export class Part14End {
       }
     }
 
-    this.beamLayer = new Uint8Array(SRC_W * SRC_H);
+    // Scanline XOR-edge differential buffer (non-destructive on render, cleared 4 bytes/op!)
+    this.beamXorEdge = new Uint8Array(SRC_H * BEAM_EDGE_STRIDE);
+    this.beamXorEdge32 = new Uint32Array(this.beamXorEdge.buffer);
+    this.beamRowScratch = new Uint8Array(SRC_W);
     this.flyCanvas = new Uint32Array(SRC_W * SRC_H);
     this.flyPal = new Uint32Array(8);
     this.pal32Scratch = new Uint32Array(32);
@@ -422,7 +476,7 @@ export class Part14End {
     for (let bi = 0; bi < 15; bi++) {
       this.beams.push({ life: 0, planeBit: 1, edge: 0, t0: 0, age: 0 });
     }
-    this.beamLayer.fill(0);
+    this.beamXorEdge32.fill(0);
     this.abCount = 0;
     this.beamDirty = false;
     this.resetFly();
@@ -660,8 +714,8 @@ export class Part14End {
 
   _rebuildBeamLayer() {
     this.beamDirty = false;
-    const beamLayer = this.beamLayer;
-    beamLayer.fill(0);
+    this.beamXorEdge32.fill(0);
+    const edgeBuf = this.beamXorEdge;
     const abQx = this.abQx;
     const abQy = this.abQy;
     const abBit = this.abBit;
@@ -672,7 +726,7 @@ export class Part14End {
       const qBase = i * 4;
       qx[0] = abQx[qBase]; qx[1] = abQx[qBase + 1]; qx[2] = abQx[qBase + 2]; qx[3] = abQx[qBase + 3];
       qy[0] = abQy[qBase]; qy[1] = abQy[qBase + 1]; qy[2] = abQy[qBase + 2]; qy[3] = abQy[qBase + 3];
-      fillPolyXor(beamLayer, qx, qy, 4, abBit[i]);
+      fillPolyXorEdge(edgeBuf, qx, qy, 4, abBit[i]);
     }
   }
 
@@ -688,26 +742,32 @@ export class Part14End {
 
     const bgStar = this.starburst[this.starIdx];
     const triShifted = this.triMaskShifted;
-    const beamLayer = this.beamLayer;
+    const edgeBuf = this.beamXorEdge;
     const textLayer = this.textLayer;
     const textRowNonEmpty = this.textRowNonEmpty;
 
     if (width === SRC_W && height === SRC_H) {
       for (let sy = 0; sy < SRC_H; sy++) {
         const rowOff = sy * SRC_W;
+        const eRow = sy * BEAM_EDGE_STRIDE;
+        let b = 0;
         if (textRowNonEmpty[sy] === 0) {
           for (let sx = 0; sx < SRC_W; sx++) {
+            const ev = edgeBuf[eRow + sx];
+            if (ev !== 0) b ^= ev;
             const off = rowOff + sx;
-            outFb[off] = pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+            outFb[off] = pal32[triShifted[off] | ((b & 7) << 1) | (bgStar[off] & 1)];
           }
         } else {
           const hrowOff = sy * HIRES_W;
           for (let sx = 0; sx < SRC_W; sx++) {
+            const ev = edgeBuf[eRow + sx];
+            if (ev !== 0) b ^= ev;
             const tv = textLayer[hrowOff + (sx << 1)];
             const off = rowOff + sx;
             outFb[off] = tv !== 0
               ? tpal4[tv & 3]
-              : pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+              : pal32[triShifted[off] | ((b & 7) << 1) | (bgStar[off] & 1)];
           }
         }
       }
@@ -717,18 +777,24 @@ export class Part14End {
     if (width === HIRES_W && height === SRC_H) {
       for (let sy = 0; sy < SRC_H; sy++) {
         const rowOff = sy * SRC_W;
+        const eRow = sy * BEAM_EDGE_STRIDE;
         const dstBase = sy * HIRES_W;
+        let b = 0;
         if (textRowNonEmpty[sy] === 0) {
           for (let sx = 0, d = dstBase; sx < SRC_W; sx++, d += 2) {
+            const ev = edgeBuf[eRow + sx];
+            if (ev !== 0) b ^= ev;
             const off = rowOff + sx;
-            const c = pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+            const c = pal32[triShifted[off] | ((b & 7) << 1) | (bgStar[off] & 1)];
             outFb[d] = c;
             outFb[d + 1] = c;
           }
         } else {
           for (let sx = 0, d = dstBase; sx < SRC_W; sx++, d += 2) {
+            const ev = edgeBuf[eRow + sx];
+            if (ev !== 0) b ^= ev;
             const off = rowOff + sx;
-            const c = pal32[triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1)];
+            const c = pal32[triShifted[off] | ((b & 7) << 1) | (bgStar[off] & 1)];
             const tv0 = textLayer[d];
             const tv1 = textLayer[d + 1];
             outFb[d] = tv0 !== 0 ? tpal4[tv0 & 3] : c;
@@ -739,8 +805,19 @@ export class Part14End {
       return;
     }
 
+    const rowScratch = this.beamRowScratch;
+    let cachedSy = -1;
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * SRC_H) / height) | 0;
+      if (sy !== cachedSy) {
+        cachedSy = sy;
+        const eRow = sy * BEAM_EDGE_STRIDE;
+        let b = 0;
+        for (let sx = 0; sx < SRC_W; sx++) {
+          b ^= edgeBuf[eRow + sx];
+          rowScratch[sx] = b;
+        }
+      }
       const rowOff = sy * SRC_W;
       const hrowOff = sy * HIRES_W;
       const dstBase = dy * width;
@@ -754,7 +831,7 @@ export class Part14End {
         }
         const sx = ((dx * SRC_W) / width) | 0;
         const off = rowOff + sx;
-        const colIdx = triShifted[off] | ((beamLayer[off] & 7) << 1) | (bgStar[off] & 1);
+        const colIdx = triShifted[off] | ((rowScratch[sx] & 7) << 1) | (bgStar[off] & 1);
         outFb[dstBase + dx] = pal32[colIdx];
       }
     }
