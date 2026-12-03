@@ -31,6 +31,8 @@ const FONT_RAW = @embedFile("part14_font.bin"); // 28 * 32 * 15 u8 (0..3)
 const WIDTHS_RAW = @embedFile("part14_widths.bin"); // 28 u16 LE
 const PAL_RAW = @embedFile("part14_palette.bin"); // 36 u32 LE (32 beam/shadow + 4 text)
 const TRI_RAW = @embedFile("part14_triangle.bin"); // 16 i16 LE (8 vertices)
+const FLY_RAMP_RAW = @embedFile("part14_fly_ramp.bin"); // 75 u32 LE (24-bit blue ramp)
+const FLY_VERTS_RAW = @embedFile("part14_fly_verts.bin"); // 36 i16 LE (12 x 3D vertices)
 
 pub const SRC_W: usize = 320;
 pub const HIRES_W: usize = 640;
@@ -67,6 +69,25 @@ const WIDTH_TABLE = [64]WidthPair{
 /// Exact fade-from-white ramp from `15_part @ 0x00ae..0x00c6` (`0..10` divided by `10`).
 const FADE_STEPS = [12]i32{ 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
 
+/// Exact 9 beveled 3D Andromeda triangle faces from `15_part @ 0x4508..0x45c4` + `0x41d2..0x41f6`.
+const FlyFace = struct {
+    verts: []const u8,
+    col: u8,
+    shade_div: i32, // -1 = cap sharing color slot with adjacent bevel
+    col_slot: u8, // 1..7 (0 = dummy $1fe)
+};
+const FLY_FACES = [9]FlyFace{
+    .{ .verts = &.{ 0, 1, 8, 9 }, .col = 1, .shade_div = 480, .col_slot = 1 },
+    .{ .verts = &.{ 9, 8, 4, 5 }, .col = 2, .shade_div = 480, .col_slot = 2 },
+    .{ .verts = &.{ 4, 8, 10, 3 }, .col = 3, .shade_div = 480, .col_slot = 3 },
+    .{ .verts = &.{ 8, 1, 2, 10 }, .col = 4, .shade_div = 480, .col_slot = 4 },
+    .{ .verts = &.{ 7, 11, 6 }, .col = 4, .shade_div = -1, .col_slot = 0 },
+    .{ .verts = &.{ 9, 11, 7, 0 }, .col = 5, .shade_div = 240, .col_slot = 5 },
+    .{ .verts = &.{ 3, 10, 2 }, .col = 5, .shade_div = -1, .col_slot = 0 },
+    .{ .verts = &.{ 11, 9, 5, 6 }, .col = 6, .shade_div = 272, .col_slot = 6 },
+    .{ .verts = &.{ 1, 0, 7, 6, 5, 4, 3, 2 }, .col = 7, .shade_div = 560, .col_slot = 7 },
+};
+
 const Beam = struct {
     life: i16 = 0,
     plane_bit: u8 = 1,
@@ -78,6 +99,8 @@ const Beam = struct {
 pub const Part14End = struct {
     beam_pal: [32]u32, // 0..15 outside triangle, 16..31 inside triangle shadow
     text_pal: [4]u32,
+    fly_ramp: [75]u32, // 24-bit blue flat-shading ramp (`0x41f6..0x4322`)
+    fly_verts: [12][3]i32, // 12 3D triangle vertices (`0x48f4..0x493c`)
     widths: [28]u16,
     // 9 vertices (v[8] == v[0]) for beam emission after `0x007e..0x0082` (+1 on v3.x, v4.x)
     tri_x: [9]i32,
@@ -89,6 +112,14 @@ pub const Part14End = struct {
     tri_mask: [SRC_W * SRC_H]u8,
     beam_layer: [SRC_W * SRC_H]u8,
     text_layer: [HIRES_W * SRC_H]u8,
+
+    // Flying 3D Andromeda triangle intro state (`$27:2E`..`$27:3E`, 77 VBLs: `0x4180..0x4b28`)
+    fly_canvas: [SRC_W * SRC_H]u32,
+    fly_pal: [8]u32,
+    fly_a0: i32,
+    fly_a1: i32,
+    fly_a2: i32,
+    fly_z: i32,
 
     beams: [15]Beam,
     // Exact 4-word 68020 carry PRNG state (`15_part @ 0x06d8`)
@@ -133,6 +164,17 @@ pub const Part14End = struct {
         for (0..4) |i| {
             const rgb = std.mem.readInt(u32, PAL_RAW[(32 + i) * 4 ..][0..4], .little);
             self.text_pal[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
+        }
+        for (0..75) |i| {
+            const rgb = std.mem.readInt(u32, FLY_RAMP_RAW[i * 4 ..][0..4], .little);
+            self.fly_ramp[i] = 0xFF00_0000 | (rgb & 0x00FF_FFFF);
+        }
+        for (0..12) |i| {
+            self.fly_verts[i] = .{
+                std.mem.readInt(i16, FLY_VERTS_RAW[i * 6 + 0 ..][0..2], .little),
+                std.mem.readInt(i16, FLY_VERTS_RAW[i * 6 + 2 ..][0..2], .little),
+                std.mem.readInt(i16, FLY_VERTS_RAW[i * 6 + 4 ..][0..2], .little),
+            };
         }
         for (0..28) |i| {
             self.widths[i] = std.mem.readInt(u16, WIDTHS_RAW[i * 2 ..][0..2], .little);
@@ -204,6 +246,195 @@ pub const Part14End = struct {
         self.star_idx = 0;
         self.beams = @splat(Beam{});
         @memset(&self.beam_layer, 0);
+        self.resetFly();
+    }
+
+    pub fn resetFly(self: *Part14End) void {
+        // Exact initial pose (`15_part @ 0x4744` & `0x41d0`): lands at (0,0,0, z=3200) after 77 VBLs
+        self.fly_a0 = -385;
+        self.fly_a1 = -539;
+        self.fly_a2 = -231;
+        self.fly_z = 0x0078;
+        self.fly_pal = @splat(0xFF00_0000);
+        for (1..8) |i| self.fly_pal[i] = self.fly_ramp[20];
+        @memset(&self.fly_canvas, 0xFF00_0000);
+    }
+
+    inline fn sByte(byte_off: i32) i32 {
+        return @as(i32, fixed.sinQ8((byte_off & 0x0FFE) >> 1));
+    }
+
+    inline fn cByte(byte_off: i32) i32 {
+        return @as(i32, fixed.cosQ8((byte_off & 0x0FFE) >> 1));
+    }
+
+    fn fillPolyColor(dst: *[SRC_W * SRC_H]u32, pts_x: []const i32, pts_y: []const i32, color: u32) void {
+        const n = pts_x.len;
+        if (n < 3) return;
+        var min_y: i32 = SRC_H;
+        var max_y: i32 = -1;
+        for (pts_y) |py| {
+            if (py < min_y) min_y = py;
+            if (py > max_y) max_y = py;
+        }
+        min_y = @max(0, min_y);
+        max_y = @min(@as(i32, SRC_H - 1), max_y);
+        if (min_y > max_y) return;
+
+        var nodes: [16]i32 = undefined;
+        var y = min_y;
+        while (y <= max_y) : (y += 1) {
+            var nc: usize = 0;
+            var j = n - 1;
+            for (0..n) |i| {
+                const yi = pts_y[i];
+                const yj = pts_y[j];
+                if ((yi < y and yj >= y) or (yj < y and yi >= y)) {
+                    if (nc < 16) {
+                        nodes[nc] = pts_x[i] + @divTrunc((y - yi) * (pts_x[j] - pts_x[i]), yj - yi);
+                        nc += 1;
+                    }
+                }
+                j = i;
+            }
+            var a: usize = 1;
+            while (a < nc) : (a += 1) {
+                const key = nodes[a];
+                var b = a;
+                while (b > 0 and nodes[b - 1] > key) : (b -= 1) {
+                    nodes[b] = nodes[b - 1];
+                }
+                nodes[b] = key;
+            }
+            const row = dst[@as(usize, @intCast(y)) * SRC_W ..][0..SRC_W];
+            var k: usize = 0;
+            while (k + 1 < nc) : (k += 2) {
+                const x0 = @max(0, nodes[k]);
+                const x1 = @min(@as(i32, SRC_W - 1), nodes[k + 1]);
+                if (x0 <= x1) {
+                    for (@intCast(x0)..@as(usize, @intCast(x1)) + 1) |x| {
+                        row[x] = color;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Steps and rasterizes one VBL of the 77-VBL 3D Flying Andromeda Triangle intro
+    /// (`15_part @ 0x4180..0x4b28`, sync `$27:2E`..`$27:3E`).
+    pub fn stepFlyVbl(self: *Part14End) void {
+        // Exact 68020 3×3 Q8 Euler rotation matrix (`15_part @ 0x474a..0x4862`)
+        var d0: i32 = self.fly_a0 & 0x0FFE;
+        var d1: i32 = self.fly_a1 & 0x0FFE;
+        var d2: i32 = self.fly_a2 & 0x0FFE;
+        const d7: i32 = 0x0FFE;
+
+        var d3: i32 = (d0 - d1) & d7;
+        var d4: i32 = (d0 + d2) & d7;
+        var d5: i32 = (d0 - d2) & d7;
+        const a3 = d3;
+        const a4 = d4;
+        const a5 = d5;
+        const d6: i32 = (d3 - d2) & d7;
+        d3 = (d3 + d2) & d7;
+        d4 = (d4 + d1) & d7;
+        d5 = (d5 + d1) & d7;
+        d0 = (d0 + d1) & d7;
+        const a6 = d1;
+        d1 = (d1 - d2) & d7;
+        d2 = (d2 + a6) & d7;
+
+        const m0: i32 = (cByte(d2) + cByte(d1)) >> 1;
+        const m1: i32 = (sByte(d1) - sByte(d2)) >> 1;
+        const m2: i32 = -sByte(a6);
+        const m3: i32 = (((cByte(d4) + cByte(d5) - cByte(d3) - cByte(d6)) >> 1) + sByte(a4) - sByte(a5)) >> 1;
+        const m4: i32 = (((sByte(d5) + sByte(d3) - sByte(d4) - sByte(d6)) >> 1) + cByte(a4) + cByte(a5)) >> 1;
+        const m5: i32 = (-sByte(d0) - sByte(a3)) >> 1;
+        const m6: i32 = (((sByte(d4) + sByte(d5) - sByte(d3) - sByte(d6)) >> 1) + cByte(a5) - cByte(a4)) >> 1;
+        const m7: i32 = (((cByte(d4) - cByte(d5) - cByte(d3) + cByte(d6)) >> 1) + sByte(a4) + sByte(a5)) >> 1;
+        const m8: i32 = (cByte(d0) + cByte(a3)) >> 1;
+
+        var px: [12]i32 = undefined;
+        var py: [12]i32 = undefined;
+        var pz: [12]i32 = undefined;
+        for (0..12) |i| {
+            const vx = self.fly_verts[i][0];
+            const vy = self.fly_verts[i][1];
+            const vz = self.fly_verts[i][2];
+            const rz = (m6 * vx + m7 * vy + m8 * vz) >> 8;
+            const denom = @max(@as(i32, 24), rz + self.fly_z);
+            const rx = (m0 * vx + m1 * vy + m2 * vz) >> 8;
+            const ry = (m3 * vx + m4 * vy + m5 * vz) >> 8;
+            pz[i] = rz;
+            px[i] = @divTrunc(rx * 800, denom) + 160;
+            py[i] = @divTrunc(ry * 800, denom) + 140;
+        }
+
+        // Exact backface cull & dynamic per-face flat shading (`0x4388..0x43da` + `0x4322..0x435e`)
+        const VisFace = struct { idx: usize, z_avg: i32 };
+        var vis: [9]VisFace = undefined;
+        var vis_n: usize = 0;
+
+        for (FLY_FACES, 0..) |face, fi| {
+            const v0 = face.verts[0];
+            const v1 = face.verts[1];
+            const v2 = face.verts[2];
+            const cross: i32 = (px[v0] - px[v1]) * (py[v2] - py[v1]) - (py[v0] - py[v1]) * (px[v2] - px[v1]);
+            if (cross >= 0) continue;
+
+            if (face.shade_div > 0 and face.col_slot != 0) {
+                var shade_idx = @divTrunc(-cross, face.shade_div);
+                if (shade_idx < 0 or shade_idx >= 75) shade_idx = 72;
+                self.fly_pal[face.col_slot] = self.fly_ramp[@intCast(shade_idx)];
+            }
+
+            var z_sum: i32 = 0;
+            for (face.verts) |vi| z_sum += pz[vi];
+            vis[vis_n] = .{ .idx = fi, .z_avg = @divTrunc(z_sum, @as(i32, @intCast(face.verts.len))) };
+            vis_n += 1;
+        }
+
+        // Painter's sort back-to-front (largest Z farthest away drawn first)
+        for (1..vis_n) |i| {
+            const key = vis[i];
+            var j = i;
+            while (j > 0 and vis[j - 1].z_avg < key.z_avg) : (j -= 1) {
+                vis[j] = vis[j - 1];
+            }
+            vis[j] = key;
+        }
+
+        @memset(&self.fly_canvas, 0xFF00_0000);
+        for (vis[0..vis_n]) |vf| {
+            const face = FLY_FACES[vf.idx];
+            var fx: [8]i32 = undefined;
+            var fy: [8]i32 = undefined;
+            for (face.verts, 0..) |vi, k| {
+                fx[k] = px[vi];
+                fy[k] = py[vi];
+            }
+            fillPolyColor(&self.fly_canvas, fx[0..face.verts.len], fy[0..face.verts.len], self.fly_pal[face.col]);
+        }
+
+        // Advance exact 77-VBL fly-in (`0x4760..0x4768` + `0x41b8..0x41c4`), holding at landed pose
+        if (self.fly_z < 0x0C80) {
+            self.fly_a0 += 5;
+            self.fly_a1 += 7;
+            self.fly_a2 += 3;
+            self.fly_z += 0x28;
+        }
+    }
+
+    pub fn renderFly(self: *const Part14End, out_fb: []u32, width: usize, height: usize) void {
+        for (0..height) |dy| {
+            const sy = (dy * SRC_H) / height;
+            const src_row = self.fly_canvas[sy * SRC_W ..][0..SRC_W];
+            const dst_row = out_fb[dy * width ..][0..width];
+            for (0..width) |dx| {
+                const sx = (dx * SRC_W) / width;
+                dst_row[dx] = src_row[sx];
+            }
+        }
     }
 
     fn drawTextLine(self: *Part14End, line: []const u8, base_y: usize) void {

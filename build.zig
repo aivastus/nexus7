@@ -145,6 +145,8 @@ fn createEngineModule(
         .{ "part14_widths.bin", "assets/part14_widths.bin" },
         .{ "part14_palette.bin", "assets/part14_palette.bin" },
         .{ "part14_triangle.bin", "assets/part14_triangle.bin" },
+        .{ "part14_fly_ramp.bin", "assets/part14_fly_ramp.bin" },
+        .{ "part14_fly_verts.bin", "assets/part14_fly_verts.bin" },
     };
     inline for (asset_files) |entry| {
         mod.addAnonymousImport(entry[0], .{

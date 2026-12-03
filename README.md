@@ -65,16 +65,17 @@ See [docs/PHASE1_UNPACKING.md](docs/PHASE1_UNPACKING.md) for the complete binary
 ./zig-out/bin/nexus7 --flash        # Start at Part 10: 3-Beat Title Reveal ($18:00)
 ./zig-out/bin/nexus7 --morph        # Start at Part 11: 3D Morphing Quads + Sphere ($18:0C)
 ./zig-out/bin/nexus7 --plasma       # Start at Part 12: Neon Plasma Zoomer ($20:00)
-./zig-out/bin/nexus7 --scroller     # Start at Part 13: Raytraced Scroller ($24:00)
-./zig-out/bin/nexus7 --end          # Start at Part 14: End Screen ($27:3F)
+./zig-out/bin/nexus7 --scroller     # Start at 16/18: Raytraced Scroller ($24:00)
+./zig-out/bin/nexus7 --fly          # Start at 17/18: Flying 3D Triangle ($27:2E)
+./zig-out/bin/nexus7 --end          # Start at 18/18: End Screen + looping drone ($27:3F)
 ./zig-out/bin/nexus7 --headless --frames=250  # Headless throughput benchmark
 ./zig-out/bin/nexus7 --no-audio     # Disable audio output
 ```
 
 ### Interactive Controls (SDL3)
 
-- `1`–`0`: Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud (`6`), Crack (`7`), Beams (`8`), Shade Cluster (`9`), Perception (`0`)
-- `Q`–`U`: Bicubic Warper (`Q`), Flash Card (`W`), Natural Motion (`E`), Celtic Swirl Ball (`R`), Plasma Zoomer (`T`), Raytraced Scroller (`Y`), End Screen (`U`)
+- `1`–`0` (`01`–`10`): Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud (`6`), Crack (`7`), Beams (`8`), Shade Cluster (`9`), Perception (`0`)
+- `Q`–`I` (`11`–`18`): Bicubic Warper (`Q`), Flash Card (`W`), Natural Motion (`E`), Celtic Swirl Ball (`R`), Plasma Zoom (`T`), Raytraced Scroller (`Y`), Flying 3D Triangle (`U`), End Screen (`I`)
 - `Left` / `Right`: Seek `-1` / `+1` song position
 - `F`: Toggle fullscreen (4:3 letterboxed)
 - `Space`: Pause / Resume

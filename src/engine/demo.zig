@@ -38,6 +38,7 @@ pub const ActiveStage = enum {
     part11_morph,
     part12_plasma,
     part13_scroller,
+    part14_fly,
     part14_end,
 };
 
@@ -105,36 +106,38 @@ pub const DemoEngine = struct {
         if (sw < 0x180C) return .part10_flash;
         if (sw < 0x2000) return .part11_morph;
         if (sw < 0x2400) return .part12_plasma;
-        if (sw < 0x273F) return .part13_scroller;
+        if (sw < 0x272E) return .part13_scroller;
+        if (sw < 0x273F) return .part14_fly;
         return .part14_end;
     }
 
     pub fn activePartLabel(self: *const DemoEngine) []const u8 {
         return switch (self.currentStage()) {
-            .part1_intro => "Part 1: Opening Credits (DLTA)",
-            .part2_glitch => "Part 2: Glitch Transition ($04:3A)",
-            .part2_voxel => "Part 2: Voxel Landscape + Logo",
-            .part3_title => "Part 3: Nexus 7 Title (256-col AGA)",
-            .part4_sphere => "Part 4: Bouncing Golden-Ring Sphere",
+            .part1_intro => "01/18: Opening Credits (DLTA Vortex)",
+            .part2_glitch => "02/18: Glitch Collapse ($04:3A)",
+            .part2_voxel => "03/18: Voxel Landscape + Logo ($05:00)",
+            .part3_title => "04/18: Nexus 7 Title ($07:0A)",
+            .part4_sphere => "05/18: Golden-Ring Sphere ($08:00)",
             .part5_gouraud => if (self.part5.use_mesh2)
-                "Part 5: Gouraud Pulse (Mesh 2)"
+                "06/18: Gouraud Pulse — Mesh 2 ($0A:00)"
             else
-                "Part 5: Gouraud Pulse (Torus)",
-            .part6_crack => "Part 6: Jagged Crack Shutter ($0C:22)",
-            .part7_beams => "Part 7: 6-Beam Volumetric Sphere",
+                "06/18: Gouraud Pulse — Torus ($0A:00)",
+            .part6_crack => "07/18: Jagged Crack Shutter ($0C:22)",
+            .part7_beams => "08/18: Volumetric Light Beams ($0C:3C)",
             .part8_void => if (self.part8.in_phase_b)
-                "Part 8B: USE YOUR PERCEPTION ($12:32)"
+                "10/18: USE YOUR PERCEPTION ($12:32)"
             else
-                "Part 8A: SHADE CLUSTER ($0F:00)",
-            .part9_warper => "Part 9: Bicubic Motion-Blur Warper",
-            .part10_flash => "Part 10: 3-Beat Title Reveal ($18:00)",
+                "09/18: SHADE CLUSTER ($0F:00)",
+            .part9_warper => "11/18: Bicubic Motion-Blur Warper ($13:16)",
+            .part10_flash => "12/18: 3-Beat Title Reveal ($18:00)",
             .part11_morph => if (self.part11.is_sphere_phase)
-                "Part 11B: Textured Phong Sphere ($1C:3C)"
+                "14/18: Celtic Swirl Ball ($1C:3C)"
             else
-                "Part 11A: NATURAL MOTION (3D Lamp)",
-            .part12_plasma => "Part 12: Neon Plasma Zoomer ($20:00)",
-            .part13_scroller => "Part 13: Raytraced Scroller ($24:00)",
-            .part14_end => "Part 14: End Screen (MCMXCIV)",
+                "13/18: NATURAL MOTION (3D Lamp) ($18:0C)",
+            .part12_plasma => "15/18: PLASMA ZOOM ($20:00)",
+            .part13_scroller => "16/18: Raytraced Scroller ($24:00)",
+            .part14_fly => "17/18: Flying 3D Triangle ($27:2E)",
+            .part14_end => "18/18: End Screen (NEXUS 7 / MCMXCIV)",
         };
     }
 
@@ -154,11 +157,12 @@ pub const DemoEngine = struct {
             .part11_morph => self.part11.reset(),
             .part12_plasma => self.part12.reset(),
             .part13_scroller => self.part13.reset(),
+            .part14_fly => self.part14.resetFly(),
             .part14_end => self.part14.reset(),
         }
     }
 
-    /// Jumps directly to any of the 14 stages with synchronized music & state.
+    /// Jumps directly to any stage with synchronized music & state.
     pub fn jumpToStage(self: *DemoEngine, stage: ActiveStage) void {
         self.end_reached = (stage == .part14_end);
         switch (stage) {
@@ -184,6 +188,7 @@ pub const DemoEngine = struct {
             .part11_morph => self.music.seek(0x18, 0x0C),
             .part12_plasma => self.music.seek(0x20, 0x00),
             .part13_scroller => self.music.seek(0x24, 0x00),
+            .part14_fly => self.music.seek(0x27, 0x2E),
             .part14_end => self.music.seek(0x27, 0x3F),
         }
         self.resetStage(stage);
@@ -262,6 +267,7 @@ pub const DemoEngine = struct {
             .part11_morph => self.part11.stepVbl(sw),
             .part12_plasma => self.part12.stepVbl(),
             .part13_scroller => self.part13.stepVbl(),
+            .part14_fly => self.part14.stepFlyVbl(),
             .part14_end => self.part14.stepVbl(),
         }
     }
@@ -283,12 +289,13 @@ pub const DemoEngine = struct {
             .part11_morph => self.part11.render(out_fb, width, height),
             .part12_plasma => self.part12.render(out_fb, width, height),
             .part13_scroller => self.part13.render(out_fb, width, height),
+            .part14_fly => self.part14.renderFly(out_fb, width, height),
             .part14_end => self.part14.render(out_fb, width, height),
         }
     }
 };
 
-test "DemoEngine transitions cleanly across all 14 parts of Nexus 7" {
+test "DemoEngine transitions cleanly across all 18 stages of Nexus 7" {
     const allocator = std.testing.allocator;
     const eng = try allocator.create(DemoEngine);
     defer allocator.destroy(eng);
@@ -301,7 +308,7 @@ test "DemoEngine transitions cleanly across all 14 parts of Nexus 7" {
         .part1_intro,   .part2_glitch,    .part2_voxel,  .part3_title,
         .part4_sphere,  .part5_gouraud,   .part6_crack,  .part7_beams,
         .part8_void,    .part9_warper,    .part10_flash, .part11_morph,
-        .part12_plasma, .part13_scroller, .part14_end,
+        .part12_plasma, .part13_scroller, .part14_fly,   .part14_end,
     };
 
     for (stages) |st| {

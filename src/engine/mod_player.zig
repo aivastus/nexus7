@@ -64,6 +64,7 @@ pub const ModPlayer = struct {
     row: u8 = 0,
     tick: u8 = 0,
     speed: u8 = 6,
+    halted: bool = false,
     next_song_pos: ?u8 = null,
     tick_sample_rem: usize = 0,
 
@@ -174,10 +175,19 @@ pub const ModPlayer = struct {
         self.song_pos = target_pos;
         self.row = target_row;
         self.speed = active_speed;
+        self.halted = false;
         self.tick = 0;
         self.next_song_pos = null;
         for (&self.channels) |*ch| {
             ch.* = .{};
+        }
+        // End-screen jump (`$27:3F`): row `$3E` triggers the 3 looping ambient drone voices
+        // (`s23/p856`, `s23/p856`, `s22/p604` @ `C00`) before row `$3F` raises them with `EA6`
+        // and executes `F00` to halt the sequencer while the drone loops infinitely.
+        if (target_pos == 0x27 and target_row == 0x3F) {
+            self.row = 0x3E;
+            self.processRow();
+            self.row = 0x3F;
         }
         self.processRow();
         self.tick = 1;
@@ -201,6 +211,7 @@ pub const ModPlayer = struct {
     }
 
     fn advanceTick(self: *ModPlayer) void {
+        if (self.halted) return;
         if (self.tick >= self.speed) {
             self.tick = 0;
             if (self.next_song_pos) |jump_pos| {
@@ -289,7 +300,11 @@ pub const ModPlayer = struct {
                     }
                 },
                 0xF => {
-                    if (par >= 1 and par <= 31) {
+                    if (par == 0) {
+                        // ProTracker / P60A `F00`: halt pattern sequencer while active
+                        // looping Paula voices (end-screen ambient drone) play forever.
+                        self.halted = true;
+                    } else if (par <= 31) {
                         self.speed = par;
                     }
                 },

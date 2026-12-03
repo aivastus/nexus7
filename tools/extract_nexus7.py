@@ -940,6 +940,14 @@ def main() -> None:
     (ASSETS_DIR / "part14_palette.bin").write_bytes(struct.pack("<36I", *p14_pal))
     p14_tri = struct.unpack(">16h", p14[0x3E5E:0x3E7E])
     (ASSETS_DIR / "part14_triangle.bin").write_bytes(struct.pack("<16h", *p14_tri))
+    # Flying 3D Andromeda triangle intro ($27:2E..$27:3E): 75-color 24-bit blue ramp @ 0x41f6..0x4322 + 12 3D verts @ 0x48f4..0x493c
+    p14_fly_ramp = []
+    for i in range(75):
+        hi, lo = struct.unpack(">HH", p14[0x41F6 + i * 4 : 0x41FA + i * 4])
+        p14_fly_ramp.append(aga_hilo_to_24(hi, lo))
+    (ASSETS_DIR / "part14_fly_ramp.bin").write_bytes(struct.pack("<75I", *p14_fly_ramp))
+    p14_fly_verts = struct.unpack(">36h", p14[0x48F4:0x493C])
+    (ASSETS_DIR / "part14_fly_verts.bin").write_bytes(struct.pack("<36h", *p14_fly_verts))
 
     print(f"Extracted all assets from {SRC_EXE.name} into {ASSETS_DIR}/:")
     print(f"  nexus7.mod             : {len(mod_bytes):7d} bytes (exact P60A -> ProTracker M.K.)")

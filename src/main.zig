@@ -82,6 +82,8 @@ fn parseArgs(args: []const [:0]const u8) !Config {
             cfg.start_stage = .part12_plasma;
         } else if (std.mem.eql(u8, arg, "--part=13") or std.mem.eql(u8, arg, "--scroller")) {
             cfg.start_stage = .part13_scroller;
+        } else if (std.mem.eql(u8, arg, "--fly")) {
+            cfg.start_stage = .part14_fly;
         } else if (std.mem.eql(u8, arg, "--part=14") or std.mem.eql(u8, arg, "--end")) {
             cfg.start_stage = .part14_end;
         } else if (std.mem.eql(u8, arg, "--glitch")) {
@@ -107,17 +109,17 @@ fn printUsage() void {
         \\  --part=1..14       Jump directly to any of the 14 demo parts
         \\  --glitch           Start at Part 2 Glitch Transition ($04:3A)
         \\  --voxel / --title / --sphere / --gouraud / --crack / --beams
-        \\  --void / --warper / --flash / --morph / --plasma / --scroller / --end
+        \\  --void / --warper / --flash / --morph / --plasma / --scroller / --fly / --end
         \\  --no-audio         Disable audio output
         \\  --frames=N         Exit after N 50Hz PAL VBL ticks
         \\  --headless         Render offscreen + mix MOD audio and print throughput
         \\  --fb=/dev/ttyE0    NetBSD wscons device path
         \\
-        \\macOS SDL3 Hotkeys (chronological across rows 1..0 and Q..U):
-        \\  1..0     Intro (1), Glitch (2), Voxel (3), Title (4), Sphere (5),
-        \\           Gouraud (6), Crack (7), Beams (8), Shade Cluster (9), Perception (0)
-        \\  Q..U     Warper (Q), Flash Card (W), Natural Motion (E), Swirl Ball (R),
-        \\           Plasma Zoomer (T), Raytraced Scroller (Y), End Screen (U)
+        \\macOS SDL3 Hotkeys (chronological 01..18 across rows 1..0 and Q..I):
+        \\  1..0     01 Intro (1), 02 Glitch (2), 03 Voxel (3), 04 Title (4), 05 Sphere (5),
+        \\           06 Gouraud (6), 07 Crack (7), 08 Beams (8), 09 Shade Cluster (9), 10 Perception (0)
+        \\  Q..I     11 Warper (Q), 12 Flash Card (W), 13 Natural Motion (E), 14 Swirl Ball (R),
+        \\           15 Plasma Zoom (T), 16 Raytraced Scroller (Y), 17 Flying Triangle (U), 18 End Screen (I)
         \\  Left/Rt  Seek -1 / +1 song position
         \\  F        Toggle fullscreen (4:3 letterboxed)
         \\  Space    Pause / Resume
@@ -238,6 +240,7 @@ fn runDesktopSdl3(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !void {
                 .jump_part11_ball => demo.jumpToBall(),
                 .jump_part12_plasma => demo.jumpToStage(.part12_plasma),
                 .jump_part13_scroller => demo.jumpToStage(.part13_scroller),
+                .jump_part14_fly => demo.jumpToStage(.part14_fly),
                 .jump_part14_end => demo.jumpToStage(.part14_end),
                 .seek_prev => demo.seekSongPosDelta(-1),
                 .seek_next => demo.seekSongPosDelta(1),
