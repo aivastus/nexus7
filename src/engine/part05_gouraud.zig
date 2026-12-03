@@ -22,6 +22,7 @@ const PALETTE_BYTES = @embedFile("part05_palette.bin");
 const SPRITE_PIXELS = @embedFile("part05_sprites.bin");
 
 pub const SRC_W: usize = 320;
+pub const HIRES_W: usize = 640;
 pub const SRC_H: usize = 256;
 const SPR_W: usize = 192;
 const SPR_H: usize = 32;
@@ -296,7 +297,9 @@ pub const Part05Gouraud = struct {
         const s1: i32 = fixed.sinQ8(a1_idx);
         const c1: i32 = fixed.cosQ8(a1_idx);
 
-        // Dual light positions (`0306..0310`: both lights track spline (lx, ly), z = 0)
+        // Dual orbiting point lights (`0306..0314` + `4cb0..4d00`):
+        //   Light 1 orbits in XY plane: (lx, ly, 0)  [$4d52, $4d54, $4d56]
+        //   Light 2 orbits in YZ plane: (0, lx, ly)  [$4d58, $4d5a, $4d5c]
         const lx = self.light_x;
         const ly = self.light_y;
 
@@ -311,12 +314,18 @@ pub const Part05Gouraud = struct {
             const rz = (c1 * vz - s1 * ty) >> 8;
             const ry = (c1 * ty + s1 * vz) >> 8;
 
-            // Exact dual point-light intensity (`4cac..4d0e`)
+            // Exact dual point-light intensity (`4cb0..4d12`)
             const d1x = rx - lx;
             const d1y = ry - ly;
             const d1z = rz;
             const l1 = @max(@as(i32, 0), 31 - ((d1x * d1x + d1y * d1y + d1z * d1z) >> 8));
-            const shade = std.math.clamp(l1 + l1, 1, 31);
+
+            const d2x = rx;
+            const d2y = ry - lx;
+            const d2z = rz - ly;
+            const l2 = @max(@as(i32, 0), 31 - ((d2x * d2x + d2y * d2y + d2z * d2z) >> 8));
+
+            const shade = std.math.clamp(l1 + l2, 1, 31);
 
             const z_proj = @max(@as(i32, 32), rz + 400);
             const sx = @divTrunc(rx * 400, z_proj) + self.obj_cx;
@@ -330,16 +339,15 @@ pub const Part05Gouraud = struct {
             };
         }
 
-        // Backface cull & collect visible triangles
+        // Exact backface cull (`0x2666..0x2726`): front-facing triangles have cross > 0!
         var vis_count: usize = 0;
         for (faces, 0..) |f, idx| {
             const p0 = self.proj_verts[f.i0];
             const p1 = self.proj_verts[f.i1];
             const p2 = self.proj_verts[f.i2];
 
-            // Screen-space signed area (check front-facing winding)
             const cross = (p1.sx - p0.sx) * (p2.sy - p0.sy) - (p1.sy - p0.sy) * (p2.sx - p0.sx);
-            if (cross >= 0) continue;
+            if (cross <= 0) continue;
 
             self.vis_faces[vis_count] = .{
                 .idx = @intCast(idx),
@@ -348,7 +356,7 @@ pub const Part05Gouraud = struct {
             vis_count += 1;
         }
 
-        // Painter's sort back-to-front (largest z farthest away -> draw descending)
+        // Painter's sort back-to-front (largest z farthest away -> draw descending, `0x052e..0x05d8`)
         const vis = self.vis_faces[0..vis_count];
         std.sort.pdq(DrawFace, vis, {}, struct {
             fn lessThan(_: void, a: DrawFace, b: DrawFace) bool {
@@ -365,10 +373,7 @@ pub const Part05Gouraud = struct {
             );
         }
 
-        // 3. Overlay 192x32 "GOURAUD PULSE" AGA sprites (`0230..0282`)
-        self.renderTitleSprites();
-
-        // 4. Present 320x256 -> output framebuffer (exact 3x integer scale on 1024x768)
+        // 3. Present 320x256 -> output framebuffer (exact 3x integer scale on 1024x768)
         if (width == 1024 and height == 768) {
             const border_x: usize = 32;
             const border_col = self.live_pal[0];
@@ -391,6 +396,8 @@ pub const Part05Gouraud = struct {
                 @memcpy(out_fb[(dy0 + 1) * width ..][0..width], dst_row0);
                 @memcpy(out_fb[(dy0 + 2) * width ..][0..width], dst_row0);
             }
+            // 4. Overlay native HIRES (640px) "GOURAUD PULSE" AGA sprites (`BPLCON3 = $00A0`)
+            self.renderTitleSprites(out_fb, width, height, border_x, width - 2 * border_x);
             return;
         }
 
@@ -405,34 +412,46 @@ pub const Part05Gouraud = struct {
                 sx_fp +%= step_x;
             }
         }
+        self.renderTitleSprites(out_fb, width, height, 0, width);
     }
 
-    fn renderTitleSprites(self: *Part05Gouraud) void {
-        // Exact parabolic slide-in/out from `0230..0282` (centered around VBL $226 = 550)
+    /// Overlays the 192×32 AGA HIRES (`640×256`, `BPLCON3=$00A0`, `FMODE=$000F`)
+    /// `"GOURAUD PULSE"` sprite (`0x0230..0x0282`, resting `hx = 466`, `y = 214`).
+    fn renderTitleSprites(
+        self: *const Part05Gouraud,
+        out_fb: []u32,
+        fb_w: usize,
+        fb_h: usize,
+        active_x0: usize,
+        active_w: usize,
+    ) void {
         const v: i32 = @intCast(self.vbl_tick % 1100);
         const dist: i32 = @intCast(@abs(v - 0x226));
         if (dist >= 0x1C2) return; // off-screen right
 
-        var slide_dx: i32 = 0;
+        var slide_dx_hires: i32 = 0;
         if (dist >= 0x17C) {
             const d = dist - 0x17C;
-            slide_dx = (d * d) >> 4;
+            // `0x024e..0x0252`: `(d * d) >> 3` in SHRES ticks = `(d * d) >> 4` HIRES px
+            slide_dx_hires = (d * d) >> 4;
         }
-        const spr_x: i32 = 122 + slide_dx;
-        const spr_y: i32 = 216;
+        // Resting `$05a8` -> SPRxPOS `$b5` (181) -> `(181*2 - 129)*2 = 466` HIRES px, `y = $102 - $2c = 214`
+        const spr_hx: i32 = 466 + slide_dx_hires;
+        const spr_y: i32 = 214;
 
-        for (0..SPR_H) |sy| {
-            const py = spr_y + @as(i32, @intCast(sy));
-            if (py < 0 or py >= @as(i32, SRC_H)) continue;
-            const dst_row = self.canvas[@as(usize, @intCast(py)) * SRC_W ..][0..SRC_W];
-            const src_row = SPRITE_PIXELS[sy * SPR_W ..][0..SPR_W];
-            for (0..SPR_W) |sx| {
-                const px = spr_x + @as(i32, @intCast(sx));
-                if (px < 0 or px >= @as(i32, SRC_W)) continue;
-                const col_idx = src_row[sx];
+        for (0..fb_h) |dy| {
+            const py: i32 = @intCast((dy * SRC_H) / fb_h);
+            if (py < spr_y or py >= spr_y + @as(i32, SPR_H)) continue;
+            const src_row = SPRITE_PIXELS[@as(usize, @intCast(py - spr_y)) * SPR_W ..][0..SPR_W];
+            const dst_row = out_fb[dy * fb_w ..][0..fb_w];
+
+            for (0..active_w) |ax| {
+                const hx: i32 = @intCast((ax * HIRES_W) / active_w);
+                if (hx < spr_hx or hx >= spr_hx + @as(i32, SPR_W)) continue;
+                const col_idx = src_row[@intCast(hx - spr_hx)];
                 if (col_idx != 0) {
                     // Palette entries 35, 36, 37 = sprite colors 1, 2, 3
-                    dst_row[@intCast(px)] = self.live_pal[34 + col_idx];
+                    dst_row[active_x0 + ax] = self.live_pal[34 + col_idx];
                 }
             }
         }
@@ -453,13 +472,6 @@ pub const Part05Gouraud = struct {
         const dx_long = @divTrunc((v2.sx - v0.sx) << 16, total_h);
         const ds_long = @divTrunc((v2.shade - v0.shade) << 16, total_h);
 
-        // Constant horizontal dShade/dX across the triangle plane
-        const mid_x = (v0.sx << 16) + dx_long * (v1.sy - v0.sy);
-        const mid_s = (v0.shade << 16) + ds_long * (v1.sy - v0.sy);
-        const span_dx = ((v1.sx << 16) - mid_x) >> 16;
-        if (span_dx == 0) return;
-        const ds_dx = @divTrunc((v1.shade << 16) - mid_s, span_dx);
-
         // Top half: v0 -> v1
         const top_h = v1.sy - v0.sy;
         if (top_h > 0) {
@@ -476,7 +488,6 @@ pub const Part05Gouraud = struct {
                     (v0.shade << 16) + ds_long * dy,
                     (v0.sx << 16) + dx_short * dy,
                     (v0.shade << 16) + ds_short * dy,
-                    ds_dx,
                 );
             }
         }
@@ -498,7 +509,6 @@ pub const Part05Gouraud = struct {
                     (v0.shade << 16) + ds_long * dy_l,
                     (v1.sx << 16) + dx_short * dy_s,
                     (v1.shade << 16) + ds_short * dy_s,
-                    ds_dx,
                 );
             }
         }
@@ -511,7 +521,6 @@ pub const Part05Gouraud = struct {
         sa_in: i32,
         xb_in: i32,
         sb_in: i32,
-        ds_dx: i32,
     ) void {
         var xa = xa_in;
         var sa = sa_in;
@@ -524,8 +533,10 @@ pub const Part05Gouraud = struct {
 
         const x0_raw = xa >> 16;
         const x1_raw = xb >> 16;
-        if (x1_raw <= 0 or x0_raw >= @as(i32, SRC_W) or x1_raw <= x0_raw) return;
+        const span_w = x1_raw - x0_raw;
+        if (x1_raw <= 0 or x0_raw >= @as(i32, SRC_W) or span_w <= 0) return;
 
+        const ds_dx = @divTrunc(sb - sa, span_w);
         const x0 = @max(x0_raw, 0);
         const x1 = @min(x1_raw, @as(i32, SRC_W));
         var s = sa + ds_dx * (x0 - x0_raw);
