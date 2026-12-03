@@ -1,13 +1,39 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 01: Opening Credits & DLTA Vortex
  * (`04_part_0728e6.bin` + `01_part_000faa.bin`, sync `$00:00` – `$04:1E`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part01_intro.zig`:
- *   - 704×136 4-bitplane double-buffered DLTA background animation (alternating
- *     Stream 0 [planes 0–1] and Stream 1 [planes 2–3] every PAL VBL).
- *   - 39-glyph 32×38×2bpp proportional font flying from deterministic 68k PRNG
- *     scatter positions (`$0eec`, seed `$0fda`) into centered credits words.
- *   - 64-entry 24-bit AGA palette with exact 129-step fade curve (`$02b0`).
+ * CODER FOLKLORE — INTERLEAVED 704×136 HIRES DLTA & THE HALF-BANDWIDTH TRICK
+ * ----------------------------------------------------------------------------
+ * Opening a 1994 AGA demo with a smooth full-screen 704×136 HIRES 4-bitplane
+ * hypnotic vortex at 50 Hz sounds impossible on a 14 MHz CPU — 4 bitplanes of
+ * `704 × 136` is `47,872` bytes per frame (`2.4 MB/s` raw!). Andromeda pulled
+ * it off with three classic Amiga tricks:
+ *
+ *   1. **Split-Plane Alternating IFF-ANIM `DLTA` Compression**:
+ *      Instead of delta-decoding all 4 bitplanes every single VBL, the animation
+ *      is split into TWO independent vertical-column delta streams:
+ *        - **Stream 0** (`offset 0x00000`) updates only bitplanes 0 & 1
+ *        - **Stream 1** (`offset 0x22CDC`) updates only bitplanes 2 & 3
+ *      On alternating VBLs, the 68020 decodes ONLY half the bitplanes into the
+ *      back buffer (`bgBufs[0]` / `bgBufs[1]`), cutting Chip RAM write traffic
+ *      in half while producing an ethereal 50 Hz shimmering motion!
+ *   2. **Double-Buffered Interleaved Bitplanes (`$43c0` & `$fec0`)**:
+ *      Each half-buffer stores plane A and plane B interleaved line-by-line
+ *      (`stride = 176 bytes = 2 × 88`), matching the exact Amiga Blitter /
+ *      `BPLxMOD` interleaved memory layout.
+ *   3. **Deterministic 68k Carry-PRNG Flying Credits (`$0eec`, seed `$0fda`)**:
+ *      All 47 letters across the 6 credits (`andromeda`, `dr.jekyll`, `mr.hyde`,
+ *      `interphace`, `archmage`, `view`) start scattered via a 4-word 68020
+ *      `addx` carry-chain PRNG and fly into centered 2bpp overlay planes (bits
+ *      4–5 of the 64-color AGA palette), while the 24-bit palette breathes using
+ *      an exact 129-entry non-linear fade curve (`$02b0`).
+ *
+ * Porting gotcha: The DLTA decoder must strictly preserve the double-buffer
+ * swap cadence (`frontIdx ^= 1`) and 2-frame delta semantics (each `DLTA` chunk
+ * encodes the diff against `frame N-2`, NOT `frame N-1`!), otherwise pixels
+ * immediately dissolve into rainbow static!
  */
 
 import {

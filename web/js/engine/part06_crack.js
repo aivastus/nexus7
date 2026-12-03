@@ -1,15 +1,36 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 06: Jagged Crack Shutter + 18 Volumetric Light Beams
  * (`11_part_0a16c6.bin`, sync `$0C:22` – `$0C:3B`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part06_crack.zig`:
- *   - Tears the 320×256 starry nebula open along the exact 8-segment jagged
- *     vertical crack (`0x042c`), opening half-width `progress >> 3` (`0..63` px).
- *   - 18 volumetric light beams (`0x0d54..0x1006`, 9 left / 9 right) projected
- *     from `(160, 128)` to the `[0..335] × [0..255]` border and XOR-filled into
- *     3 additive light bitplanes (`BLTCON1 = $0012`) using the exact 64-entry
- *     strobing width LUT (`0x0450`) and 4-word addx PRNG (`0x1008`, seed `0x1028`).
- *   - Fades all 32 AGA palette entries smoothly to pure `#ffffff` white (`120a..12ea`).
+ * CODER FOLKLORE — BITPLANE-STACKED VOLUMETRIC LIGHT WITH BLITTER XOR FILL
+ * ----------------------------------------------------------------------------
+ * Lasting just 26 tracker rows (`~2.5 seconds`), this transition rips the space
+ * nebula open down a jagged lightning-like crack while blazing volumetric rays
+ * erupt out of the fissure into a pure whiteout — using one of the Amiga
+ * Blitter's coolest built-in hardware superpowers:
+ *
+ *   1. **Hardware Blitter Area Fill (`BLTCON1 = $0012` Exclusive-OR Fill)**:
+ *      On an Amiga, you don't scan-convert convex polygons with the CPU! You
+ *      draw ONLY single-pixel outlines using the Blitter's hardware line-drawer
+ *      (one pixel per scanline per edge), then trigger a single descending
+ *      Blitter DMA pass with Exclusive-OR fill enabled. The Blitter sweeps right-
+ *      to-left across the bitplane flipping a carry bit every time it hits an
+ *      edge pixel, filling arbitrary polygons at DMA speed!
+ *   2. **Zero-Alpha-Blend Volumetric Overlap (`3` Independent Light Bitplanes)**:
+ *      Each of the `18` shooting beams (9 left, 9 right) is projected from
+ *      `(160, 128)` out to the `336×256` overscan border (`BUF_W = 336`, cropped
+ *      by `BUF_X_OFF = 16`!) and XOR-filled into ONE of 3 light bitplanes
+ *      (`bit 2, 3, or 4`). Whenever two or three beams overlap on different
+ *      bitplanes, their binary bitmask automatically indexes a brighter tier of
+ *      the 32-color AGA palette — giving lush additive volumetric light shafts
+ *      with ZERO per-pixel blending math!
+ *   3. **Strobing Width Table (`0x0450`)**:
+ *      Look closely at `BEAM_WIDTH_LUT[20..35]`: alternating `[0, 0]` zero-width
+ *      gaps right in the middle of each beam's lifespan make the rays crackle and
+ *      flicker like an unstable plasma rift before fading the whole 32-color
+ *      palette to pure `#FFFFFF` (`120a..12ea`)!
  */
 
 import { packAbgr, clamp, divTrunc, readU32LE } from './fixed.js';

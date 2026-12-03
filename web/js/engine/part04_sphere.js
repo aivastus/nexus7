@@ -1,14 +1,41 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 04: Golden-Ring Hollow 3D Sphere
  * (`09_part_08a38c.bin` + `06_part_07fea0.bin`, sync `$08:00` – `$09:3F`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part04_sphere.zig`:
- *   - 320×256 4-color starry nebula fading in from black over 50 VBLs (`0246`).
- *   - Bouncing 208×200 radius-100 hollow 5-ring sphere (`SPH_CX = 100`, matching
- *     `part04_sphere_shade.bin` `x = [0..199]`), exact right-handed latitude rings
- *     and polar caps (`0x07d8..0x0802`), zero-multiply trig rotation (`0d82..0ea4`).
- *   - Exact 2-frame `x_raw` shift register (`0x072e`: `$06ea/$06ec`) and 4-buffer
- *     sphere axis pipeline (`0x07a8`), exiting cleanly off-screen at `bounce_t == 0x28`.
+ * CODER FOLKLORE — ANALYTIC RAY-TRACED RINGS & QUAD-BUFFERED COPPER TRICKS
+ * ----------------------------------------------------------------------------
+ * At first glance this looks like a pre-rendered animation of a hollow golden
+ * sphere bouncing across a starry space nebula. It's NOT pre-rendered — the
+ * 68EC020 evaluates the 3D sphere rotation LIVE every frame using a sneaky
+ * pre-lit Phong trick:
+ *
+ *   1. **Pre-Baked 208×200 Sphere Shading Mask (`part04_sphere_shade.bin`)**:
+ *      Because a sphere's screen-space silhouette and directional Phong shading
+ *      NEVER change when the sphere rotates around its own center, Andromeda
+ *      pre-baked the exact 4-bit Phong luminance of every `(x, y)` pixel inside
+ *      radius 100 (`SPH_R2 = 10000`). At runtime the CPU only needs to compute
+ *      one dot-product per pixel (`h = dot(normal, rotatedAxis)`) to test whether
+ *      `(x, y)` lies inside one of the 5 hollow latitude rings (`inRingBand`),
+ *      showing bright gold on the front hemisphere (`z > 0`) and dark bronze
+ *      through the hollow gaps on the back hemisphere (`z < 0`)!
+ *   2. **Zero-Multiply 3×3 Axis Rotation (`0d82..0ea4`)**:
+ *      The sphere's symmetry axis is rotated by the classic prosthaphaeresis
+ *      trig-sum matrix (zero `muls` instructions), while the Copper glides the
+ *      entire sphere bitplane around the screen via `BPLxPTH/L` + `BPLCON1`.
+ *   3. **Three Hardware Quirks Uncovered During Porting**:
+ *      - **`SPH_CX = 100` (not `104`!)**: Even though the bitplane stride is
+ *        208px (`26` bytes), the pre-baked shading disk sits in `x = [0..199]`,
+ *        centered at `100`! Centering at `104` shifts the rings 4px off the
+ *        shading highlight.
+ *      - **2-Frame `xRaw` Shift Register (`0x072e`) + 4-Buffer Axis Ring (`0x07a8`)**:
+ *        The 68020 runs a quad-buffered async render queue ahead of the Copper
+ *        beam, introducing an exact 2-VBL horizontal lag (`$06ea/$06ec`) and
+ *        4-buffer rotation pipeline delay!
+ *      - **Clean Off-Screen Hold (`bounceT === 0x28`)**: Near `$09:3F` the sphere
+ *        drops cleanly off the bottom edge and MUST hold at `0x28` — wrapping it
+ *        causes a 4-frame ghost flash right before Part 5 starts!
  */
 
 import {

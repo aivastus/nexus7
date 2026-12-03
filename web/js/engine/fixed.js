@@ -1,12 +1,37 @@
 /**
+ * ============================================================================
  * Nexus 7 — Shared 68020 Fixed-Point Math, Sine LUT, & Pixel Packing Helpers
+ * ============================================================================
  *
- * Mirrors `src/engine/fixed.zig`:
- *   - Exact 2560-entry Q8.8 signed sine/cosine lookup table ripped from
- *     `00_player.bin + 0xfb0` (originally delta-decoded into `hunk1 + $b6b88`
- *     and passed to every demo part via `$14(a0)`).
- *   - Integer division, clamping, binary readers, and native little-endian
- *     Canvas2D ImageData (`0xAABBGGRR`) pixel packing helpers.
+ * CODER FOLKLORE — HOW A 14 MHz 68EC020 DID REAL-TIME 3D WITHOUT AN FPU
+ * ----------------------------------------------------------------------------
+ * A stock Amiga 1200 shipped with a Motorola 68EC020 at 14.1875 MHz and ZERO
+ * floating-point hardware (`muls.w` took ~28 cycles, `divs.w` took ~56+ cycles).
+ * To run real-time 3D rotation, Gouraud shading, bicubic warping, and voxel
+ * raycasting at 50 Hz PAL, Andromeda's master bootstrap (`00_player.bin + 0xfb0`)
+ * delta-decoded ONE shared 2,560-entry Q8.8 signed sine table into Fast/Chip RAM
+ * (`hunk1 + $b6b88`) and passed its pointer to every demo part via `$14(a0)`.
+ *
+ *   1. Why 2,560 entries instead of 2,048?
+ *      `2048 + 512 = 2560`. Because a quarter-turn (90°) is 512 entries,
+ *      `cos(a)` is literally `SIN_LUT[(a & 0x7FF) + 512]` — zero wrapping
+ *      branches in the inner loop!
+ *   2. Zero-multiply 3×3 Euler matrices:
+ *      Across Parts 5, 11, 13, and 14, you'll see wild chains of `d0..d6`
+ *      angle sums/differences feeding `sinQ8`/`cosQ8`. That's the classic
+ *      demoscene Werner/prosthaphaeresis trig trick:
+ *        `cos(a) * cos(b) = (cos(a + b) + cos(a - b)) >> 1`
+ *      building an entire 3×3 Q8 rotation matrix using ONLY additions,
+ *      subtractions, and 1-bit arithmetic shifts — ZERO `muls` instructions!
+ *   3. Why `divTrunc` (`(a / b) | 0`) instead of `Math.floor(a / b)`?
+ *      68020 `divs.w` truncates toward ZERO (`-7 / 2 = -3`), whereas JS
+ *      `Math.floor` rounds toward `-Infinity` (`-4`). Getting signed division
+ *      semantics exact is mandatory for bit-exact 3D projection and scanlines.
+ *   4. Canvas2D pixel packing (`0xAABBGGRR`):
+ *      Browser `ImageData` wraps a little-endian `Uint8ClampedArray` `[R,G,B,A]`,
+ *      so writing a `Uint32Array` view requires ABGR (`0xFF000000 | B<<16 | G<<8 | R`).
+ *      Pre-packing every AGA palette into ABGR32 lets every scanline blit write
+ *      one native 32-bit word per pixel with zero per-pixel channel swizzling.
  */
 
 export const SIN_PERIOD = 2048;

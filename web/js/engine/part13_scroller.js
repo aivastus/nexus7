@@ -1,17 +1,46 @@
 /**
- * Nexus 7 — Part 13: The Legendary Raytraced Scroller
+ * ============================================================================
+ * Nexus 7 — Part 13: The Legendary Raytraced 3D Extruded Scroller
  * (`14_part_0a3562.bin`, sync `$24:00` – `$27:3E`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part13_scroller.zig`:
- *   - 16 looping pre-raytraced `352×96×4bpp` tilted metallic ribbon texture frames.
- *   - Exact 32-color 24-bit AGA palette (0..15 walls, 16..31 lit top surface).
- *   - Exact 68020 3×3 Q8 rotation matrix pre-transforming all 30 vector glyphs
- *     (`a..z . , - !`) + exact 3D scroll velocity `(-264, -980, +136)`.
- *   - Exact 16-slot active character ring buffer, 4-VBL stock A1200 decrunch lead-in,
- *     Amiga Blitter even-odd XOR fill onto bitplane 5, and Blitter `$B8` vertical
- *     extrusion.
- *   - Exact PAL AGA Copper window: `sy 0..95` black, `sy 96..191` extruded letters,
- *     `sy 192..255` repeated row 95 wall columns, active 320px crop `fx = 16..335`.
+ * CODER FOLKLORE — FAKING REAL-TIME 3D RAYTRACED EXTRUSION WITH BLITTER `$B8`
+ * ----------------------------------------------------------------------------
+ * Ask any Amiga scener what their jaw-drop moment in *Nexus 7* was, and half of
+ * them will immediately say: *"that impossible raytraced 3D metallic scroller!"*
+ * Towering chrome letters seem to emerge from a liquid-metal ribbon and plunge
+ * straight down off the bottom of the screen at a locked 50 Hz. How on earth
+ * did a 1994 Amiga 1200 pull that off?! Four interlocking hardware miracles:
+ *
+ *   1. **Just 16 Pre-Raytraced Ribbon Frames (`352×96×4bpp`)**:
+ *      Andromeda didn't raytrace the letters — they pre-raytraced ONLY 16
+ *      looping frames of a tilted, undulating metallic wave ribbon (`framesRaw`).
+ *   2. **3D Vector Glyphs + Blitter XOR Fill into Bitplane 5 (`0x0282`)**:
+ *      All 30 characters (`a..z . , - !`) are tiny 2D vector outlines pre-rotated
+ *      once at init by the zero-multiply 3×3 matrix (`0x053a`), including entry
+ *      0 `(-164, 46)` which magically transforms into the exact 3D scroll velocity
+ *      `(-264, -980, +136)`! Every VBL, up to 16 active glyphs advance by `vel`,
+ *      project onto `352×96`, and Blitter-XOR-fill onto **Bitplane 5** (`mask`).
+ *   3. **Single-Pass Blitter Minterm `$B8` Vertical Extrusion (`0x0110`)**:
+ *      Here is the genius stroke! One 4-channel Amiga Blitter cookie-cut pass
+ *      with `BLTCON0 = $0FB8` runs top-to-bottom executing:
+ *        `D[y, x] = mask[y, x] ? tex[y, x] : D[y - 1, x]`
+ *      Wherever Bitplane 5 (`mask`) is `1`, it stamps the gleaming metallic
+ *      ribbon texel (`pal[16..31]`, bright silver-white top face); wherever
+ *      `mask` is `0`, it drags the texel straight down from row `y - 1` into
+ *      `pal[0..15]` (cooler silver-blue vertical extruded walls)!
+ *   4. **Free Infinite Bottom Walls via Copper `BPLxMOD = -56` (`$eb`)**:
+ *      Scanlines `0..95` are pure black (`DIWSTRT = $8c71`); `96..191` display
+ *      the 5-bitplane extruded ribbon; and at scanline `192` (`$eb`), the Copper
+ *      drops Bitplane 5 (`BPLCON0 = $4201`) and sets **`BPLxMOD = -56`** (negative
+ *      line width!) so the Amiga DMA simply re-fetches scanline 95 forever down
+ *      to scanline 255 — extruding the 3D pillars to the bottom edge for ZERO
+ *      CPU or Blitter cycles!
+ *
+ * Porting gotchas: Notice `frameIdx = 2` on reset (exact 2-VBL triple-buffered
+ * mask ring `$fd0 -> $fd8 -> $fd4`), `fx = 16 + ...` (cropping the 352px `$71..$d1`
+ * overscan buffer to the active 320px PAL viewport), and the 4-VBL decrunch
+ * lead-in matching stock 14 MHz A1200 timing past `$24:00`!
  */
 
 import { sinQ8, cosQ8, divTrunc, readU16LE, readI16LE, readAbgrPalette } from './fixed.js';

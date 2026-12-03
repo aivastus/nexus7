@@ -1,13 +1,35 @@
 /**
- * Nexus 7 — Part 09: 16-Frame Motion-Blurred Bicubic Texture Warper
+ * ============================================================================
+ * Nexus 7 — Part 09: "MOTION BLUR" — 16-Frame Motion-Blurred Bicubic Warper
  * (`10a_part_08b166.bin`, sync `$13:16` – `$17:3F`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part09_warper.zig`:
- *   - 12-point bicubic Hermite forward-difference patch (`0x0242..0x058c`) over
- *     a `64×128` Copper chunky grid rendered every 4 VBLs (12.5 Hz stock A1200)
- *     into a 16-frame rolling box filter with 12-bit AGA quantization.
- *   - Centered `256×256` Copper viewport (`DIWSTRT=$2ca1`, 32px black borders)
- *     + `"MOTION / BLUR"` 128×32 HIRES sprite (`d1 = $02a8 -> hx = 84`).
+ * CODER FOLKLORE — 16-FRAME TEMPORAL BOX BLUR OVER A 64×128 COPPER CHUNKY GRID
+ * ----------------------------------------------------------------------------
+ * Real-time motion blur on a 1994 Amiga 1200?! Andromeda pulled off one of the
+ * slickest illusions of the entire AGA era by combining THREE distinct tricks:
+ *
+ *   1. **Copper-Chunky `64 × 128` True-Color Grid (Zero Bitplanes!)**:
+ *      Instead of fighting planar bitplanes and c2p, the Copper writes 64
+ *      consecutive `COLOR00` registers across each 2-scanline row (`4×2` LoRes
+ *      chunky blocks) inside a centered `256×256` window (`DIWSTRT = $2ca1`,
+ *      leaving crisp 32px black pillarbox borders on left & right!).
+ *   2. **Zero-Multiply Bicubic Hermite Forward Differences (`0x0242..0x058c`)**:
+ *      A 12-control-point bicubic surface patch (`INIT_CTRL`, animated across
+ *      8 velocity phases `PHASE_VELS`) sounds insanely expensive — evaluating
+ *      `u(x,y)` and `v(x,y)` cubics per pixel would crush a 68EC020. Instead,
+ *      Andromeda converts the cubic polynomial along each scanline into 3rd-order
+ *      **finite forward differences** (`p += dp; dp += ddp; ddp += dddp`),
+ *      computing smooth curved texture warps using ONLY 3 integer additions per
+ *      texel!
+ *   3. **O(1) 16-Frame Rolling Box Filter (`RING_LEN = 16`)**:
+ *      Summing 16 frames per pixel would take 16 reads per texel. Instead,
+ *      Andromeda keeps a 16-slot ring buffer + running RGB sum per cell: each
+ *      new frame (rendered every 4 VBLs = 12.5 Hz stock A1200 speed) simply does
+ *      `sum += newTexel - oldestTexel`, then shifts `sum >> 4` directly into
+ *      12-bit AGA Copper `COLOR00` words! Meanwhile, the `"MOTION / BLUR"`
+ *      HIRES 128×32 hardware sprite floats crisply over the chunky grid at
+ *      `d1 = $02a8 -> hx = 84`.
  */
 
 import { sinQ8, cosQ8, packAbgr, readU32LE } from './fixed.js';

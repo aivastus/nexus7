@@ -1,13 +1,28 @@
 /**
- * Nexus 7 — Part 03: "NEXUS 7" Archmage Title Picture
+ * ============================================================================
+ * Nexus 7 — Part 03: "NEXUS 7" Archmage Title Picture & Copper Shatter
  * (`05_part_076dd0.bin`, sync `$07:0A` – `$07:3F`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part03_title.zig`:
- *   - 320×256 256-color (8-bitplane AGA) title artwork fading down from pure
- *     white over 64 VBLs (`016c`).
- *   - At `$07:33`, applies growing per-scanline Copper `BPLCON1` horizontal
- *     shatter jitter (`±0..±32` LoRes pixels via 3×16-bit PRNG `0114..016a`)
- *     while fading cleanly to black over 64 VBLs (`0198`).
+ * CODER FOLKLORE — 256-COLOR AGA SHOWCASE & ZERO-BLIT `BPLCON1` SHATTER
+ * ----------------------------------------------------------------------------
+ * After the stark 1-bitplane voxel hills, Andromeda hits you with a blinding
+ * white flash that resolves into Archmage's full **256-color (8-bitplane) AGA**
+ * title screen — a huge flex in 1994 when OCS/ECS Amigas maxed out at 32 colors!
+ *
+ * Hardware & Porting Tricks:
+ *   1. **24-Bit AGA Palette Fades (`016c` & `0198`)**:
+ *      Fading 256 colors in 24-bit RGB without touching a single pixel of the
+ *      81,920-byte 8-bitplane bitmap: each VBL interpolates `pal[0..255]` from
+ *      `#FFFFFF` down to target over 64 VBLs using `((target - base) * t) >> 6`.
+ *   2. **Zero-CPU-Pixel-Copy Horizontal Shatter (`$07:33`)**:
+ *      When the snare hits at `$07:33`, the entire 256-color picture appears to
+ *      tear into 256 violently jittering horizontal ribbons as it fades to black.
+ *      Moving 8 bitplanes per frame with the CPU would crawl; instead, Andromeda
+ *      uses a **per-scanline Copper list** rewriting `BPLCON1` (AGA fine scroll)
+ *      and `BPLxPTH/L` word-pointer offsets on EVERY scanline `y = 0..255`,
+ *      driven by a tiny 3-word 68020 carry-PRNG (`0114..016a`, seeds `$FDEA`,
+ *      `$0921`, `$D1A9`) scaled from `±0` to `±32` LoRes pixels!
  */
 
 import { packAbgr, clamp, readU32LE } from './fixed.js';

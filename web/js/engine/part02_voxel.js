@@ -1,13 +1,43 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 02: Glitch Collapse & Voxel Landscape + Andromeda Logo
  * (`03_part_045ca8.bin`, sync `$04:3A` – `$07:09`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part02_voxel.zig`:
- *   - `$04:3A..$04:3F`: 17-VBL vertical aperture glitch collapse over Part 1's DLTA buffer.
- *   - `$05:00..$07:09`: 512×512 stochastic-dithered voxel heightmap raycaster (`88 × 40`)
- *     + 176×74×5bpp Andromeda inverted-triangle logo (`adda.w #$42`, `LOGO_X_BYTE = 66`),
- *     cropped to the exact active 640-HIRES PAL viewport (`x = 64..703` of 704px fetch),
- *     with authentic AGA `BPLCON3=$0020` 12-bit quantized palette (`#222244` indigo terrain).
+ * CODER FOLKLORE — COPPER HIJACKING & 1-BITPLANE STOCHASTIC HIRES VOXELS
+ * ----------------------------------------------------------------------------
+ * Part 2 packs TWO unforgettable 1994 Amiga 1200 stunts into one executable:
+ *
+ *   1. **Glitch Collapse (`$04:3A` – `$04:3F`, 17 VBLs)**:
+ *      Rather than drawing a transition graphic, Andromeda's Copper list simply
+ *      *hijacks Part 1's still-resident 4-bitplane vortex frame in Chip RAM*!
+ *      Every VBL it shrinks an aperture window (`GLITCH_WINDOWS`) and rewrites
+ *      Copper bitplane pointers mid-screen to jump to random scanlines with a
+ *      `0`/`2`-byte horizontal fetch jitter and black dropout gaps — giving that
+ *      iconic CRT horizontal-hold collapse for practically zero CPU cost!
+ *   2. **HIRES Stochastic-Dithered Voxel Raycaster (`$05:00` – `$07:09`)**:
+ *      Rendering a Comanche-style voxel terrain in 704×256 HIRES on a 14 MHz
+ *      68EC020 without chunky video RAM required brutal ingenuity:
+ *        - **Zero-divide projection LUT**: All `32 × 40 × 64` `(elevation, depth,
+ *          height)` screen-Y projections are precomputed into `projTable` so the
+ *          inner raymarcher never executes a single `divs` instruction!
+ *        - **1-bitplane 8-level stochastic popcount dithering (`ditherTable`)**:
+ *          Instead of plotting 8-bit chunky pixels and running a costly c2p pass,
+ *          each of the `88` horizontal columns writes ONE 8-pixel byte directly
+ *          into a single HIRES bitplane (`voxelPlane`), picking a random 8-bit
+ *          mask with exact popcount `1..8` (`513` masks per density) from a 4-word
+ *          PRNG — turning 1-bit monochrome into velvety shaded indigo hills!
+ *        - **Why `#222244` instead of 24-bit smooth gradients?**:
+ *          In `03_part @ 0x1f4c`, Andromeda wrote `BPLCON3 = $0020` (LOCT=0 only,
+ *          classic OCS/ECS 12-bit RGB quantization!), clamping each channel to
+ *          `nibble * 0x11`. Emulating that exact 12-bit quantization was crucial
+ *          to match the real A1200's deep indigo terrain color!
+ *        - **Exact AGA Overscan Crop & Logo Placement**:
+ *          The raycaster renders 88 bytes (`704 px`), while the PAL Copper fetch
+ *          window crops the active 640px display to `x = 64..703` (`ACTIVE_X0=64`)
+ *          and stamps the 176×74 5-bitplane Andromeda logo at `adda.w #$42`
+ *          (`LOGO_X_BYTE = 66` -> active X `464`), running at authentic stock
+ *          A1200 3-VBL (~16.7 fps) raycast cadence!
  */
 
 import {

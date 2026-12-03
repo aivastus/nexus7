@@ -1,13 +1,37 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 05: "GOURAUD PULSE" (Dual-Mesh 3D Gouraud + Negative Flash)
  * (`07_part_08645e.bin`, sync `$0A:00` – `$0C:21`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part05_gouraud.zig`:
- *   - Mesh 1 (`0x3c28/0x3ef8`): 120-vertex, 240-triangle torus.
- *   - Mesh 2 (`0x2bd4/0x314a`): 233-vertex, 463-triangle sculpted object.
- *   - Dual orbiting point lights (`0418` Hermite spline), object flight path
- *     (`5a76` Hermite spline), periodic inverted-luminance flash pulse (`0284`,
- *     `5c78` 26-step recovery curve), and 192×32 `"GOURAUD PULSE"` HIRES sprite.
+ * CODER FOLKLORE — 1994 REAL-TIME GOURAUD SHADING ON A PLANAR AMIGA 1200
+ * ----------------------------------------------------------------------------
+ * Real-time Gouraud shading was the holy grail of 1994 Amiga 1200 demos —
+ * Amiga's AGA chipset had NO chunky framebuffer mode, so every smooth-shaded
+ * triangle had to be rasterized into a chunky buffer in Fast/Chip RAM and then
+ * converted into 6–8 planar bitplanes via a chunky-to-planar (c2p) routine!
+ *
+ * Hardware & Porting Tricks:
+ *   1. **Two Distinct 3D Meshes Choreographed on Cubic Hermite Splines**:
+ *      - **Mesh 1 (`0x3c28 / 0x3ef8`)**: 120-vertex, 240-triangle torus.
+ *      - **Mesh 2 (`0x2bd4 / 0x314a`)**: 233-vertex, 463-triangle sculpted organic
+ *        form that swoops in after Mesh 1 exits downward along `POS_SPLINE` (`5a76`).
+ *   2. **Dual Orbiting Point Lights + Negative-Luminance Pulse (`0284`)**:
+ *      Vertex brightness combines two orbiting light sources travelling along
+ *      `LIGHT_SPLINE` (`0418`). Periodically, Andromeda snaps the 24-bit AGA
+ *      palette into an inverted high-contrast negative flash and smoothly eases
+ *      it back over the exact 26-step recovery table `PULSE_CURVE` (`5c78`) —
+ *      all done by rewriting palette registers in Copper RAM, ZERO pixel redraw!
+ *   3. **HIRES AGA Hardware Sprite Overlay (`"GOURAUD PULSE"`)**:
+ *      Notice the razor-sharp `192×32` 640px-resolution `"GOURAUD PULSE"` title
+ *      floating above a 320px-resolution LoRes 3D screen! AGA allowed 64-bit
+ *      HIRES hardware sprites (`SPRxPOS/CTL`) to composite at 2× horizontal
+ *      resolution directly over a LoRes playfield for free.
+ *   4. **Porting Gotcha — Banishing the 1-Frame Center Blip at `$0A:00`**:
+ *      Initializing `objCx = 30, objCy = -128` places Mesh 1 cleanly above the
+ *      top border on VBL 0 before `POS_SPLINE` enters — paired with `DemoEngine`
+ *      rendering `prevStage`, this eliminated a sneaky 1-frame live-playback
+ *      center flash right at the `$0A:00` music handoff!
  */
 
 import {

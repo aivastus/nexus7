@@ -1,11 +1,25 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 10: 3-Beat Synchronized Title Card Reveal
  * (`10b_part_093c72.bin`, sync `$18:00` – `$18:0B`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part10_flash.zig`:
- *   - `$18:00`: 320×107×5bpp center artwork over deep midnight blue (`#000033`).
- *   - `$18:04`: Flashes in the 640×19×2bpp HIRES top text banner (Y = 27..45).
- *   - `$18:07`: Flashes in the 640×19×2bpp HIRES bottom text banner (Y = 209..227).
+ * CODER FOLKLORE — MIXING LORES 5-BITPLANE & HIRES 2-BITPLANE IN ONE PAL FRAME
+ * ----------------------------------------------------------------------------
+ * One of Amiga's superpowers that PC VGA cards could only dream of in 1994 was
+ * **mid-frame Copper resolution switching** (`BPLCON0`):
+ *
+ *   - Scanlines `27..45`   (`$18:04` beat): **640px HIRES, 2 bitplanes** (4 colors)
+ *     for crisp top banner typography.
+ *   - Scanlines `73..179`  (`$18:00` beat): **320px LoRes, 5 bitplanes** (32 colors)
+ *     for rich full-color center artwork over deep `#000033` midnight blue.
+ *   - Scanlines `209..227` (`$18:07` beat): **640px HIRES, 2 bitplanes** again
+ *     for the bottom banner.
+ *
+ * All three bands coexist on the exact same 50 Hz PAL frame because the Copper
+ * rewrites `BPLCON0`, `BPLxPTH/L`, and `COLOR00..31` on the fly during horizontal
+ * blanking! Rendering our browser canvas natively at `640 × 256` lets those
+ * razor-sharp 640px HIRES banners shine cleanly alongside the 320px center logo.
  */
 
 import { readAbgrPalette } from './fixed.js';

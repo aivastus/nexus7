@@ -1,13 +1,42 @@
 /**
+ * ============================================================================
  * Nexus 7 — 4-Channel Amiga Paula ProTracker MOD Replayer
+ * ============================================================================
  *
- * Exact port of `src/engine/mod_player.zig` for `assets/nexus7.mod`
- * (losslessly converted from the original P60A module inside `nexus7.exe`).
+ * CODER FOLKLORE — PAULA DMA, P60A PACKING, & THE `$6F8` MASTER CLOCK
+ * ----------------------------------------------------------------------------
+ * Inside the original `nexus7.exe`, the soundtrack wasn't stored as a raw `.mod`
+ * file — Andromeda packed it with Jarno Paananen's **The Player 6.0A (P60A)**
+ * to shave kilobytes off disk/RAM and squeeze the replay routine down to a few
+ * raster lines per PAL frame. During extraction we losslessly reconstructed the
+ * exact 4-channel `M.K.` ProTracker module (`assets/nexus7.mod`).
  *
- * Runs at exact Amiga PAL 50Hz VBL timing (`sampleRate / 50` stereo frames per
- * VBL tick) with 4-tap Catmull-Rom interpolation and authentic LRRL Paula stereo
- * panning (25% crossfeed), exposing `syncWord() = (songPos << 8) | row` matching
- * `$6f8` (`$c(a0)`) in the original 68020 master VBL interrupt handler.
+ * Hardware & Porting Tricks:
+ *   1. **Exact PAL Paula Period Math**:
+ *      Amiga's Paula audio chip clocks its 4 DMA channels directly from the PAL
+ *      master color-carrier crystal (`3,546,894.6 Hz`). A ProTracker period `P`
+ *      plays back at `3,546,894.6 / P` samples/sec — so resampling to any modern
+ *      browser sample rate (`44.1 kHz` or `48 kHz`) simply steps each channel by
+ *      `(PAULA_PAL_CLOCK / period) / sampleRate` with 4-tap Catmull-Rom spline
+ *      interpolation to keep high-pitched Amiga leads crisp without harsh aliasing.
+ *   2. **Authentic LRRL Panning (with 25% Crossfeed)**:
+ *      On real Amiga hardware, Paula's RCA jacks hard-wired channels `0 & 3` to
+ *      100% Left and `1 & 2` to 100% Right (`L-R-R-L`). On 1994 CRT speakers
+ *      that sounded huge; on modern headphones 100% separation causes ear fatigue,
+ *      so we mix `75% / 25%` crossfeed — preserving the iconic Amiga stereo stage
+ *      while sounding comfortable on headphones.
+ *   3. **The `$6f8` Global Conductor**:
+ *      Every 50 Hz PAL VBL interrupt, the player updates `(songPos << 8) | row`
+ *      at `$6f8` (`$c(a0)`). Every single demo part polls that 16-bit word to
+ *      trigger transitions, title flashes (`$18:04`, `$18:07`), shatter cues
+ *      (`$07:33`), and the finale (`$27:3F`). Notice in `seek(pos, row)` we even
+ *      replay prior `Fxx` speed commands and prime the sustaining End Screen
+ *      ambient drone at `$27:3F` so jumping directly to any stage sounds right!
+ *   4. **Zero-File `AudioWorklet` in a Single-File Bundle**:
+ *      `buildModPlayerWorkletCode()` serializes `ModPlayer` into a self-contained
+ *      `Blob` URL for `AudioWorkletNode`, emitting exact per-VBL `syncWord` ticks
+ *      back to the main thread so audio and visuals stay sample-locked with zero
+ *      drift — even from a single standalone `.js` file!
  */
 
 export const PAL_VBL_HZ = 50;

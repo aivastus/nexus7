@@ -1,15 +1,34 @@
 /**
+ * ============================================================================
  * Nexus 7 — Part 07: Volumetric Light-Beam Sphere
  * (`12_part_0a1f34.bin`, sync `$0C:3C` – `$0E:3F`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part07_beams.zig`:
- *   - 6-emitter metallic sphere pulsing on a 28-VBL parabolic heartbeat
- *     (`scale = 80..135`, sphere radius `(160 * scale) >> 8`) and orbiting on a
- *     Lissajous path (`0x03f4..0x0474`).
- *   - 4-phase angular velocity schedule (`0x0ce4`), zero-multiply 3×3 trig
- *     rotation (`0d34..0e9a`), `$8a / 128` cone flare (`0x0554..0x05ba`),
- *     foreshortened portal ellipses, and dynamic white camera lens flare when
- *     any beam sweeps directly into the viewer (`ez < -140`).
+ * CODER FOLKLORE — 6-EMITTER VOLUMETRIC CONES, BITPLANE REUSE, & LENS FLARE
+ * ----------------------------------------------------------------------------
+ * Emerging out of Part 6's whiteout, a metallic sphere throbs to the kick drum
+ * while firing 6 volumetric searchlight cones from its ±X, ±Y, ±Z poles —
+ * blinding the screen whenever an emitter sweeps past the camera!
+ *
+ * Hardware & Porting Tricks:
+ *   1. **Zero-Extra-RAM Background Reuse (`BG_REMAP = [3, 1, 0, 2]`)**:
+ *      Look at `this.bgPixels = assets['part04_bg.bin']`! Andromeda didn't ship
+ *      a second nebula backdrop for Part 7 — `12_part @ 0x1206` simply points
+ *      its Copper bitplane registers at Part 4's still-resident Chip RAM bitmap
+ *      with swapped bitplane pointers (`[3, 1, 0, 2]`) and a fresh AGA palette!
+ *   2. **Parabolic 28-VBL Heartbeat & Lissajous Orbit (`0x03f4..0x0474`)**:
+ *      Every 28 VBLs the sphere radius (`(160 * scale) >> 8`, `scale = 80..135`)
+ *      snaps outward on a crisp quadratic kick-drum pulse while orbiting across
+ *      the screen. All 6 emitters (`±150` along each axis) rotate via the
+ *      zero-multiply 3×3 trig-sum matrix (`0d34..0e9a`) through a 4-phase angular
+ *      velocity schedule (`ROT_VELS @ 0x0ce4`).
+ *   3. **Geometric Cone Flare (`$8a / 128`) & Dynamic Camera Glare**:
+ *      Each visible pole renders a foreshortened circular portal ellipse plus a
+ *      projected trapezoidal light cone widening by `138 / 128` (`$8a`), XOR-
+ *      filled onto additive beam bitplanes. Whenever any emitter points almost
+ *      straight at the viewer (`ez < -140`), the entire 24-bit AGA palette
+ *      blooms toward blinding white — a silky camera lens flare with zero
+ *      extra overdraw!
  */
 
 import { sinQ8, cosQ8, packAbgr, clamp, divTrunc, readU32LE } from './fixed.js';

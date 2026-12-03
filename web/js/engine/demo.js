@@ -1,15 +1,30 @@
 /**
+ * ============================================================================
  * Nexus 7 — Master Demo Engine (`DemoEngine`)
+ * ============================================================================
  *
- * Exact port of `src/engine/demo.zig`:
- *   Drives the authentic ProTracker music (`assets/nexus7.mod`) and all 14
- *   reverse-engineered AGA demo parts locked to the 50 Hz PAL VBL and the
- *   original `(songPos << 8) | row` sync word (`$6f8`).
+ * CODER FOLKLORE — THE `$6F8` MASTER SEQUENCER & RACE-FREE STAGE HANDOFFS
+ * ----------------------------------------------------------------------------
+ * On the original Amiga 1200, `artifact/nexus7.exe` (`0x15a..0x402`) ran a tiny
+ * master conductor loop in Fast RAM: while the 50 Hz PAL VBL interrupt ticked
+ * the P60A ProTracker music player and wrote `(songPos << 8) | row` into `$6f8`,
+ * the main thread waited for exact sync milestones (`$04:3A`, `$05:00`, `$07:0A`,
+ * `$08:00`, `$0A:00`, `$0C:22`, `$0C:3C`, `$0F:00`, `$13:16`, `$18:00`, `$18:0C`,
+ * `$20:00`, `$24:00`, `$27:2E`, `$27:3F`), decrunching and launching each part!
  *
- * Notice `stepVbl(externalSyncWord?)` accepts an optional sync word pushed from
- * the Web Audio `AudioWorklet` (so visuals lock tightly to the real-time audio
- * thread) OR defaults to `this.music.syncWord()` when running in single-thread
- * / headless verification mode.
+ * Porting Tricks That Keep Browser Playback Rock-Solid:
+ *   1. **Audio-Thread-Locked 50 Hz VBL Ticks**:
+ *      Instead of guessing 50 Hz with `setInterval` (which drifts against Web
+ *      Audio hardware clocks), `stepVbl(externalSyncWord)` consumes exact per-VBL
+ *      `syncWord` ticks pushed directly from our `AudioWorklet` (or
+ *      `ScriptProcessorNode`) whenever `ModPlayer` finishes one `sampleRate / 50`
+ *      PAL tick — zero audio/visual drift over the entire 5-minute demo!
+ *   2. **Why `render()` Switches on `this.prevStage` (Not `currentStage()`)**:
+ *      In live high-refresh playback (60/120 Hz), an audio callback can advance
+ *      `syncWord` past a handoff boundary (like `$0A:00`) a millisecond *before*
+ *      the next 50 Hz `stepVbl()` resets and steps the incoming part. Switching
+ *      `render()` strictly on `this.prevStage` guarantees we NEVER flash an
+ *      un-initialized or un-stepped frame on stage transitions!
  */
 
 import { initFixedLut } from './fixed.js';

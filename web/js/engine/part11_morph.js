@@ -1,25 +1,50 @@
 /**
- * Nexus 7 — Part 11: "NATURAL MOTION" (Hopping 3D Lamp + Staircase) & Celtic Swirl Sphere
+ * ============================================================================
+ * Nexus 7 — Part 11: "NATURAL MOTION" (Hopping 3D Lamp) & Celtic Swirl Sphere
  * (`10c_part_095700.bin` + `10d_decrunched.bin`, sync `$18:0C` – `$1F:3F`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part11_morph.zig`:
- *   - **Subpart 11A (`$18:0C` – `$1C:3B`, `10c_part` — "NATURAL MOTION")**:
- *     * Renders the exact 3 pre-scaled 3D Gouraud checkerboard room/staircase scenes
- *       (`0x40b0/0x533e` Scene 1 stairs, `0x460c/0x59e2 + 0x4ed8` Scene 2 room,
- *       `0x4a00/0x5e5e + 0x4ed8` Scene 3 room) with exact camera angles, focal lengths,
- *       painter's Z-sort, alternating checkerboard tint (`+0`/`+4`), radial-vignette
- *       vertex lighting (`0x36c8..0x3734`), and 32-shade ice-blue-to-white palette.
- *     * Executes the exact 6-opcode articulated Luxo-style Desk Lamp rig VM
- *       (`0x2a32..0x3028`) directly on the original 21 cubic Bézier spline chains,
- *       exact 2-bone circle-intersection elbow IK (`0x2ed4`), exact 40-vertex 5-cuboid
- *       lamp geometry (`0x302a`), exact 30-face table (`0x3d00`), and 32-shade warm
- *       brown-to-cream AGA palette (`0x94e8`).
- *     * Authentic 68EC020 static room pre-render blackouts (20/45/44 VBLs) and clean
- *       Scene 3 exit to black until `$1C:3C`.
- *   - **Subpart 11B (`$1C:3C` – `$1F:3F`, `10d_decrunched.bin`)**:
- *     * Exact `104×104` Q8.8 UV Celtic swirl sphere (`tex0`/`tex90`), 8-bank Phong
- *       shading, Bit-4 glossy burgundy nebula environment reflection map, 2-VBL
- *       double-buffered surface updates, and `DIWSTRT = $2b81` (`-1` scanline) crop.
+ * CODER FOLKLORE — A 6-OPCODE INVERSE-KINEMATICS LAMP VM & DUAL-MAP SPHERE
+ * ----------------------------------------------------------------------------
+ * Part 11 contains TWO beloved Amiga legends back-to-back:
+ *
+ *   A. **"NATURAL MOTION" (`10c_part`, `$18:0C` – `$1C:3B`) — Pixar Luxo Jr. on A1200!**
+ *      Instead of baking hundreds of kilobytes of 3D keyframes, Andromeda wrote
+ *      a **6-opcode articulated character-animation VM** (`0x2a32..0x3028`) in
+ *      68020 assembly that animates a 40-vertex, 5-cuboid desk lamp LIVE:
+ *        - **Op 0 (`0x2f9e`)**: Evaluates 21 cubic Bézier spline chains using a
+ *          precomputed Bernstein weight LUT (`0x8a5a`) to drive foot/head targets.
+ *        - **Op 1 (`0x2ed4`)**: Solves exact **2-bone analytical circle-intersection
+ *          elbow IK** (`L1 = 74, L2 = 66`) in integer math so the articulated arm
+ *          bends naturally as the lamp squashes and leaps!
+ *        - **Op 2 & Op 4 (`0x2ade`, `0x2cb2`)**: Construct orthonormal 3D bone
+ *          frames via cross-products and transform all 40 lamp vertices into
+ *          world space over the static Gouraud checkerboard staircase/rooms.
+ *      **Hardware & Porting Discoveries**:
+ *        - Why `cxScr = 165 + dxOff` (not `160`)? Buffer center `176` (`0x05ae`)
+ *          plus Copper `DDFSTRT = $30` (`-16` LoRes px vs `$38`) plus `BPLCON1 =
+ *          $55` (`+5` LoRes px) equals `176 - 16 + 5 = 165`!
+ *        - Why the brief black pauses (20 / 45 / 44 VBLs) between scenes? On a
+ *          real 14 MHz 68EC020, pre-rendering each static Gouraud checkerboard
+ *          room takes ~0.4–0.9 s! And when Scene 3 finishes, the lamp exits
+ *          cleanly to black until `$1C:3C` (never looping back to Scene 1!).
+ *
+ *   B. **Celtic Swirl Phong Sphere (`10d_decrunched`, `$1C:3C` – `$1F:3F`)**:
+ *      A glossy 256-color bouncing sphere that starts monochrome silver over
+ *      pure black, then blooms at VBL `226..258` (`$e2..$102`) into swirling
+ *      terracotta/purple Celtic knots over a burgundy nebula:
+ *        - **Quadrant-Mirrored `104×104` Q8.8 UV Map (`0xd518`)** + **90°-Rotated
+ *          Texture (`tex90 @ 0x0692`)** so Z-axis roll (`0..127`) always samples
+ *          cache-friendly contiguous spans!
+ *        - **Bit-4 World-Locked Glossy Environment Reflection (`0xa080..0xd518`)**:
+ *          Bitplane 4 adds a glossy specular reflection of the burgundy nebula
+ *          that stays upright in world space even when `flip180` flips the knot
+ *          texture upside down!
+ *        - **Asymmetric 50 Hz Copper / 25 Hz CPU Pipeline (`0x0044..0x0088`)**:
+ *          Hardware Copper glides the sphere's parabolic bounce `(cx, cy)` at a
+ *          silky 50 Hz while the 68EC020 double-buffers the 5-bitplane rotated
+ *          surface every 2 VBLs — AND `DIWSTRT = $2b81` sits 1 scanline higher
+ *          than standard PAL `$2c`!
  */
 
 import {

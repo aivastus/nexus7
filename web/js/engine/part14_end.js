@@ -1,17 +1,48 @@
 /**
- * Nexus 7 — Part 14: Flying 3D Andromeda Triangle & End Screen ("nexus 7 / andromeda / in mcmxciv")
+ * ============================================================================
+ * Nexus 7 — Part 14: Flying 3D Andromeda Triangle & End Screen
  * (`15_part_0c1e06.bin`, sync `$27:2E` – `$27:3F`)
+ * ============================================================================
  *
- * Exact port of `src/engine/part14_end.zig`:
- *   - **Stage 17 (`$27:2E` – `$27:3E`)**: 77-VBL Flying 3D beveled Andromeda triangle
- *     with dynamic per-face 75-shade blue flat shading and painter's Z-sort.
- *   - **Stage 18 (`$27:3F`)**:
- *     * 32-color electric-blue beam/shadow AGA palette (16..31 = 50% dimmed triangle shadow).
- *     * Exact 4-word carry PRNG (`$fdf6, $feff, $e803, $fe23`).
- *     * 8 precomputed cycling radial starburst frames (240 wedges each).
- *     * 15 real-time shooting volumetric beams emitted from edges `0,1,3,4,5,7`.
- *     * HIRES `640×256` sprite text overlay (`"nexus 7"`, `"andromeda"`, `"in mcmxciv"`).
- *     * 12-VBL fade-in from pure `#ffffff` white.
+ * CODER FOLKLORE — 5-BITPLANE INTERLEAVED LIGHT-SHAFTS & INVISIBLE STARBURST
+ * ----------------------------------------------------------------------------
+ * The grand finale of *Nexus 7* pairs a crisp 77-VBL 3D logo fly-in with one
+ * of the most atmospheric Amiga end screens ever coded (`"nexus 7 / andromeda /
+ * in mcmxciv"`):
+ *
+ *   1. **Stage 17 (`$27:2E` – `$27:3E`) — 77-VBL Flying 3D Andromeda Triangle**:
+ *      A 12-vertex, 9-face beveled 3D Andromeda logo tumbles forward from deep
+ *      Z (`0x0078`) with angular increments `(+5, +7, +3)` and `z += $28` so it
+ *      lands cleanly at exact pose `(0, 0, 0, z = 3200)` right on the `$27:3F`
+ *      finale flash! Each visible bevel computes its screen-space cross-product
+ *      area divided by a per-face normal divisor (`shadeDiv`) to index a lush
+ *      75-entry electric-blue flat-shading ramp (`flyRamp`), updating just 7
+ *      Copper color slots per frame!
+ *   2. **Stage 18 (`$27:3F`) — Bitplane-Interleaving Wizardry (`0x5984`)**:
+ *      Every pixel's 5-bit palette index `(0..31)` is assembled directly by
+ *      hardware DMA from THREE completely independent bitplane layers — zero
+ *      compositing math by the CPU:
+ *        - **Bit 4 (`triMask`, static Bitplane 3)**: The inverted Andromeda
+ *          triangle silhouette! Instead of drawing a solid color, setting bit 4
+ *          selects `pal[16..31]` — a **50%-dimmed shadow copy** of `pal[0..15]`,
+ *          turning the triangle into a translucent smoked-glass prism casting a
+ *          subtle shadow across every beam that passes behind it! (Note the
+ *          subtle 68k quirk at `0x007e..0x0082`: vertices 3 & 4 are nudged `+1`
+ *          in X *after* rasterizing `triMask` so emitted beams align seamlessly!)
+ *        - **Bits 3..1 (`beamLayer`, real-time Bitplanes 0..2)**: 15 shooting
+ *          volumetric rays emitted from edges `0, 1, 3, 4, 5, 7` of the triangle
+ *          and Blitter XOR-filled onto 3 bitplanes for 8 additive blue levels.
+ *        - **Bit 0 (`starburst`, cycling 8-frame Bitplane 4)**: 8 precomputed
+ *          radial starburst frames (`240` wedges each from the exact 4-word carry
+ *          PRNG `$fdf6, $feff, $e803, $fe23`) cycled backwards `7..0` every VBL.
+ *          And here's the slickest trick: **`pal[0] == pal[1] == #000000`!**
+ *          Because both index 0 and index 1 are pure black, the spinning starburst
+ *          is completely *invisible over empty background* and ONLY reveals itself
+ *          as crackling radial light streaks inside the glowing blue beams!
+ *   3. **8-Sprite HIRES (`640×256`) Typography & 12-VBL White Fade-In**:
+ *      `"nexus 7"`, `"andromeda"`, and `"in mcmxciv"` float above the LoRes
+ *      beams at double horizontal resolution using AGA hardware sprites while
+ *      the entire palette cools from `#FFFFFF` white over `FADE_STEPS` (`0..10`).
  */
 
 import {
