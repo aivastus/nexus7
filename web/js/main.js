@@ -323,32 +323,104 @@ export function bootNexus7Demo(options) {
     var cursorTimer = 0;
     var wakeLock = null;
     var tvWakeVideo = null;
+    var tvWakeBlob = null;
+    var tvWakeBlobUrl = null;
+    var tvWakePulseTimer = 0;
+    var tvWakeActive = false;
+    var webOsBridge = null;
 
-    function startTvWakeVideo() {
-      if (tvWakeVideo || iosVideo) return;
+    /**
+     * LG OLED webOS 5.0 (`Linux; NetCast; U; Chrome/79`) Screensaver Bypass
+     * ---------------------------------------------------------------------
+     * Verified on real LG CX 65" OLED hardware (`6.5+ minutes`, zero screensaver):
+     *   - LG OLED TVs remove the user screensaver toggle and enforce a hard 2-minute
+     *     fireworks OLED burn-in screensaver inside the built-in Web Browser.
+     *   - What DOES NOT stop it (all verified on real LG CX hardware):
+     *       * `navigator.wakeLock` (not implemented in Chrome 79)
+     *       * `canvas.captureStream()` into `<video>` (even with `video.requestFullscreen()`)
+     *       * `128×96` / `8 kbps` AAC MP4 (rejected by LG `uMediaServer` with `MEDIA_ERR_DECODE`)
+     *       * A single continuously-looping `320×240` H.264+AAC MP4 (reuses one `uMediaServer`
+     *         session, so LG's 2-minute idle timer expires right at ~135 s)
+     *   - What DOES stop it:
+     *       * Tearing down and spawning a **brand-new** `<video>` element with a **fresh
+     *         unique `Blob` URL** every **55 seconds** playing a `uMediaServer`-valid
+     *         `320×240` 25 fps H.264 Baseline 3.0 + 48 kHz 64 kbps silent stereo AAC-LC MP4
+     *         at `100% × 100%`, `opacity: 1`, `muted: false`, `volume: 0.05` (`z-index: 0`,
+     *         pure `#000000` black right behind `#nexus7-stage` at `z-index: 2`).
+     *       * Each fresh `<video>` + unique `Blob` URL triggers a brand-new `uMediaServer`
+     *         media-start IPC on LG's Luna bus, resetting the 2-minute OLED idle timer!
+     *       * Revoking the previous `Blob` URL guarantees zero memory growth, and pausing
+     *         the demo stops the pulse so OLED burn-in protection remains intact when paused.
+     */
+    function initWebOsBridgeWake() {
+      if (webOsBridge || typeof _G.WebOSServiceBridge !== 'function') return;
+      try {
+        var b = new _G.WebOSServiceBridge();
+        b.onservicecallback = function (msg) {
+          try {
+            var parsed = JSON.parse(msg);
+            if (parsed && parsed.state === 'Active') {
+              b.call(
+                'luna://com.webos.service.tvpower/power/responseScreenSaverRequest',
+                JSON.stringify({ clientName: 'nexus7', ack: false, timestamp: parsed.timestamp })
+              );
+            }
+          } catch (_) {}
+        };
+        b.call(
+          'luna://com.webos.service.tvpower/power/registerScreenSaverRequest',
+          JSON.stringify({ subscribe: true, clientName: 'nexus7' })
+        );
+        webOsBridge = b;
+      } catch (_) {}
+    }
+
+    function teardownTvWakeVideo() {
+      if (tvWakeVideo) {
+        try {
+          tvWakeVideo.pause();
+          tvWakeVideo.removeAttribute('src');
+          tvWakeVideo.load();
+          if (tvWakeVideo.parentNode) tvWakeVideo.parentNode.removeChild(tvWakeVideo);
+        } catch (_) {}
+        tvWakeVideo = null;
+      }
+      if (tvWakeBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(tvWakeBlobUrl); } catch (_) {}
+        tvWakeBlobUrl = null;
+      }
+    }
+
+    function respawnTvWakeVideo() {
+      if (iosVideo) return;
       try {
         var v = document.createElement('video');
         // Never trigger fullscreen QuickTime on legacy iOS 7–9 lacking `playsInline`
         if (!('playsInline' in v)) return;
+        teardownTvWakeVideo();
+
+        if (!tvWakeBlob && typeof Blob !== 'undefined') {
+          var bin = atob(TV_WAKE_MP4_B64);
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          tvWakeBlob = new Blob([bytes], { type: 'video/mp4' });
+        }
+
         v.loop = true;
         v.playsInline = true;
         v.setAttribute('playsinline', '');
         v.setAttribute('webkit-playsinline', '');
-        // LG webOS official fullscreen-video screensaver rule: `<video>` MUST fill
-        // 100% of the viewport at `(0, 0)` with `opacity: 1` and NO `transform`/`border`.
-        // Since the MP4 is pure #000000 black, placing it at `z-index: 0` behind the
-        // centered 4:3 `#nexus7-stage` (`z-index: 2`) is visually identical to black bars!
         v.muted = false;
         v.volume = 0.05;
         v.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;object-fit:fill;pointer-events:none;z-index:0;';
 
-        var bin = atob(TV_WAKE_MP4_B64);
-        var bytes = new Uint8Array(bin.length);
-        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        var mp4Url = (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL)
-          ? URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }))
-          : ('data:video/mp4;base64,' + TV_WAKE_MP4_B64);
-        v.src = mp4Url;
+        if (tvWakeBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          tvWakeBlobUrl = URL.createObjectURL(tvWakeBlob);
+          v.src = tvWakeBlobUrl;
+        } else {
+          v.src = 'data:video/mp4;base64,' + TV_WAKE_MP4_B64;
+        }
+
         (root || document.body).appendChild(v);
         var vp = v.play();
         if (vp && typeof vp.then === 'function') {
@@ -367,16 +439,35 @@ export function bootNexus7Demo(options) {
       }
     }
 
+    function startTvWakeVideo() {
+      if (iosVideo) return;
+      initWebOsBridgeWake();
+      if (tvWakeActive) return;
+      tvWakeActive = true;
+      respawnTvWakeVideo();
+      if (tvWakePulseTimer) clearInterval(tvWakePulseTimer);
+      // Every 55 s (safely inside LG OLED's 120 s screensaver timeout), spawn a fresh
+      // `<video>` + unique Blob URL so `uMediaServer` emits a new media-start IPC!
+      tvWakePulseTimer = setInterval(function () {
+        if (!tvWakeActive || engine.paused) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        respawnTvWakeVideo();
+      }, 55000);
+    }
+
     function setTvWakePaused(isPaused) {
-      if (!tvWakeVideo) return;
-      try {
-        if (isPaused) {
-          tvWakeVideo.pause();
-        } else {
-          var vp = tvWakeVideo.play();
-          if (vp && typeof vp.catch === 'function') vp.catch(function () {});
+      if (isPaused) {
+        tvWakeActive = false;
+        if (tvWakePulseTimer) {
+          clearInterval(tvWakePulseTimer);
+          tvWakePulseTimer = 0;
         }
-      } catch (_) {}
+        if (tvWakeVideo) {
+          try { tvWakeVideo.pause(); } catch (_) {}
+        }
+      } else if (tvWakeVideo || !wakeLock) {
+        startTvWakeVideo();
+      }
     }
 
     function requestWakeLock() {
@@ -392,7 +483,7 @@ export function bootNexus7Demo(options) {
         } catch (_) {}
       }
       // Smart TVs (e.g. LG CX OLED webOS 5.0) lack `navigator.wakeLock`:
-      // keep a tiny 2×2 in-viewport MediaStream `<video>` playing while active.
+      // run our 55-second fresh `uMediaServer` MP4 Blob-URL pulse while active.
       startTvWakeVideo();
     }
 
