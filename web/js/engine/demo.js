@@ -227,22 +227,22 @@ export class DemoEngine {
     }
 
     const targets = {
-      [ActiveStage.PART1_INTRO]: [0x00, 0x00],
-      [ActiveStage.PART2_GLITCH]: [0x04, 0x3A],
-      [ActiveStage.PART2_VOXEL]: [0x05, 0x00],
-      [ActiveStage.PART3_TITLE]: [0x07, 0x0A],
-      [ActiveStage.PART4_SPHERE]: [0x08, 0x00],
-      [ActiveStage.PART5_GOURAUD]: [0x0A, 0x00],
-      [ActiveStage.PART6_CRACK]: [0x0C, 0x22],
-      [ActiveStage.PART7_BEAMS]: [0x0C, 0x3C],
-      [ActiveStage.PART8_VOID]: [0x0F, 0x00],
-      [ActiveStage.PART9_WARPER]: [0x13, 0x16],
-      [ActiveStage.PART10_FLASH]: [0x18, 0x00],
-      [ActiveStage.PART11_MORPH]: [0x18, 0x0C],
-      [ActiveStage.PART12_PLASMA]: [0x20, 0x00],
-      [ActiveStage.PART13_SCROLLER]: [0x24, 0x00],
-      [ActiveStage.PART14_FLY]: [0x27, 0x2E],
-      [ActiveStage.PART14_END]: [0x27, 0x3F],
+      part1_intro: [0x00, 0x00],
+      part2_glitch: [0x04, 0x3A],
+      part2_voxel: [0x05, 0x00],
+      part3_title: [0x07, 0x0A],
+      part4_sphere: [0x08, 0x00],
+      part5_gouraud: [0x0A, 0x00],
+      part6_crack: [0x0C, 0x22],
+      part7_beams: [0x0C, 0x3C],
+      part8_void: [0x0F, 0x00],
+      part9_warper: [0x13, 0x16],
+      part10_flash: [0x18, 0x00],
+      part11_morph: [0x18, 0x0C],
+      part12_plasma: [0x20, 0x00],
+      part13_scroller: [0x24, 0x00],
+      part14_fly: [0x27, 0x2E],
+      part14_end: [0x27, 0x3F],
     };
     const target = targets[stageId] || [0, 0];
     const pos = target[0];

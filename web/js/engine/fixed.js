@@ -73,7 +73,7 @@ export let SIN_LUT = new Int16Array(SIN_TABLE_LEN);
  */
 export function initFixedLut(bytes) {
   if (bytes.byteLength !== SIN_TABLE_LEN * 2) {
-    throw new Error(`sin_lut.bin must be ${SIN_TABLE_LEN * 2} bytes, got ${bytes.byteLength}`);
+    throw new Error('sin_lut.bin must be ' + (SIN_TABLE_LEN * 2) + ' bytes, got ' + bytes.byteLength);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const lut = new Int16Array(SIN_TABLE_LEN);

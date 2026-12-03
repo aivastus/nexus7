@@ -135,6 +135,28 @@ def build_asset_pack_js(asset_names: list[str]) -> tuple[str, int, int]:
     return js, len(raw_blob), len(gz_blob)
 
 
+RE_TOKEN_SCAN = re.compile(
+    r"/\*[\s\S]*?\*/"         # block comment (keep untouched)
+    r"|//[^\n]*"              # line comment (keep untouched)
+    r"|'(?:\\.|[^'\\])*'"     # single-quoted string (keep untouched)
+    r'|"(?:\\.|[^"\\])*"'     # double-quoted string (keep untouched)
+    r"|\b(?:let|const)\b"     # ES6 let/const keyword -> var for iOS 9.3.5 Safari!
+)
+
+
+def lower_let_const_to_var(code: str) -> str:
+    """
+    Replaces `let`/`const` declarations in code tokens (never inside comments
+    or string literals) with `var` so iOS 9.0–9.3.5 JavaScriptCore never hits
+    its notorious `SyntaxError: Cannot declare a let/const variable twice` bug
+    on sibling `for (let i = ...)` loops.
+    """
+    return RE_TOKEN_SCAN.sub(
+        lambda m: "var" if m.group(0) in ("let", "const") else m.group(0),
+        code,
+    )
+
+
 def transform_es_module(
     mod_index: int, rel_path: str, src: str, already_bound: set[str]
 ) -> tuple[str, list[str]]:
@@ -173,6 +195,7 @@ def transform_es_module(
         return f"{indent}{kw} {name}"
 
     body = RE_EXPORT_DECL.sub(_replace_export, body).strip()
+    body = lower_let_const_to_var(body)
     if alias_lines:
         body = "\n".join(alias_lines) + "\n\n" + body
 
