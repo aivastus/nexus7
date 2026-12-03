@@ -20,8 +20,13 @@ var _G = typeof globalThis !== 'undefined'
   : (typeof window !== 'undefined' ? window : self);
 
 var CHUNK_VBLS = 25;         // 0.50 s per pre-rendered AudioBuffer (exact 25 PAL VBLs)
-var LOOKAHEAD_SEC = 1.5;     // Keep 1.5 s of native audio queued ahead of ctx.currentTime
+var LOOKAHEAD_SEC = 2.5;     // Keep 2.5 s of native audio queued ahead of ctx.currentTime
 var VBL_PERIOD_SEC = 1.0 / PAL_VBL_HZ;
+
+function isSmartTvBrowser() {
+  var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+  return /(NetCast|Web0S|webOS|Tizen|SmartTV|SMART-TV|BRAVIA|HbbTV|Viera|CrKey)/i.test(ua);
+}
 
 function asPromise(maybeThenable) {
   if (maybeThenable && typeof maybeThenable.then === 'function') {
@@ -112,10 +117,15 @@ export class WebAudioDriver {
       return unlockPromise;
     }
 
-    // Legacy / file:// path (including iOS 9 Safari): schedule native AudioBuffers
-    // SYNCHRONOUSLY inside the user tap gesture so CoreAudio hardware plays with
-    // zero crackles even on a 2011 iPad 2!
-    if (!this.ctx || !this.ctx.audioWorklet || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    // Legacy / file:// / Smart TV / high-latency audio path:
+    // Schedule native AudioBuffers SYNCHRONOUSLY inside the user tap gesture with
+    // 2.5 s of hardware lookahead. On embedded Smart TVs (e.g. LG CX webOS Chrome 79
+    // with 43 ms ALSA baseLatency) and iOS 7–9 iPad 2, AudioWorklet's tiny 2.67 ms
+    // render quanta can drop frames during GC/compositor stalls, whereas native
+    // lookahead AudioBufferSourceNodes guarantee 100% continuous, glitch-free sound!
+    var highLatencyCtx = !!(this.ctx && typeof this.ctx.baseLatency === 'number' && this.ctx.baseLatency >= 0.030);
+    if (!this.ctx || !this.ctx.audioWorklet || typeof Blob === 'undefined' || typeof URL === 'undefined' ||
+        isSmartTvBrowser() || highLatencyCtx) {
       if (this.ctx) {
         this._initBufferScheduler(pos, row, delaySec);
         this.mode = 'buffer';

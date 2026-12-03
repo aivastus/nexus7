@@ -80,6 +80,7 @@ pub const Part02Voxel = struct {
 
     /// Camera state (`$1bde..$1be9` in `03_part_045ca8.bin`).
     yaw_acc: i32 = 0,
+    yaw_acc3: i32 = 0,
     ang0: u16 = 0,
     ang1: u16 = 0,
     ang2: u16 = 0,
@@ -103,6 +104,7 @@ pub const Part02Voxel = struct {
 
     pub fn init(self: *Part02Voxel) void {
         self.yaw_acc = 0;
+        self.yaw_acc3 = 0;
         self.ang0 = 0;
         self.ang1 = 0;
         self.ang2 = 0;
@@ -132,6 +134,7 @@ pub const Part02Voxel = struct {
 
     pub fn resetState(self: *Part02Voxel) void {
         self.yaw_acc = 0;
+        self.yaw_acc3 = 0;
         self.ang0 = 0;
         self.ang1 = 0;
         self.ang2 = 0;
@@ -245,25 +248,24 @@ pub const Part02Voxel = struct {
         self.flash_white = (sync_word >= 0x0709);
         self.updatePalette();
 
-        // Main loop (`0x1b74..0x1be0` camera path + raycast) runs at real stock A1200
-        // 16.67Hz cadence (once every 3 VBLs), so `yaw_acc` integrates at exact A1200 speed.
-        if ((self.voxel_vbl % 3) == 1) {
-            const s0 = self.sin4k[@as(usize, (self.ang0 >> 2) & 0x0FFF)];
-            const s1 = self.sin4k[@as(usize, (self.ang1 >> 2) & 0x0FFF)];
-            const s2 = self.sin4k[@as(usize, (self.ang2 >> 2) & 0x0FFF)];
-            const s3 = self.sin4k[@as(usize, (self.ang3 >> 2) & 0x0FFF)];
+        // Smooth 50Hz camera + voxel flyover while integrating `yaw_acc` at 1/3 rate
+        // so the flight path matches original stock A1200 trajectory at silky 50fps!
+        const s0 = self.sin4k[@as(usize, (self.ang0 >> 2) & 0x0FFF)];
+        const s1 = self.sin4k[@as(usize, (self.ang1 >> 2) & 0x0FFF)];
+        const s2 = self.sin4k[@as(usize, (self.ang2 >> 2) & 0x0FFF)];
+        const s3 = self.sin4k[@as(usize, (self.ang3 >> 2) & 0x0FFF)];
 
-            self.cam_x = (s0 << 7) +% 0x0100_0000;
-            self.cam_y = (s1 << 7) +% 0x0100_0000;
-            self.yaw_acc +%= (s2 +% s3) >> 8;
+        self.cam_x = (s0 << 7) +% 0x0100_0000;
+        self.cam_y = (s1 << 7) +% 0x0100_0000;
+        self.yaw_acc3 +%= (s2 +% s3) >> 8;
+        self.yaw_acc = @divTrunc(self.yaw_acc3, 3);
 
-            const yaw_idx: usize = @intCast((@as(u32, @bitCast(self.yaw_acc)) >> 2) & 0x0FFF);
-            self.dir_x = self.sin4k[yaw_idx];
-            self.dir_y = self.sin4k[yaw_idx + 1024];
+        const yaw_idx: usize = @intCast((@as(u32, @bitCast(self.yaw_acc)) >> 2) & 0x0FFF);
+        self.dir_x = self.sin4k[yaw_idx];
+        self.dir_y = self.sin4k[yaw_idx + 1024];
 
-            self.buildRayFan();
-            self.raycastVoxelPlane();
-        }
+        self.buildRayFan();
+        self.raycastVoxelPlane();
     }
 
     fn updatePalette(self: *Part02Voxel) void {
