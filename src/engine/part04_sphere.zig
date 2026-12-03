@@ -163,15 +163,16 @@ pub const Part04Sphere = struct {
         self.bounce_amp -= 1;
         if (self.bounce_amp < 0x64) self.bounce_amp = 0x64;
 
-        self.bounce_t += 1;
         if (self.vbl_tick < 0x352) {
+            self.bounce_t += 1;
             if (self.bounce_t == self.bounce_period) {
                 self.bounce_period = 0x1C; // 28
                 self.bounce_t = -0x1C;
             }
-        } else if (self.bounce_t > 0x30) {
-            // Keep looping gently if user stays past $09:3F until Part 5 is wired in
-            self.bounce_t = -0x1C;
+        } else if (self.bounce_t < 0x28) {
+            // Exact `09_part @ 0x00ea`: let sphere drop cleanly off the bottom until `bounce_t == 0x28`
+            // (`top_y >= 319 > 256`), then stay off-screen until Part 5 starts at `$0A:00`.
+            self.bounce_t += 1;
         }
 
         self.x_raw +%= self.vx;
