@@ -123,8 +123,8 @@ def find_audio_offset_and_drift(ours_vid: Path, ref_vid: Path) -> tuple[float, f
                 best_d = j - i0
         return best_d / 50.0, best_corr
 
-    lag_early, corr_early = best_lag(15.0, 45.0, 12.0)
-    lag_late, corr_late = best_lag(250.0, 45.0, 12.0)
+    lag_early, corr_early = best_lag(15.0, 20.0, 12.0)
+    lag_late, corr_late = best_lag(250.0, 20.0, 12.0)
     drift = 1.0 + (lag_late - lag_early) / (250.0 - 15.0)
     offset = lag_early - 15.0 * (drift - 1.0)
     print(
@@ -132,6 +132,24 @@ def find_audio_offset_and_drift(ours_vid: Path, ref_vid: Path) -> tuple[float, f
         f"late_lag={lag_late:+.3f}s (r={corr_late:.3f}) -> offset={offset:+.3f}s, drift={drift:.6f}"
     )
     return offset, drift
+
+
+def probe_video_size(vid: Path) -> tuple[int, int]:
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0",
+        str(vid),
+    ]
+    out = subprocess.check_output(cmd, text=True).strip()
+    w_s, h_s = out.split(",")[:2]
+    return int(w_s), int(h_s)
 
 
 def calibrate_ref_crop(
@@ -145,31 +163,38 @@ def calibrate_ref_crop(
     """Refines the exact 320x256 active crop rectangle of `ref_vid` using Stage 04 Title artwork."""
     ours_title = extract_frames_rgb(ours_vid, title_t_ours, 1, ours_crop, 320, 256)[0]
     t_ref = offset_s + title_t_ours * drift
-    # Extract full 3840x2160 ref frame at half-res (1920x1080) to find exact non-black bounding box
-    ref_full = extract_frames_rgb(ref_vid, t_ref, 1, None, 1920, 1080)[0]
+    ref_w, ref_h = probe_video_size(ref_vid)
+    scale_div = 2 if ref_w > 1920 else 1
+    pw, ph = ref_w // scale_div, ref_h // scale_div
+    ref_full = extract_frames_rgb(ref_vid, t_ref, 1, None, pw, ph)[0]
     luma = ref_full.mean(axis=2)
     rows = np.where(luma.max(axis=1) > 0.08)[0]
     cols = np.where(luma.max(axis=0) > 0.08)[0]
-    if len(rows) > 100 and len(cols) > 100:
-        x0, x1 = int(cols[0]) * 2, (int(cols[-1]) + 1) * 2
-        y0, y1 = int(rows[0]) * 2, (int(rows[-1]) + 1) * 2
+    if len(rows) > ph // 4 and len(cols) > pw // 4:
+        x0, x1 = int(cols[0]) * scale_div, (int(cols[-1]) + 1) * scale_div
+        y0, y1 = int(rows[0]) * scale_div, (int(rows[-1]) + 1) * scale_div
         crop = (x1 - x0, y1 - y0, x0, y0)
     else:
-        crop = (2444, 1958, 698, 112)
+        crop = (ref_w, ref_h, 0, 0)
 
-    # Fine-tune crop edges (±16px) by minimizing L1 against Stage 04 Title
+    # Fine-tune crop edges proportionally to reference resolution by minimizing L1 against Stage 04 Title
     cw, ch, cx, cy = crop
+    step = max(2, ref_w // 480)
     best_err = 1e9
     best_crop = crop
-    for dx in (-16, -8, 0, 8, 16):
-        for dy in (-16, -8, 0, 8, 16):
-            cand = (cw - 2 * dx, ch - 2 * dy, cx + dx, cy + dy)
+    for dx in (-2 * step, -step, 0, step, 2 * step):
+        for dy in (-2 * step, -step, 0, step, 2 * step):
+            nx, ny = cx + dx, cy + dy
+            nw, nh = cw - 2 * dx, ch - 2 * dy
+            if nx < 0 or ny < 0 or nw <= 0 or nh <= 0 or nx + nw > ref_w or ny + nh > ref_h:
+                continue
+            cand = (nw, nh, nx, ny)
             ref_img = extract_frames_rgb(ref_vid, t_ref, 1, cand, 320, 256)[0]
             err = float(np.mean(np.abs(ref_img - ours_title)))
             if err < best_err:
                 best_err = err
                 best_crop = cand
-    print(f"Reference active PAL crop calibrated on Stage 04 Title: crop={best_crop} (mean L1={best_err:.4f})")
+    print(f"Reference active PAL crop calibrated on Stage 04 Title ({ref_w}x{ref_h}): crop={best_crop} (mean L1={best_err:.4f})")
     return best_crop
 
 
