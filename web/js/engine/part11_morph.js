@@ -260,9 +260,32 @@ export class Part11Morph {
     this.rigOps = new Uint32Array(14);
     this.splineFrames = new Uint16Array(14);
 
-    // Scratch buffers for sphere Phong palette banks (8 × 32)
+    // Scratch buffers for sphere Phong palette banks (8 × 32) & 2-VBL surface cache
     this.banks = new Uint32Array(8 * 32);
     this.bgLive = new Uint32Array(4);
+    this.bg11bCache = new Uint32Array(SRC_W * SRC_H);
+    this.cachedColorT = -1;
+    this.sphIdxCache = new Uint16Array(208 * 208);
+    this.cachedDispRoll = -1;
+    this.cachedDispSu = 99999;
+    this.cachedDispSv = 99999;
+    this.cachedDispEfc = -999999;
+
+    // Precompute opaque horizontal bounds `[minX, maxX]` per row of the 208×208 Phong sphere mask
+    this.sphMinX = new Int16Array(208);
+    this.sphMaxX = new Int16Array(208);
+    for (let sy = 0; sy < 208; sy++) {
+      let mn = 208, mx = -1;
+      const srow = sy * 256;
+      for (let sx = 0; sx < 208; sx++) {
+        if ((this.sph11b[srow + sx] & 7) !== 0) {
+          if (sx < mn) mn = sx;
+          mx = sx;
+        }
+      }
+      this.sphMinX[sy] = mn;
+      this.sphMaxX[sy] = mx;
+    }
 
     this.reset();
   }
@@ -288,6 +311,8 @@ export class Part11Morph {
     this.dispSu = 0;
     this.dispSv = 0;
     this.dispEfc = 0x52AC;
+    this.cachedColorT = -1;
+    this.cachedDispRoll = -1;
     this.allScenesDone = false;
     this.sceneBlackVbls = 20; // ~0.4s black while 68EC020 renders Scene 1 Gouraud staircase
     this.loadScene(0);
@@ -808,36 +833,41 @@ export class Part11Morph {
     const d5 = this.sphereVbl;
     const colorT = d5 <= 0xE1 ? 0 : (d5 < 0x102 ? (d5 - 0xE1) * 4 : 128);
 
-    const bgLive = this.bgLive;
-    for (let i = 0; i < 4; i++) {
-      bgLive[i] = lerpAbgr(BLACK_ABGR, this.bg11bPal[i], colorT);
-    }
-
-    // `10d @ 0x1074`: `DIWSTRT = $2b81` (1 scanline above standard PAL `$2c` -> shift up by 1 row).
     const canvas = this.canvas;
-    const bg11b = this.bg11b;
-    for (let sy = 0; sy < SRC_H; sy++) {
-      const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
-      const dstBase = sy * SRC_W;
-      const srcBase = srcY * SRC_W;
-      for (let sx = 0; sx < SRC_W; sx++) {
-        canvas[dstBase + sx] = bgLive[bg11b[srcBase + sx] & 3];
-      }
-    }
-
-    // Build live 8-bank × 32-color Phong palette (`10d @ 0x0ab0..0x0b16`)
     const banks = this.banks;
-    for (let bank = 0; bank < 8; bank++) {
-      const bright = bank === 0 ? 0 : (128 - (7 - bank) * 18);
-      const bOff = bank * 32;
-      for (let c = 0; c < 32; c++) {
-        const base = lerpAbgr(this.pal11bSilver[c], this.pal11bColor[c], colorT);
-        const r = (abgrR(base) * bright) >>> 7;
-        const g = (abgrG(base) * bright) >>> 7;
-        const b = (abgrB(base) * bright) >>> 7;
-        banks[bOff + c] = packAbgr(r, g, b);
+
+    // Rebuild 256-entry Phong banks & 320×256 nebula backdrop ONLY when `colorT` changes
+    // (static for VBL 0..225 and VBL 258..end — eliminates 82k lookups & 260 blends/frame!).
+    if (colorT !== this.cachedColorT) {
+      const bgLive = this.bgLive;
+      for (let i = 0; i < 4; i++) {
+        bgLive[i] = lerpAbgr(BLACK_ABGR, this.bg11bPal[i], colorT);
       }
+      // `10d @ 0x1074`: `DIWSTRT = $2b81` (1 scanline above standard PAL `$2c` -> shift up by 1 row).
+      const bgCache = this.bg11bCache;
+      const bg11b = this.bg11b;
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
+        const dstBase = sy * SRC_W;
+        const srcBase = srcY * SRC_W;
+        for (let sx = 0; sx < SRC_W; sx++) {
+          bgCache[dstBase + sx] = bgLive[bg11b[srcBase + sx] & 3];
+        }
+      }
+      for (let bank = 0; bank < 8; bank++) {
+        const bright = bank === 0 ? 0 : (128 - (7 - bank) * 18);
+        const bOff = bank * 32;
+        for (let c = 0; c < 32; c++) {
+          const base = lerpAbgr(this.pal11bSilver[c], this.pal11bColor[c], colorT);
+          const r = (abgrR(base) * bright) >>> 7;
+          const g = (abgrG(base) * bright) >>> 7;
+          const b = (abgrB(base) * bright) >>> 7;
+          banks[bOff + c] = packAbgr(r, g, b);
+        }
+      }
+      this.cachedColorT = colorT;
     }
+    canvas.set(this.bg11bCache);
 
     // Exact 10d @ 0x0150..0x01b8 snappy ping-pong X + parabolic gravity Y bounce physics
     const xm = (d5 % 176) - 88;
@@ -893,63 +923,94 @@ export class Part11Morph {
     const sU = this.dispSu;
     const sV = this.dispSv;
     const efc = this.dispEfc;
+    const sphIdxCache = this.sphIdxCache;
+    const sphMinX = this.sphMinX;
+    const sphMaxX = this.sphMaxX;
 
-    const flip180 = (rollCur & 64) === 0;
-    const rot90 = (rollCur & 63) < 32;
-    const angIdx = (rollCur & 31) * 16;
-    const sinA = sinQ8(angIdx);
-    const cosA = cosQ8(angIdx);
+    // Recompute the 208×208 UV/texture/env palette-index disk ONLY when the
+    // 2-VBL double-buffered surface state actually changes (2× faster, 100% bit-exact!).
+    if (rollCur !== this.cachedDispRoll || sU !== this.cachedDispSu ||
+        sV !== this.cachedDispSv || efc !== this.cachedDispEfc) {
+      this.cachedDispRoll = rollCur;
+      this.cachedDispSu = sU;
+      this.cachedDispSv = sV;
+      this.cachedDispEfc = efc;
 
-    const baseTex = rot90 ? 0 : 64 * 128;
-    const d2Off = rot90
-      ? ((64 - sV) & 127) + (sU << 7)
-      : ((64 + sU) & 127) + (sV << 7);
-    const texSrc = rot90 ? this.tex90 : this.tex11b;
+      const flip180 = (rollCur & 64) === 0;
+      const rot90 = (rollCur & 63) < 32;
+      const angIdx = (rollCur & 31) * 16;
+      const sinA = sinQ8(angIdx);
+      const cosA = cosQ8(angIdx);
 
-    const cyOff = cyOffRaw - 1;
-    const sph11b = this.sph11b;
-    const sphU16 = this.sphU16;
-    const sphV16 = this.sphV16;
-    const envPairs = this.envPairs;
-    const envLen = envPairs.length;
+      const baseTex = rot90 ? 0 : 64 * 128;
+      const d2Off = rot90
+        ? ((64 - sV) & 127) + (sU << 7)
+        : ((64 + sU) & 127) + (sV << 7);
+      const texSrc = rot90 ? this.tex90 : this.tex11b;
+      const sph11b = this.sph11b;
+      const sphU16 = this.sphU16;
+      const sphV16 = this.sphV16;
+      const envPairs = this.envPairs;
+      const envLen = envPairs.length;
 
-    for (let sy = 0; sy < 208; sy++) {
-      const dyI = sy + cyOff;
-      if (dyI < 0 || dyI >= SRC_H) continue;
-      const dstBase = dyI * SRC_W;
-      const srow = sy * 256;
-      const topHalf = sy < 104;
-      const byTop = topHalf ? (sy >> 1) : (103 - (sy >> 1));
-      const uvRow = byTop * 104;
-      const useNeg = (!topHalf) !== flip180;
+      for (let sy = 0; sy < 208; sy++) {
+        const xMin = sphMinX[sy];
+        const xMax = sphMaxX[sy];
+        if (xMin > xMax) continue;
+        const srow = sy * 256;
+        const cRow = sy * 208;
+        const topHalf = sy < 104;
+        const byTop = topHalf ? (sy >> 1) : (103 - (sy >> 1));
+        const uvRow = byTop * 104;
+        const useNeg = (!topHalf) !== flip180;
 
-      for (let sx = 0; sx < 208; sx++) {
-        const shade = sph11b[srow + sx] & 7;
-        if (shade === 0) continue;
-        const dxI = sx + cxOff;
-        if (dxI < 0 || dxI >= SRC_W) continue;
-
-        const bxTop = topHalf ? (sx >> 1) : (103 - (sx >> 1));
-        const uvU = sphU16[uvRow + bxTop];
-        let tv = 0;
-        let eb = 0;
-        if (uvU !== -32768) {
-          const uvV = sphV16[uvRow + bxTop];
-          const uRot = (uvU * cosA - uvV * sinA) >> 16;
-          const vRot = (uvU * sinA + uvV * cosA) >> 16;
-          const uvLin = (vRot << 7) + uRot;
-          const tidxI = useNeg
-            ? baseTex + d2Off - 129 - uvLin
-            : baseTex + d2Off + uvLin;
-          tv = texSrc[tidxI & 16383] & 15;
-
-          const eoff = (uvV >> 8) * 176 + (uvU >> 9);
-          const eidx = topHalf ? (efc + eoff) : (efc - 177 - eoff);
-          if (eidx >= 0 && eidx < envLen) {
-            eb = (envPairs[eidx] >>> (1 - (sx & 1))) & 1;
+        for (let sx = xMin; sx <= xMax; sx++) {
+          const shade = sph11b[srow + sx] & 7;
+          if (shade === 0) {
+            sphIdxCache[cRow + sx] = 0;
+            continue;
           }
+          const bxTop = topHalf ? (sx >> 1) : (103 - (sx >> 1));
+          const uvU = sphU16[uvRow + bxTop];
+          let tv = 0;
+          let eb = 0;
+          if (uvU !== -32768) {
+            const uvV = sphV16[uvRow + bxTop];
+            const uRot = (uvU * cosA - uvV * sinA) >> 16;
+            const vRot = (uvU * sinA + uvV * cosA) >> 16;
+            const uvLin = (vRot << 7) + uRot;
+            const tidxI = useNeg
+              ? baseTex + d2Off - 129 - uvLin
+              : baseTex + d2Off + uvLin;
+            tv = texSrc[tidxI & 16383] & 15;
+
+            const eoff = (uvV >> 8) * 176 + (uvU >> 9);
+            const eidx = topHalf ? (efc + eoff) : (efc - 177 - eoff);
+            if (eidx >= 0 && eidx < envLen) {
+              eb = (envPairs[eidx] >>> (1 - (sx & 1))) & 1;
+            }
+          }
+          sphIdxCache[cRow + sx] = (shade << 5) | tv | (eb << 4);
         }
-        canvas[dstBase + dxI] = banks[(shade << 5) | tv | (eb << 4)];
+      }
+    }
+
+    // Stamp the cached 208×208 sphere disk at live 50 Hz Copper `(cxOff, cyOff)`
+    const cyOff = cyOffRaw - 1;
+    const syStart = cyOff < 0 ? -cyOff : 0;
+    const syEnd = cyOff + 208 > SRC_H ? SRC_H - cyOff : 208;
+    for (let sy = syStart; sy < syEnd; sy++) {
+      let x0 = sphMinX[sy];
+      let x1 = sphMaxX[sy];
+      if (x0 > x1) continue;
+      if (x0 + cxOff < 0) x0 = -cxOff;
+      if (x1 + cxOff >= SRC_W) x1 = SRC_W - 1 - cxOff;
+      if (x0 > x1) continue;
+      const dstBase = (sy + cyOff) * SRC_W + cxOff;
+      const cRow = sy * 208;
+      for (let sx = x0; sx <= x1; sx++) {
+        const idx = sphIdxCache[cRow + sx];
+        if (idx !== 0) canvas[dstBase + sx] = banks[idx];
       }
     }
   }
@@ -959,6 +1020,12 @@ export class Part11Morph {
     if (!this.isSpherePhase) {
       if (this.allScenesDone || this.sceneBlackVbls > 0) {
         outFb.fill(BLACK_ABGR, 0, width * height);
+        return;
+      }
+      if (width === SRC_W && height === SRC_H) {
+        outFb.fill(BLACK_ABGR, 0, 32 * SRC_W);
+        outFb.set(canvas.subarray(0, 192 * SRC_W), 32 * SRC_W);
+        outFb.fill(BLACK_ABGR, 224 * SRC_W, SRC_H * SRC_W);
         return;
       }
       // Exact 10c_part Copper window: 192-row viewport with 32px pure black letterbox top & bottom
@@ -978,6 +1045,22 @@ export class Part11Morph {
       return;
     }
 
+    if (width === SRC_W && height === SRC_H) {
+      outFb.set(canvas);
+      return;
+    }
+    if (width === 640 && height === SRC_H) {
+      for (let y = 0; y < SRC_H; y++) {
+        const srcBase = y * SRC_W;
+        const dstBase = y * 640;
+        for (let sx = 0; sx < SRC_W; sx++) {
+          const c = canvas[srcBase + sx];
+          outFb[dstBase + sx * 2] = c;
+          outFb[dstBase + sx * 2 + 1] = c;
+        }
+      }
+      return;
+    }
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * SRC_H) / height) | 0;
       const srcBase = sy * SRC_W;

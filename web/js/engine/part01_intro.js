@@ -142,8 +142,22 @@ export class Part01Intro {
     // Double-buffered 704×136×4bpp background frames (exact layout of $43c0 & $fec0)
     this.bgBufs = [new Uint8Array(FRAME_BUF_BYTES), new Uint8Array(FRAME_BUF_BYTES)];
     this.textOverlay = new Uint8Array(SRC_W * SRC_H);
+    this.textDirtyMinY = SRC_H;
+    this.textDirtyMaxY = -1;
     this.palette64 = new Uint32Array(64);
     this.lineRgb = new Uint32Array(SRC_W);
+
+    // Pre-unpack 39 glyphs' 32×38 2bpp bitplane masks once at init so moving-letter
+    // frames never call `readU32BE` or test empty rows/pixels in the hot loop.
+    this.glyphP0 = new Uint32Array(39 * FONT_H);
+    this.glyphP1 = new Uint32Array(39 * FONT_H);
+    for (let gi = 0; gi < 39; gi++) {
+      const gOff = gi * 4;
+      for (let gy = 0; gy < FONT_H; gy++) {
+        this.glyphP0[gi * FONT_H + gy] = readU32BE(this.fontData, (gy * 2) * FONT_STRIDE + gOff);
+        this.glyphP1[gi * FONT_H + gy] = readU32BE(this.fontData, (gy * 2 + 1) * FONT_STRIDE + gOff);
+      }
+    }
 
     this.wordLetters = [];
     this._initCreditsScatter();
@@ -155,6 +169,8 @@ export class Part01Intro {
     this.bgBufs[0].set(this.initFrames.subarray(0, FRAME_BUF_BYTES));
     this.bgBufs[1].set(this.initFrames.subarray(FRAME_BUF_BYTES, FRAME_BUF_BYTES * 2));
     this.textOverlay.fill(0);
+    this.textDirtyMinY = SRC_H;
+    this.textDirtyMaxY = -1;
     this.stream0Pos = 0;
     this.stream1Pos = DLTA_STREAM1_OFFSET;
     this.vblTick = 0;
@@ -285,6 +301,14 @@ export class Part01Intro {
     return pos;
   }
 
+  _clearDirtyOverlay() {
+    if (this.textDirtyMinY <= this.textDirtyMaxY) {
+      this.textOverlay.fill(0, this.textDirtyMinY * SRC_W, (this.textDirtyMaxY + 1) * SRC_W);
+      this.textDirtyMinY = SRC_H;
+      this.textDirtyMaxY = -1;
+    }
+  }
+
   _stepCredits() {
     this.wordTick++;
     if (this.wordTick > 0x132) {
@@ -292,13 +316,13 @@ export class Part01Intro {
       this.wordIdx++;
       if (this.wordIdx >= CREDITS.length) {
         this.creditsDone = true;
-        this.textOverlay.fill(0);
+        this._clearDirtyOverlay();
         return;
       }
     }
 
     if (this.wordTick <= 0x80) {
-      this.textOverlay.fill(0);
+      this._clearDirtyOverlay();
       const t = this.wordTick;
       const letters = this.wordLetters[this.wordIdx];
       for (let i = 0; i < letters.length; i++) {
@@ -311,21 +335,31 @@ export class Part01Intro {
   }
 
   _blitGlyph(glyphIdx, dstX, dstY) {
-    const gOff = glyphIdx * 4;
-    const font = this.fontData;
+    if (dstX >= SRC_W || dstX + 32 <= 0 || dstY >= SRC_H || dstY + FONT_H <= 0) return;
+    const gxStart = dstX < 0 ? -dstX : 0;
+    const gxEnd = dstX + 32 > SRC_W ? SRC_W - dstX : 32;
+    const gyStart = dstY < 0 ? -dstY : 0;
+    const gyEnd = dstY + FONT_H > SRC_H ? SRC_H - dstY : FONT_H;
+
+    const p0Arr = this.glyphP0;
+    const p1Arr = this.glyphP1;
+    const gBase = glyphIdx * FONT_H;
     const overlay = this.textOverlay;
-    for (let gy = 0; gy < FONT_H; gy++) {
-      const py = dstY + gy;
-      if (py < 0 || py >= SRC_H) continue;
-      const p0 = readU32BE(font, (gy * 2) * FONT_STRIDE + gOff);
-      const p1 = readU32BE(font, (gy * 2 + 1) * FONT_STRIDE + gOff);
-      const rowBase = py * SRC_W;
-      for (let gx = 0; gx < 32; gx++) {
-        const px = dstX + gx;
-        if (px < 0 || px >= SRC_W) continue;
+
+    const y0 = dstY + gyStart;
+    const y1 = dstY + gyEnd - 1;
+    if (y0 < this.textDirtyMinY) this.textDirtyMinY = y0;
+    if (y1 > this.textDirtyMaxY) this.textDirtyMaxY = y1;
+
+    for (let gy = gyStart; gy < gyEnd; gy++) {
+      const p0 = p0Arr[gBase + gy];
+      const p1 = p1Arr[gBase + gy];
+      if ((p0 | p1) === 0) continue;
+      const rowBase = (dstY + gy) * SRC_W + dstX;
+      for (let gx = gxStart; gx < gxEnd; gx++) {
         const shift = 31 - gx;
         const val = ((p0 >>> shift) & 1) | (((p1 >>> shift) & 1) << 1);
-        if (val !== 0) overlay[rowBase + px] |= val;
+        if (val !== 0) overlay[rowBase + gx] |= val;
       }
     }
   }
@@ -366,43 +400,79 @@ export class Part01Intro {
    * @param {number} height
    */
   render(outFb, width, height) {
-    outFb.fill(BLACK_ABGR, 0, width * height);
-
     const dstW = width;
     const dstH = Math.min(height, ((dstW * (SRC_H * 2)) / SRC_W) | 0);
     const yOffset = ((height - dstH) / 2) | 0;
 
+    // Only clear top & bottom black letterbox bars (middle `dstH` rows are overwritten)
+    if (yOffset > 0) {
+      outFb.fill(BLACK_ABGR, 0, yOffset * width);
+    }
+    const botStart = (yOffset + dstH) * width;
+    if (botStart < width * height) {
+      outFb.fill(BLACK_ABGR, botStart, width * height);
+    }
+
     const front = this.bgBufs[this.frontIdx];
     const pal = this.palette64;
     const overlay = this.textOverlay;
+    const hasText = this.textDirtyMinY <= this.textDirtyMaxY;
+    const txtMinY = this.textDirtyMinY;
+    const txtMaxY = this.textDirtyMaxY;
     const lineRgb = this.lineRgb;
     const stepFp = ((SRC_W << 16) / (dstW || 1)) >>> 0;
+    let cachedSy = -1;
 
     for (let dy = 0; dy < dstH; dy++) {
       const sy = ((dy * SRC_H) / dstH) | 0;
+      const dstBase = (yOffset + dy) * width;
+
+      // Skip re-decoding the same 704px bitplane scanline when vertical scaling repeats `sy`!
+      if (sy === cachedSy) {
+        outFb.set(outFb.subarray(dstBase - width, dstBase), dstBase);
+        continue;
+      }
+      cachedSy = sy;
+
       const half0Row = sy * INTERLEAVED_STRIDE;
       const half1Row = HALF_BUF_BYTES + half0Row;
+      const rowHasText = hasText && sy >= txtMinY && sy <= txtMaxY;
       const txtBase = sy * SRC_W;
 
       let x = 0;
-      for (let bx = 0; bx < ROW_BYTES; bx++) {
-        const p0 = front[half0Row + bx];
-        const p1 = front[half0Row + ROW_BYTES + bx];
-        const p2 = front[half1Row + bx];
-        const p3 = front[half1Row + ROW_BYTES + bx];
-
-        for (let shift = 7; shift >= 0; shift--) {
-          const bgIdx =
-            ((p0 >>> shift) & 1) |
-            (((p1 >>> shift) & 1) << 1) |
-            (((p2 >>> shift) & 1) << 2) |
-            (((p3 >>> shift) & 1) << 3);
-          lineRgb[x] = pal[(overlay[txtBase + x] << 4) | bgIdx];
-          x++;
+      if (rowHasText) {
+        for (let bx = 0; bx < ROW_BYTES; bx++) {
+          const p0 = front[half0Row + bx];
+          const p1 = front[half0Row + ROW_BYTES + bx];
+          const p2 = front[half1Row + bx];
+          const p3 = front[half1Row + ROW_BYTES + bx];
+          for (let shift = 7; shift >= 0; shift--) {
+            const bgIdx =
+              ((p0 >>> shift) & 1) |
+              (((p1 >>> shift) & 1) << 1) |
+              (((p2 >>> shift) & 1) << 2) |
+              (((p3 >>> shift) & 1) << 3);
+            lineRgb[x] = pal[(overlay[txtBase + x] << 4) | bgIdx];
+            x++;
+          }
+        }
+      } else {
+        for (let bx = 0; bx < ROW_BYTES; bx++) {
+          const p0 = front[half0Row + bx];
+          const p1 = front[half0Row + ROW_BYTES + bx];
+          const p2 = front[half1Row + bx];
+          const p3 = front[half1Row + ROW_BYTES + bx];
+          for (let shift = 7; shift >= 0; shift--) {
+            const bgIdx =
+              ((p0 >>> shift) & 1) |
+              (((p1 >>> shift) & 1) << 1) |
+              (((p2 >>> shift) & 1) << 2) |
+              (((p3 >>> shift) & 1) << 3);
+            lineRgb[x++] = pal[bgIdx];
+          }
         }
       }
 
-      const dstBase = (yOffset + dy) * width;
       let sxFp = 0;
       for (let dx = 0; dx < dstW; dx++) {
         outFb[dstBase + dx] = lineRgb[sxFp >>> 16];

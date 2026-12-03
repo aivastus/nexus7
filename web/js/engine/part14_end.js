@@ -143,6 +143,8 @@ function nextRand16(state) {
   return d0;
 }
 
+const POLY_NODES = new Int32Array(16);
+
 function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
   if (n < 3) return;
   let minY = SRC_H;
@@ -156,7 +158,7 @@ function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
   maxY = Math.min(SRC_H - 1, maxY);
   if (minY > maxY) return;
 
-  const nodes = new Int32Array(16);
+  const nodes = POLY_NODES;
   for (let y = minY; y <= maxY; y++) {
     let nc = 0;
     let j = n - 1;
@@ -203,7 +205,7 @@ function fillPolyColor(dst, ptsX, ptsY, n, color) {
   maxY = Math.min(SRC_H - 1, maxY);
   if (minY > maxY) return;
 
-  const nodes = new Int32Array(16);
+  const nodes = POLY_NODES;
   for (let y = minY; y <= maxY; y++) {
     let nc = 0;
     let j = n - 1;
@@ -338,6 +340,13 @@ export class Part14End {
     this.tpal4Scratch = new Uint32Array(4);
     this.qxScratch = new Int32Array(4);
     this.qyScratch = new Int32Array(4);
+    this.flyPx = new Int32Array(12);
+    this.flyPy = new Int32Array(12);
+    this.flyPz = new Int32Array(12);
+    this.flyFx = new Int32Array(8);
+    this.flyFy = new Int32Array(8);
+    this.flyVisIdx = new Uint8Array(9);
+    this.flyVisZ = new Int32Array(9);
 
     this.prng = new Uint16Array(initPrng);
     this.reset();
@@ -434,9 +443,9 @@ export class Part14End {
     const m7 = (((cByte(d4) - cByte(d5) - cByte(d3) + cByte(d6)) >> 1) + sByte(a4) + sByte(a5)) >> 1;
     const m8 = (cByte(d0) + cByte(a3)) >> 1;
 
-    const px = new Int32Array(12);
-    const py = new Int32Array(12);
-    const pz = new Int32Array(12);
+    const px = this.flyPx;
+    const py = this.flyPy;
+    const pz = this.flyPz;
     for (let i = 0; i < 12; i++) {
       const v = this.flyVerts[i];
       const rz = (m6 * v[0] + m7 * v[1] + m8 * v[2]) >> 8;
@@ -448,7 +457,9 @@ export class Part14End {
       py[i] = divTrunc(ry * 800, denom) + 140;
     }
 
-    const vis = [];
+    const visIdx = this.flyVisIdx;
+    const visZ = this.flyVisZ;
+    let visCount = 0;
     for (let fi = 0; fi < FLY_FACES.length; fi++) {
       const face = FLY_FACES[fi];
       const v0 = face.verts[0];
@@ -465,25 +476,30 @@ export class Part14End {
 
       let zSum = 0;
       for (let k = 0; k < face.verts.length; k++) zSum += pz[face.verts[k]];
-      vis.push({ idx: fi, zAvg: divTrunc(zSum, face.verts.length) });
+      visIdx[visCount] = fi;
+      visZ[visCount] = divTrunc(zSum, face.verts.length);
+      visCount++;
     }
 
-    // Painter's sort back-to-front
-    for (let i = 1; i < vis.length; i++) {
-      const key = vis[i];
+    // Painter's sort back-to-front (zero allocations)
+    for (let i = 1; i < visCount; i++) {
+      const ki = visIdx[i];
+      const kz = visZ[i];
       let j = i;
-      while (j > 0 && vis[j - 1].zAvg < key.zAvg) {
-        vis[j] = vis[j - 1];
+      while (j > 0 && visZ[j - 1] < kz) {
+        visIdx[j] = visIdx[j - 1];
+        visZ[j] = visZ[j - 1];
         j--;
       }
-      vis[j] = key;
+      visIdx[j] = ki;
+      visZ[j] = kz;
     }
 
     this.flyCanvas.fill(BLACK_ABGR);
-    const fx = new Int32Array(8);
-    const fy = new Int32Array(8);
-    for (let i = 0; i < vis.length; i++) {
-      const face = FLY_FACES[vis[i].idx];
+    const fx = this.flyFx;
+    const fy = this.flyFy;
+    for (let i = 0; i < visCount; i++) {
+      const face = FLY_FACES[visIdx[i]];
       const n = face.verts.length;
       for (let k = 0; k < n; k++) {
         fx[k] = px[face.verts[k]];
@@ -502,6 +518,22 @@ export class Part14End {
 
   renderFly(outFb, width, height) {
     const flyCanvas = this.flyCanvas;
+    if (width === SRC_W && height === SRC_H) {
+      outFb.set(flyCanvas);
+      return;
+    }
+    if (width === HIRES_W && height === SRC_H) {
+      for (let y = 0; y < SRC_H; y++) {
+        const srcBase = y * SRC_W;
+        const dstBase = y * HIRES_W;
+        for (let sx = 0; sx < SRC_W; sx++) {
+          const c = flyCanvas[srcBase + sx];
+          outFb[dstBase + sx * 2] = c;
+          outFb[dstBase + sx * 2 + 1] = c;
+        }
+      }
+      return;
+    }
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * SRC_H) / height) | 0;
       const srcBase = sy * SRC_W;

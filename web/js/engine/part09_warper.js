@@ -327,32 +327,67 @@ export class Part09Warper {
     }
 
     const frameRgb = this.frameRgb;
-    for (let dy = 0; dy < height; dy++) {
-      const sy = ((dy * 256) / height) | 0;
-      const gRow = (sy >>> 1) * GRID_W;
-      const dstBase = dy * width;
-      for (let dx = 0; dx < width; dx++) {
-        const sx = ((dx * 320) / width) | 0;
-        outFb[dstBase + dx] = (sx < 32 || sx >= 288)
-          ? BLACK_ABGR
-          : frameRgb[gRow + ((sx - 32) >>> 2)];
+    if (width === 320 && height === 256) {
+      for (let gy = 0; gy < GRID_H; gy++) {
+        const gRow = gy * GRID_W;
+        const row0 = (gy * 2) * 320;
+        outFb.fill(BLACK_ABGR, row0, row0 + 32);
+        for (let gx = 0; gx < GRID_W; gx++) {
+          const c = frameRgb[gRow + gx];
+          const p = row0 + 32 + (gx << 2);
+          outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
+        }
+        outFb.fill(BLACK_ABGR, row0 + 288, row0 + 320);
+        outFb.set(outFb.subarray(row0, row0 + 320), row0 + 320);
+      }
+    } else if (width === 640 && height === 256) {
+      for (let gy = 0; gy < GRID_H; gy++) {
+        const gRow = gy * GRID_W;
+        const row0 = (gy * 2) * 640;
+        outFb.fill(BLACK_ABGR, row0, row0 + 64);
+        for (let gx = 0; gx < GRID_W; gx++) {
+          const c = frameRgb[gRow + gx];
+          const p = row0 + 64 + (gx << 3);
+          outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
+          outFb[p + 4] = c; outFb[p + 5] = c; outFb[p + 6] = c; outFb[p + 7] = c;
+        }
+        outFb.fill(BLACK_ABGR, row0 + 576, row0 + 640);
+        outFb.set(outFb.subarray(row0, row0 + 640), row0 + 640);
+      }
+    } else {
+      for (let dy = 0; dy < height; dy++) {
+        const sy = ((dy * 256) / height) | 0;
+        const gRow = (sy >>> 1) * GRID_W;
+        const dstBase = dy * width;
+        for (let dx = 0; dx < width; dx++) {
+          const sx = ((dx * 320) / width) | 0;
+          outFb[dstBase + dx] = (sx < 32 || sx >= 288)
+            ? BLACK_ABGR
+            : frameRgb[gRow + ((sx - 32) >>> 2)];
+        }
       }
     }
 
     if (this.sprVisible) {
       const spr = this.spriteData;
       const sprHx = this.sprHx;
-      for (let dy = 0; dy < height; dy++) {
-        const sy = ((dy * 256) / height) | 0;
-        if (sy < SPR_Y0 || sy >= SPR_Y0 + SPR_H) continue;
-        const sprRow = (sy - SPR_Y0) * SPR_W;
-        const dstBase = dy * width;
-        for (let dx = 0; dx < width; dx++) {
-          const hx = ((dx * 640) / width) | 0;
-          const rx = hx - sprHx;
-          if (rx >= 0 && rx < SPR_W) {
-            const c = spr[sprRow + rx];
-            if (c !== 0) outFb[dstBase + dx] = SPR_PAL[c];
+      if (sprHx < 640 && sprHx + SPR_W > 0) {
+        const dyStart = ((SPR_Y0 * height) / 256) | 0;
+        const dyEnd = Math.min(height, (((SPR_Y0 + SPR_H) * height + 255) / 256) | 0);
+        const dxStart = Math.max(0, ((sprHx * width) / 640) | 0);
+        const dxEnd = Math.min(width, (((sprHx + SPR_W) * width + 639) / 640) | 0);
+        for (let dy = dyStart; dy < dyEnd; dy++) {
+          const sy = ((dy * 256) / height) | 0;
+          if (sy < SPR_Y0 || sy >= SPR_Y0 + SPR_H) continue;
+          const sprRow = (sy - SPR_Y0) * SPR_W;
+          const dstBase = dy * width;
+          for (let dx = dxStart; dx < dxEnd; dx++) {
+            const hx = ((dx * 640) / width) | 0;
+            const rx = hx - sprHx;
+            if (rx >= 0 && rx < SPR_W) {
+              const c = spr[sprRow + rx];
+              if (c !== 0) outFb[dstBase + dx] = SPR_PAL[c];
+            }
           }
         }
       }
