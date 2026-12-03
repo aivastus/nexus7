@@ -208,6 +208,8 @@ pub const Part11Morph = struct {
     rig_ops: [14]u32 = @splat(0),
     spline_frames: [14]u16 = @splat(0),
     scene_done: bool = false,
+    all_scenes_done: bool = false,
+    scene_black_vbls: u16 = 0,
 
     // Live lamp node workspace (`a4` @ 0x869c in 68k, stored as i16 words)
     nodes: [MAX_NODES_WORDS]i16 = @splat(0),
@@ -357,6 +359,8 @@ pub const Part11Morph = struct {
         self.disp_su = 0;
         self.disp_sv = 0;
         self.disp_efc = 0x52AC;
+        self.all_scenes_done = false;
+        self.scene_black_vbls = 20; // ~0.4s black while 68EC020 renders Scene 1 Gouraud staircase
         self.loadScene(0);
     }
 
@@ -807,10 +811,22 @@ pub const Part11Morph = struct {
         self.is_sphere_phase = (sync_word >= 0x1C3C);
 
         if (!self.is_sphere_phase) {
+            if (self.all_scenes_done) return;
+            if (self.scene_black_vbls > 0) {
+                self.scene_black_vbls -= 1;
+                return;
+            }
             self.stepLampRig();
             if (self.scene_done) {
-                self.loadScene((self.scene_idx + 1) % 3);
-                self.stepLampRig();
+                if (self.scene_idx + 1 < SCENES.len) {
+                    // Authentic 68EC020 static Gouraud room pre-render blackout (~45 VBLs 1->2, ~44 VBLs 2->3)
+                    self.scene_black_vbls = if (self.scene_idx == 0) 45 else 44;
+                    self.loadScene(self.scene_idx + 1);
+                } else {
+                    // Scene 3 finished: exit cleanly to black until `$1C:3C` (never restart Scene 1!)
+                    self.all_scenes_done = true;
+                }
+                return;
             }
             self.renderLampOverlay();
         } else {
@@ -1152,6 +1168,10 @@ pub const Part11Morph = struct {
 
     pub fn render(self: *const Part11Morph, out_fb: []u32, width: usize, height: usize) void {
         if (!self.is_sphere_phase) {
+            if (self.all_scenes_done or self.scene_black_vbls > 0) {
+                @memset(out_fb[0 .. width * height], 0xFF00_0000);
+                return;
+            }
             // Exact 10c_part Copper window (`0x95b8`: DIWSTRT=$4c77 -> y0=32, DIWSTOP=$0cc7 -> y1=224):
             // 192-row 3D viewport centered vertically with 32px pure black letterbox top & bottom.
             for (0..height) |dy| {
