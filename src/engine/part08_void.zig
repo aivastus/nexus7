@@ -52,8 +52,9 @@ const PB_TEXT_PAL = [4]u32{
     0xFF00_0000, 0xFFEB_EBEB, 0xFF8F_8F8F, 0xFFFF_FFFF,
 };
 
-const NUM_BOLTS: usize = 24;
+const NUM_BOLTS: usize = 11; // exact `$0f44..$10d0` (11 × 36-byte 8-node 3D lightning snakes)
 const Bolt = struct {
+    head: usize,
     z: i32,
     px: [8]i16,
     py: [8]i16,
@@ -79,7 +80,8 @@ pub const Part08Void = struct {
     pb_revealed_lines: usize = 0,
     pb_hidden: bool = false,
     pb_vbl: u32 = 0,
-    pb_rng: u32 = 0x0884_2C94,
+    // Exact 3-word 68020 carry PRNG from `08_part @ 0x11ee` (`$2d81, $f302, $dd82`)
+    pb_prng: [3]u16 = .{ 0x2D81, 0xF302, 0xDD82 },
 
     // Animation state (exact 08_part @ 0x0b26..0x0b48)
     vbl: u32 = 0,
@@ -189,23 +191,51 @@ pub const Part08Void = struct {
         }
     }
 
-    fn initBolt(self: *Part08Void, b: *Bolt, z_init: i32) void {
-        b.z = z_init;
-        self.pb_rng = self.pb_rng *% 1664525 +% 1013904223;
-        var x: i32 = @as(i32, @intCast((self.pb_rng >> 16) & 0xFF)) - 128;
-        self.pb_rng = self.pb_rng *% 1664525 +% 1013904223;
-        var y: i32 = @as(i32, @intCast((self.pb_rng >> 16) & 0xFF)) - 128;
-        b.px[0] = @intCast(x);
-        b.py[0] = @intCast(y);
-        for (1..8) |k| {
-            self.pb_rng = self.pb_rng *% 1664525 +% 1013904223;
-            const dx: i32 = @as(i32, @intCast((self.pb_rng >> 20) & 0x1F)) - 16;
-            self.pb_rng = self.pb_rng *% 1664525 +% 1013904223;
-            const dy: i32 = @as(i32, @intCast((self.pb_rng >> 20) & 0x1F)) - 16;
-            x += dx;
-            y += dy;
-            b.px[k] = @intCast(x);
-            b.py[k] = @intCast(y);
+    /// Exact 3-word carry PRNG from `08_part @ 0x0f34` & `0x1190`.
+    fn nextPbRand(self: *Part08Void) [3]u16 {
+        var d0: u32 = self.pb_prng[0];
+        var d1: u32 = self.pb_prng[1];
+        var d2: u32 = self.pb_prng[2];
+
+        d1 += d0;
+        const c1: u32 = d1 >> 16;
+        d1 &= 0xFFFF;
+
+        d2 += d1 + c1;
+        const c2: u32 = d2 >> 16;
+        d2 &= 0xFFFF;
+
+        d0 += d2 + c2;
+        d0 &= 0xFFFF;
+
+        self.pb_prng = .{ @intCast(d0), @intCast(d1), @intCast(d2) };
+        return self.pb_prng;
+    }
+
+    /// Exact bolt seeding routine from `08_part @ 0x0eda..0x0f32`:
+    /// 11 bolts with initial `z = 64, 63, ..., 54`, random anchor in `[-128..127]`,
+    /// and 7 jagged steps of `[-8..7]`.
+    fn initBolts(self: *Part08Void) void {
+        self.pb_prng = .{ 0x2D81, 0xF302, 0xDD82 };
+        var z_init: i32 = 0x40;
+        for (&self.bolts) |*b| {
+            b.head = 0;
+            b.z = z_init;
+            z_init -= 1;
+
+            const r0 = self.nextPbRand();
+            var x: i32 = @as(i32, r0[0] & 0xFF) - 0x80;
+            var y: i32 = @as(i32, r0[1] & 0xFF) - 0x80;
+            b.px[0] = @intCast(x);
+            b.py[0] = @intCast(y);
+
+            for (1..8) |k| {
+                const rk = self.nextPbRand();
+                x += @as(i32, rk[0] & 0x0F) - 8;
+                y += @as(i32, rk[1] & 0x0F) - 8;
+                b.px[k] = @intCast(x);
+                b.py[k] = @intCast(y);
+            }
         }
     }
 
@@ -222,12 +252,9 @@ pub const Part08Void = struct {
         self.pb_revealed_lines = 0;
         self.pb_hidden = false;
         self.pb_vbl = 0;
-        self.pb_rng = 0x0884_2C94;
         @memset(&self.density, 0);
         @memset(&self.pb_bolts_fb, 0);
-        for (&self.bolts, 0..) |*b, i| {
-            self.initBolt(b, @intCast(16 + i * 10));
-        }
+        self.initBolts();
     }
 
     fn drawBoltLine(self: *Part08Void, x0_in: i32, y0_in: i32, x1_in: i32, y1_in: i32, shade: u8) void {
@@ -244,7 +271,8 @@ pub const Part08Void = struct {
         while (steps < 400) : (steps += 1) {
             if (x0 >= 0 and x0 < SRC_W and y0 >= 0 and y0 < SRC_H) {
                 const off = @as(usize, @intCast(y0)) * SRC_W + @as(usize, @intCast(x0));
-                if (shade > self.pb_bolts_fb[off]) self.pb_bolts_fb[off] = shade;
+                // Exact `bfset` bitwise OR across 3 bitplanes (`08_part @ 0x1246..0x1494`)
+                self.pb_bolts_fb[off] |= shade;
             }
             if (x0 == x1 and y0 == y1) break;
             const e2 = err * 2;
@@ -356,27 +384,73 @@ pub const Part08Void = struct {
             self.pb_revealed_lines = lines;
         }
 
-        // Decay previous frame's 3-bitplane electric-blue trail (matching 3-buffer rotation @ 0x14a2)
-        for (&self.pb_bolts_fb) |*px| {
-            if (px.* > 0) px.* -= 1;
-        }
+        // Exact triple-buffered fresh clear every frame (`08_part @ 0x14d4`)
+        @memset(&self.pb_bolts_fb, 0);
 
-        // Advance and project all 24 zooming jagged electric-blue lightning bolts
+        // Exact 11-bolt 3D depth-snake engine (`08_part @ 0x10d2..0x11f2`):
+        // Each consecutive node steps closer in Z by `-11` (stretching 77 units deep!),
+        // segment shade ramps `1..7` from far tail to near tip, and whenever any segment
+        // leaves the viewport or hits `z <= 11`, a new jagged tail node is recycled!
         for (&self.bolts) |*b| {
+            var idx: usize = b.head;
+            const stop_idx: usize = (b.head + 7) & 7;
+            var z: i32 = b.z;
+            var seg_col: u8 = 0;
+            var hit_clip = false;
+
+            while (idx != stop_idx) {
+                const x_a: i32 = b.px[idx];
+                const y_a: i32 = b.py[idx];
+                idx = (idx + 1) & 7;
+                const x_b: i32 = b.px[idx];
+                const y_b: i32 = b.py[idx];
+
+                if (z <= 11) {
+                    hit_clip = true;
+                    break;
+                }
+                const sx0 = 160 + @divTrunc(x_a << 6, z);
+                const sy0 = 128 + @divTrunc(y_a << 6, z);
+                z -= 11;
+                if (z <= 0) {
+                    hit_clip = true;
+                    break;
+                }
+                const sx1 = 160 + @divTrunc(x_b << 6, z);
+                const sy1 = 128 + @divTrunc(y_b << 6, z);
+
+                if (sx0 < 0 or sx0 >= 316 or sx1 < 0 or sx1 >= 316 or
+                    sy0 < 0 or sy0 >= 256 or sy1 < 0 or sy1 >= 255)
+                {
+                    hit_clip = true;
+                    break;
+                }
+
+                seg_col += 1;
+                self.drawBoltLine(sx0, sy0, sx1, sy1, @min(@as(u8, 7), seg_col));
+            }
+
+            if (hit_clip and !self.pb_hidden) {
+                // Recycle frontmost node to far tail (`0x1170..0x11e8`)
+                const old_head = b.head;
+                const new_head = (old_head + 7) & 7;
+                b.head = new_head;
+                b.z += 11;
+
+                const r = self.nextPbRand();
+                const jitter: i32 = @as(i32, r[2] & 1);
+                var nx: i32 = @as(i32, b.px[old_head]) + (@as(i32, r[0] & 0x3F) - 0x20) + jitter;
+                var ny: i32 = @as(i32, b.py[old_head]) + (@as(i32, r[1] & 0x3F) - 0x20) + jitter;
+                if (nx < -150) nx += 32;
+                if (nx > 150) nx -= 32;
+                if (ny < -150) ny += 32;
+                if (ny > 150) ny -= 32;
+                b.px[new_head] = @intCast(nx);
+                b.py[new_head] = @intCast(ny);
+            }
+
+            // Advance entire 3D snake toward camera (`0x1158: subq.w #3, -$2(a3)`)
             b.z -= 3;
-            if (b.z <= 8) {
-                self.initBolt(b, 256);
-            }
-            const shade: u8 = @intCast(std.math.clamp(7 - @divTrunc(b.z, 38), 1, 7));
-            var prev_x: i32 = 160 + @divTrunc(@as(i32, b.px[0]) * 180, b.z);
-            var prev_y: i32 = 128 + @divTrunc(@as(i32, b.py[0]) * 180, b.z);
-            for (1..8) |k| {
-                const nx: i32 = 160 + @divTrunc(@as(i32, b.px[k]) * 180, b.z);
-                const ny: i32 = 128 + @divTrunc(@as(i32, b.py[k]) * 180, b.z);
-                self.drawBoltLine(prev_x, prev_y, nx, ny, shade);
-                prev_x = nx;
-                prev_y = ny;
-            }
         }
     }
 
