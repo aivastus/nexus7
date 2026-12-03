@@ -45,6 +45,9 @@
   if (typeof Math.trunc !== 'function') {
     Math.trunc = function (x) { return x < 0 ? Math.ceil(x) : Math.floor(x); };
   }
+  if (typeof Math.hypot !== 'function') {
+    Math.hypot = function (a, b) { return Math.sqrt(a * a + b * b); };
+  }
   if (typeof Math.imul !== 'function') {
     Math.imul = function (a, b) {
       var ah = (a >>> 16) & 0xFFFF;

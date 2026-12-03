@@ -136,10 +136,14 @@ async function main() {
   console.log(`[PASS] Embedded top-of-file gzip pack unpacked byte-for-byte identically (${ASSET_MANIFEST.length} files)`);
 
   // 2b. Verify iOS 7.1.2 / iOS 9 ES5 sandbox (NO globalThis, NO DecompressionStream,
-  //     NO Promise, NO Math.imul, NO Math.trunc, NO TypedArray.prototype.fill)
+  //     NO Promise, NO ES6 Math.* (imul/trunc/hypot/sign/cbrt/clz32/fround/...))
   const legacyMath = Object.create(Math);
-  legacyMath.imul = undefined;
-  legacyMath.trunc = undefined;
+  for (const es6Fn of [
+    'imul', 'trunc', 'hypot', 'sign', 'cbrt', 'clz32', 'fround',
+    'expm1', 'log1p', 'log2', 'log10', 'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+  ]) {
+    legacyMath[es6Fn] = undefined;
+  }
   const legacySandbox = {
     console,
     Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array, Float32Array,
@@ -167,14 +171,17 @@ async function main() {
   if (!bunWorkletCode) throw new Error('Missing Nexus7Demo in sandbox');
   console.log(`[PASS] iOS 7.1.2 ES5 sandbox (no globalThis, no Promise, no Math.imul/trunc, pure-JS gunzip) unpacked 56/56 files identically`);
 
-  // 3. Compare Modular ES vs Single-File Bundle vs Native Zig across all 18 stages
+  // 3. Compare Modular ES vs Single-File Bundle vs iOS 7.1.2 ES5 Sandbox vs Native Zig across all 18 stages
   const modEngine = new DemoEngine(diskAssets, 44100);
   const bunEngine = new sandbox.Nexus7Demo.DemoEngine(bundleAssets, 44100);
+  const legEngine = new legacySandbox.Nexus7Demo.DemoEngine(legacyAssets, 44100);
 
   const modFb = new Uint32Array(W * H);
   const bunFb = new Uint32Array(W * H);
+  const legFb = new Uint32Array(W * H);
   const modAudio = new Int16Array(882 * 2);
   const bunAudio = new Int16Array(882 * 2);
+  const legAudio = new Int16Array(882 * 2);
 
   const hasZig = fs.existsSync(ZIG_BIN);
   if (!hasZig) {
@@ -188,20 +195,25 @@ async function main() {
     if (st.id === 'part2_glitch') {
       modEngine.part1.reset();
       bunEngine.part1.reset();
+      legEngine.part1.reset();
     }
     modEngine.jumpToStage(st.id);
     bunEngine.jumpToStage(st.id);
+    legEngine.jumpToStage(st.id);
 
     let peakAudio = 0;
     for (let f = 0; f < st.frames; f++) {
       modEngine.music.renderStereoI16(modAudio);
       bunEngine.music.renderStereoI16(bunAudio);
+      legEngine.music.renderStereoI16(legAudio);
       modEngine.stepVbl();
       bunEngine.stepVbl();
+      legEngine.stepVbl();
       // `part2_glitch` advances its PRNG inside `renderGlitch()`, matching Zig `--dump-raw`
       if (st.id === 'part2_glitch' || f === st.frames - 1) {
         modEngine.render(modFb, W, H);
         bunEngine.render(bunFb, W, H);
+        legEngine.render(legFb, W, H);
       }
       for (let k = 0; k < modAudio.length; k++) {
         const a = Math.abs(modAudio[k]);
@@ -209,13 +221,19 @@ async function main() {
       }
     }
 
-    // Check Modular ES === Single-File Bundle bit-for-bit
+    // Check Modular ES === Single-File Bundle === iOS 7.1.2 ES5 Sandbox bit-for-bit
     let bundleMismatch = 0;
+    let legacyMismatch = 0;
     for (let i = 0; i < modFb.length; i++) {
       if (modFb[i] !== bunFb[i]) bundleMismatch++;
+      if (modFb[i] !== legFb[i]) legacyMismatch++;
     }
     if (bundleMismatch > 0) {
       console.error(`[FAIL] ${st.label}: modular vs bundle mismatch (${bundleMismatch} px)`);
+      failures++;
+    }
+    if (legacyMismatch > 0) {
+      console.error(`[FAIL] ${st.label}: modular vs iOS 7.1.2 ES5 sandbox mismatch (${legacyMismatch} px)`);
       failures++;
     }
 
@@ -249,7 +267,7 @@ async function main() {
     console.error(`\n[FAILED] ${failures} stage parity check(s) exceeded threshold!`);
     process.exit(1);
   }
-  console.log('\n[PASS] All 18 stages verified: Modular ES == Single-File Bundle == Native Zig!');
+  console.log('\n[PASS] All 18 stages verified: Modular ES == Single-File Bundle == iOS 7.1.2 ES5 Sandbox == Native Zig!');
 }
 
 main().catch((err) => {

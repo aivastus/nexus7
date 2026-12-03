@@ -204,7 +204,7 @@ export class Part07Beams {
       const e = this.emittersRot[i];
       const dxF = (e.x * scB) >> 8;
       const dyF = (e.y * scB) >> 8;
-      const lenXy = Math.hypot(dxF, dyF);
+      const lenXy = Math.sqrt(dxF * dxF + dyF * dyF);
       if (lenXy < 2.0) continue;
 
       const px = cxB + dxF;
@@ -229,9 +229,9 @@ export class Part07Beams {
       const q1yW = q0y + (q1y - q0y) * flare;
 
       const r0x = q0xW - bx0, r0y = q0yW - by0;
-      const r0Len = Math.max(1.0, Math.hypot(r0x, r0y));
+      const r0Len = Math.max(1.0, Math.sqrt(r0x * r0x + r0y * r0y));
       const r1x = q1xW - bx1, r1y = q1yW - by1;
-      const r1Len = Math.max(1.0, Math.hypot(r1x, r1y));
+      const r1Len = Math.max(1.0, Math.sqrt(r1x * r1x + r1y * r1y));
 
       const farDist = 520.0;
       const fx0 = bx0 + (r0x / r0Len) * farDist;
@@ -256,7 +256,7 @@ export class Part07Beams {
       const cosTilt = Math.max(0.12, -e.z / 150.0);
       const rMin = rMaj * cosTilt;
 
-      const lenXy = Math.hypot(dxF, dyF);
+      const lenXy = Math.sqrt(dxF * dxF + dyF * dyF);
       const ux = lenXy > 0.001 ? dxF / lenXy : 1.0;
       const uy = lenXy > 0.001 ? dyF / lenXy : 0.0;
 
@@ -302,6 +302,19 @@ export class Part07Beams {
         const portal = portalMask[rowBase + x];
         canvas[rowBase + x] = pal64[(bg << 4) | (inSphere << 3) | (beams << 1) | portal];
       }
+    }
+
+    if (width === SRC_W && height === SRC_H) {
+      outFb.set(canvas);
+      return;
+    }
+    if (width === 640 && height === SRC_H) {
+      for (let i = 0, d = 0; i < SRC_W * SRC_H; i++, d += 2) {
+        const px = canvas[i];
+        outFb[d] = px;
+        outFb[d + 1] = px;
+      }
+      return;
     }
 
     const stepX = ((SRC_W << 16) / (width || 1)) >>> 0;
