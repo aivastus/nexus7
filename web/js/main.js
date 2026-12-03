@@ -287,15 +287,68 @@ export function bootNexus7Demo(options) {
     var rafId = 0;
     var cursorTimer = 0;
     var wakeLock = null;
+    var tvWakeVideo = null;
+
+    function startTvWakeVideo() {
+      if (tvWakeVideo || iosVideo || typeof canvas.captureStream !== 'function') return;
+      try {
+        var v = document.createElement('video');
+        v.muted = true;
+        v.loop = true;
+        v.playsInline = true;
+        v.setAttribute('playsinline', '');
+        // Must stay inside viewport (not `display:none`) so Chromium/webOS keeps
+        // its `PowerSaveBlocker` active and inhibits the LG OLED screensaver.
+        v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;';
+        var stream = canvas.captureStream(5);
+        // Attach a live silent Web Audio track when supported so Chromium's
+        // display-sleep inhibitor stays engaged even on strict TV firmware.
+        if (audio.ctx && typeof audio.ctx.createMediaStreamDestination === 'function') {
+          try {
+            var msd = audio.ctx.createMediaStreamDestination();
+            var aTracks = msd.stream.getAudioTracks();
+            if (aTracks && aTracks.length > 0 && typeof stream.addTrack === 'function') {
+              stream.addTrack(aTracks[0]);
+            }
+          } catch (_) {}
+        }
+        v.srcObject = stream;
+        document.body.appendChild(v);
+        var vp = v.play();
+        if (vp && typeof vp.catch === 'function') vp.catch(function () {});
+        tvWakeVideo = v;
+      } catch (_) {
+        tvWakeVideo = null;
+      }
+    }
+
+    function setTvWakePaused(isPaused) {
+      if (!tvWakeVideo) return;
+      try {
+        if (isPaused) {
+          tvWakeVideo.pause();
+        } else {
+          var vp = tvWakeVideo.play();
+          if (vp && typeof vp.catch === 'function') vp.catch(function () {});
+        }
+      } catch (_) {}
+    }
 
     function requestWakeLock() {
-      if (typeof navigator === 'undefined' || !navigator.wakeLock) return;
-      try {
-        navigator.wakeLock.request('screen').then(function (wl) {
-          wakeLock = wl;
-          wakeLock.addEventListener('release', function () { wakeLock = null; });
-        }, function () {});
-      } catch (_) {}
+      if (typeof navigator !== 'undefined' && navigator.wakeLock) {
+        try {
+          navigator.wakeLock.request('screen').then(function (wl) {
+            wakeLock = wl;
+            wakeLock.addEventListener('release', function () { wakeLock = null; });
+          }, function () {
+            startTvWakeVideo();
+          });
+          return;
+        } catch (_) {}
+      }
+      // Smart TVs (e.g. LG CX OLED webOS 5.0) lack `navigator.wakeLock`:
+      // keep a tiny 2×2 in-viewport MediaStream `<video>` playing while active.
+      startTvWakeVideo();
     }
 
     document.addEventListener('visibilitychange', function () {
@@ -372,6 +425,7 @@ export function bootNexus7Demo(options) {
       if (!started) return;
       engine.paused = !engine.paused;
       audio.setPaused(engine.paused);
+      setTvWakePaused(engine.paused);
       if (engine.paused) vblQueue.length = 0;
       updateHud();
     }
