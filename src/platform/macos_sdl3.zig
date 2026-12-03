@@ -43,6 +43,7 @@ pub const Display = struct {
     backbuffer: []u32,
     allocator: std.mem.Allocator,
     muted: bool = false,
+    fullscreen: bool = false,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -77,6 +78,13 @@ pub const Display = struct {
         errdefer c.SDL_DestroyRenderer(renderer);
 
         _ = c.SDL_SetRenderVSync(renderer, 1);
+        _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        _ = c.SDL_SetRenderLogicalPresentation(
+            renderer,
+            @intCast(width),
+            @intCast(height),
+            c.SDL_LOGICAL_PRESENTATION_LETTERBOX,
+        );
 
         const texture = c.SDL_CreateTexture(
             renderer,
@@ -141,6 +149,20 @@ pub const Display = struct {
         _ = c.SDL_SetWindowTitle(self.window, title);
     }
 
+    pub fn toggleFullscreen(self: *Display) void {
+        self.fullscreen = !self.fullscreen;
+        if (!c.SDL_SetWindowFullscreen(self.window, self.fullscreen)) {
+            std.log.warn("SDL_SetWindowFullscreen failed: {s}", .{c.SDL_GetError()});
+            self.fullscreen = !self.fullscreen;
+            return;
+        }
+        if (self.fullscreen) {
+            _ = c.SDL_HideCursor();
+        } else {
+            _ = c.SDL_ShowCursor();
+        }
+    }
+
     /// Returns how many bytes are currently queued in the SDL audio stream.
     pub fn queuedAudioBytes(self: *const Display) usize {
         if (self.audio_stream) |stream| {
@@ -171,7 +193,6 @@ pub const Display = struct {
     }
 
     pub fn pollAction(self: *Display) Action {
-        _ = self;
         var ev: c.SDL_Event = undefined;
         while (c.SDL_PollEvent(&ev)) {
             switch (ev.type) {
@@ -179,6 +200,9 @@ pub const Display = struct {
                 c.SDL_EVENT_KEY_DOWN => {
                     switch (ev.key.key) {
                         c.SDLK_ESCAPE => return .quit,
+                        c.SDLK_F => {
+                            if (!ev.key.repeat) self.toggleFullscreen();
+                        },
                         c.SDLK_SPACE => return .toggle_pause,
                         c.SDLK_M => return .toggle_mute,
                         // Row 1 (1..0): Parts 1 through 8B in exact chronological demo order

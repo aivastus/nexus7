@@ -119,6 +119,7 @@ fn printUsage() void {
         \\  Q..U     Warper (Q), Flash Card (W), Natural Motion (E), Swirl Ball (R),
         \\           Plasma Zoomer (T), Raytraced Scroller (Y), End Screen (U)
         \\  Left/Rt  Seek -1 / +1 song position
+        \\  F        Toggle fullscreen (4:3 letterboxed)
         \\  Space    Pause / Resume
         \\  M        Mute / Unmute real Nexus 7 MOD audio
         \\  Esc      Quit

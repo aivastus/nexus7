@@ -76,6 +76,7 @@ See [docs/PHASE1_UNPACKING.md](docs/PHASE1_UNPACKING.md) for the complete binary
 - `1`–`0`: Intro (`1`), Glitch (`2`), Voxel (`3`), Title (`4`), Sphere (`5`), Gouraud (`6`), Crack (`7`), Beams (`8`), Shade Cluster (`9`), Perception (`0`)
 - `Q`–`U`: Bicubic Warper (`Q`), Flash Card (`W`), Natural Motion (`E`), Celtic Swirl Ball (`R`), Plasma Zoomer (`T`), Raytraced Scroller (`Y`), End Screen (`U`)
 - `Left` / `Right`: Seek `-1` / `+1` song position
+- `F`: Toggle fullscreen (4:3 letterboxed)
 - `Space`: Pause / Resume
 - `M`: Mute / Unmute audio
 - `Esc`: Quit
