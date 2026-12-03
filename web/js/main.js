@@ -360,11 +360,12 @@ export function bootNexus7Demo(options) {
 
     // Automatically engage respectful 16:9 widescreen (`848×256`) on widescreen displays
     // (16:9 TVs, laptops, ultrawides) while keeping 4:3 displays (iPad 2) and iPhone
-    // 4:3 `captureStream` fullscreen strictly 4:3. Toggle anytime with `W` or HUD button.
+    // 4:3 `captureStream` fullscreen strictly 4:3. Toggle anytime with `A` or HUD button.
     var initVw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
     var initVh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
     if (!iosVideo && initVh > 0 && (initVw / initVh) >= 1.48) {
       applyAspectMode(true);
+      engine.setWidescreenHint(true);
     }
     if (aspectBtn && iosVideo) {
       aspectBtn.style.display = 'none';
@@ -628,6 +629,7 @@ export function bootNexus7Demo(options) {
     function toggleWidescreen() {
       if (iosVideo) return;
       applyAspectMode(!widescreen);
+      engine.setWidescreenHint(widescreen);
       if (started) {
         engine.render(fb32, renderW, renderH);
         presentFrame();
@@ -773,8 +775,7 @@ export function bootNexus7Demo(options) {
         sprLastHx = sp.hx;
         sprLastStageW = sw;
         var baseW = widescreen ? CANVAS_WIDE_W : CANVAS_W;
-        var padHires = widescreen ? ((CANVAS_WIDE_W - CANVAS_W) >> 1) : 0;
-        var tx = (((sp.hx + padHires) * sw) / baseW).toFixed(2) + 'px';
+        var tx = ((sp.hx * sw) / baseW).toFixed(2) + 'px';
         var tf = 'translate3d(' + tx + ',0,0)';
         sprCanvas.style.webkitTransform = tf;
         sprCanvas.style.transform = tf;

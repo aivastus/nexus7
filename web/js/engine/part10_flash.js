@@ -54,6 +54,43 @@ export class Part10Flash {
     const tPix = this.topPix;
     const botPix = this.botPix;
 
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes): extend the `#000033`
+    // midnight-blue Copper backdrop edge-to-edge while keeping banners & artwork centered!
+    if (height === 256 && (width === 848 || width === 424)) {
+      const hires = width === 848;
+      const padH = hires ? 104 : 52;
+      for (let sy = 0; sy < 256; sy++) {
+        const dstBase = sy * width;
+        outFb.fill(bg, dstBase, dstBase + width);
+        if (sy >= 27 && sy < 46 && this.showTop) {
+          const row = (sy - 27) * 640;
+          if (hires) {
+            for (let tx = 0; tx < 640; tx++) outFb[dstBase + padH + tx] = bPal[tPix[row + tx] & 3];
+          } else {
+            for (let dx = 0; dx < 320; dx++) outFb[dstBase + padH + dx] = bPal[tPix[row + (dx << 1)] & 3];
+          }
+        } else if (sy >= 73 && sy < 180) {
+          const row = (sy - 73) * 320;
+          if (hires) {
+            for (let cx = 0, d = dstBase + padH; cx < 320; cx++, d += 2) {
+              const c = cPal[cPix[row + cx] & 31];
+              outFb[d] = c; outFb[d + 1] = c;
+            }
+          } else {
+            for (let cx = 0; cx < 320; cx++) outFb[dstBase + padH + cx] = cPal[cPix[row + cx] & 31];
+          }
+        } else if (sy >= 209 && sy < 228 && this.showBot) {
+          const row = (sy - 209) * 640;
+          if (hires) {
+            for (let bx = 0; bx < 640; bx++) outFb[dstBase + padH + bx] = bPal[botPix[row + bx] & 3];
+          } else {
+            for (let dx = 0; dx < 320; dx++) outFb[dstBase + padH + dx] = bPal[botPix[row + (dx << 1)] & 3];
+          }
+        }
+      }
+      return;
+    }
+
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * 256) / height) | 0;
       const dstBase = dy * width;

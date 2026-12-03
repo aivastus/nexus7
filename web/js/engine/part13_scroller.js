@@ -47,6 +47,11 @@ import { sinQ8, cosQ8, packAbgr, divTrunc, readU16LE, readI16LE, readAbgrPalette
 
 const FRAME_W = 352;
 const FRAME_H = 96;
+const WIDE_LO_W = 424; // 52 left + 320 center + 52 right (fx = -36..387)
+const WIDE_HIRES_W = 848;
+const WIDE_FRAME_H = 112; // sy = 88..199 (fy = -8..103, covers diagonal ribbon in both wings!)
+const WIDE_FX_OFF = 36; // wx = fx + 36 (so 4:3 active fx=16..335 maps to wx=52..371!)
+const WIDE_FY_OFF = 8; // wy = fy + 8 (so 4:3 active fy=0..95 maps to wy=8..103 -> sy=96..191!)
 const NUM_FRAMES = 16;
 const MAX_GLYPHS = 30;
 const MAX_CONTOURS = 4;
@@ -214,8 +219,71 @@ export class Part13Scroller {
     this.sxScratch = new Int32Array(MAX_PTS);
     this.syScratch = new Int32Array(MAX_PTS);
     this.dirty = true;
+    this.wideDirty = true;
+
+    // Lazy 16:9 widescreen (`424 × 112`) mask, extruded buffer & precomputed ribbon UV map
+    this.wideMask = null;
+    this.wideFb = null;
+    this.wideColVal = null;
+    this.wideRowLast424 = null;
+    this.wideRowLast848 = null;
+    this.wideRibbonMap = null; // -1 = outside ribbon, else `srcY * 352 + srcX`
 
     this.reset();
+  }
+
+  _ensureWideBuffers() {
+    if (this.wideMask) return;
+    this.wideMask = new Uint8Array(WIDE_LO_W * WIDE_FRAME_H);
+    this.wideFb = new Uint8Array(WIDE_LO_W * WIDE_FRAME_H);
+    this.wideColVal = new Uint8Array(WIDE_LO_W);
+    this.wideRowLast424 = new Uint32Array(WIDE_LO_W);
+    this.wideRowLast848 = new Uint32Array(WIDE_HIRES_W);
+
+    // Precompute exact diagonal perspective continuation of the 352×96 chrome ribbon:
+    //   - Center `fx = 0..335, fy = 0..95`: exact 1:1 original `framesRaw` pixels!
+    //   - Right wing (`fx = 336..387`) & left wing (`fx = -36..-1`): follow the ribbon's
+    //     exact linear perspective slope (`topY = 35 - 0.1045*fx`, `botY = 97.6 - 0.160*fx`)
+    //     with ping-pong mirror sampling so the 16-frame chrome wave shimmers seamlessly!
+    const map = new Int32Array(WIDE_LO_W * WIDE_FRAME_H);
+    map.fill(-1);
+    for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
+      const fy = wy - WIDE_FY_OFF;
+      const rowOff = wy * WIDE_LO_W;
+      for (let wx = 0; wx < WIDE_LO_W; wx++) {
+        const fx = wx - WIDE_FX_OFF;
+        if (fx >= 0 && fx <= 335 && fy >= 0 && fy < FRAME_H) {
+          map[rowOff + wx] = fy * FRAME_W + fx;
+        } else {
+          const topY = 35.0 - 0.1045 * fx;
+          const botY = 97.6 - 0.160 * fx;
+          if (fy >= topY && fy <= botY) {
+            const v = (fy - topY) / (botY - topY);
+            let srcX;
+            if (fx > 335) {
+              const d = fx - 335;
+              const p = d % 228;
+              srcX = p < 114 ? (334 - p) : (220 + (p - 114));
+            } else if (fx < 0) {
+              const d = -fx;
+              const p = d % 228;
+              srcX = p < 114 ? (16 + p) : (130 - (p - 114));
+            } else {
+              // fx in 0..335 but fy slightly below 95 on far left overscan (fx 0..15)
+              srcX = fx < 16 ? (16 + (16 - fx)) : fx;
+            }
+            const sTop = 35.0 - 0.1045 * srcX;
+            const sBot = 97.6 - 0.160 * srcX;
+            let srcY = Math.round(sTop + v * (sBot - sTop));
+            if (srcY < 0) srcY = 0;
+            if (srcY >= FRAME_H) srcY = FRAME_H - 1;
+            map[rowOff + wx] = srcY * FRAME_W + srcX;
+          }
+        }
+      }
+    }
+    this.wideRibbonMap = map;
+    this.wideDirty = true;
   }
 
   reset() {
@@ -234,7 +302,57 @@ export class Part13Scroller {
     this.finished = false;
     this.mask.fill(0);
     this.fb96.fill(0);
+    if (this.wideMask) this.wideMask.fill(0);
+    if (this.wideFb) this.wideFb.fill(0);
     this.dirty = false;
+    this.wideDirty = false;
+  }
+
+  drawFilledPolyW(maskDst, w, h, ptsX, ptsY, n) {
+    if (n < 3) return;
+    let minY = h;
+    let maxY = -1;
+    for (let i = 0; i < n; i++) {
+      const py = ptsY[i];
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    minY = Math.max(0, minY);
+    maxY = Math.min(h - 1, maxY);
+    if (minY > maxY) return;
+
+    const nodes = this.nodesScratch;
+    for (let y = minY; y <= maxY; y++) {
+      let nc = 0;
+      let j = n - 1;
+      for (let i = 0; i < n; i++) {
+        const yi = ptsY[i];
+        const yj = ptsY[j];
+        if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+          if (nc < MAX_PTS) {
+            nodes[nc++] = ptsX[i] + divTrunc((y - yi) * (ptsX[j] - ptsX[i]), yj - yi);
+          }
+        }
+        j = i;
+      }
+      for (let a = 1; a < nc; a++) {
+        const key = nodes[a];
+        let b = a;
+        while (b > 0 && nodes[b - 1] > key) {
+          nodes[b] = nodes[b - 1];
+          b--;
+        }
+        nodes[b] = key;
+      }
+      const rowBase = y * w;
+      for (let k = 0; k + 1 < nc; k += 2) {
+        const x0 = Math.max(0, nodes[k]);
+        const x1 = Math.min(w - 1, nodes[k + 1]);
+        for (let x = x0; x <= x1; x++) {
+          maskDst[rowBase + x] ^= 1;
+        }
+      }
+    }
   }
 
   drawFilledPoly(ptsX, ptsY, n) {
@@ -341,6 +459,62 @@ export class Part13Scroller {
     // Mark raster dirty so `render()` builds `mask` & `fb96` ONCE per drawn frame
     // instead of repeating 33,792-pixel extrusion on every catch-up VBL!
     this.dirty = true;
+    this.wideDirty = true;
+  }
+
+  _rebuildWideFrame() {
+    this.wideDirty = false;
+    const mask = this.wideMask;
+    mask.fill(0);
+    const sx = this.sxScratch;
+    const sy = this.syScratch;
+    let slotIdx = this.head;
+    while (slotIdx !== this.tail) {
+      const slot = this.slots[slotIdx];
+      for (let ci = 0; ci < slot.numContours; ci++) {
+        const c = slot.contours[ci];
+        if (c.count < 3) continue;
+        let ok = true;
+        for (let pi = 0; pi < c.count; pi++) {
+          const denom = (c.z[pi] >> 8) + 128;
+          if (denom <= 1) {
+            ok = false;
+            break;
+          }
+          sx[pi] = divTrunc(c.x[pi], denom) + 176 + WIDE_FX_OFF;
+          sy[pi] = divTrunc(c.y[pi], denom) + 48 + WIDE_FY_OFF;
+        }
+        if (ok) {
+          this.drawFilledPolyW(mask, WIDE_LO_W, WIDE_FRAME_H, sx, sy, c.count);
+        }
+      }
+      slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);
+    }
+
+    const fbase = this.frameIdx * FRAME_H * 176;
+    const framesRaw = this.framesRaw;
+    const fb = this.wideFb;
+    const colVal = this.wideColVal;
+    const rMap = this.wideRibbonMap;
+    colVal.fill(0);
+
+    for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
+      const mrow = wy * WIDE_LO_W;
+      for (let wx = 0; wx < WIDE_LO_W; wx++) {
+        if (mask[mrow + wx] !== 0) {
+          const mIdx = rMap[mrow + wx];
+          let texV = 0;
+          if (mIdx >= 0) {
+            const packedB = framesRaw[fbase + (mIdx >>> 1)];
+            texV = (mIdx & 1) === 0 ? (packedB >>> 4) : (packedB & 0x0F);
+          }
+          colVal[wx] = texV;
+          fb[mrow + wx] = 16 | texV;
+        } else {
+          fb[mrow + wx] = colVal[wx];
+        }
+      }
+    }
   }
 
   _rebuildFrame() {
@@ -397,6 +571,55 @@ export class Part13Scroller {
   }
 
   render(outFb, width, height) {
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) 3D extruded chrome scroller
+    if (height === 256 && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
+      this._ensureWideBuffers();
+      if (this.wideDirty) this._rebuildWideFrame();
+      const pal = this.pal;
+      const wFb = this.wideFb;
+      const topBlackRows = 96 - WIDE_FY_OFF; // 88
+      const extStartRow = topBlackRows + WIDE_FRAME_H; // 200
+      const lastRow = (WIDE_FRAME_H - 1) * WIDE_LO_W;
+
+      outFb.fill(BLACK_ABGR, 0, topBlackRows * width);
+      if (width === WIDE_HIRES_W) {
+        for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
+          const rowOff = wy * WIDE_LO_W;
+          const dstBase = (wy + topBlackRows) * WIDE_HIRES_W;
+          for (let wx = 0, d = dstBase; wx < WIDE_LO_W; wx++, d += 2) {
+            const c = pal[wFb[rowOff + wx]];
+            outFb[d] = c;
+            outFb[d + 1] = c;
+          }
+        }
+        const rLast = this.wideRowLast848;
+        for (let wx = 0, d = 0; wx < WIDE_LO_W; wx++, d += 2) {
+          const c = pal[wFb[lastRow + wx] & 0x0F];
+          rLast[d] = c;
+          rLast[d + 1] = c;
+        }
+        for (let sy = extStartRow; sy < 256; sy++) {
+          outFb.set(rLast, sy * WIDE_HIRES_W);
+        }
+      } else {
+        for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
+          const rowOff = wy * WIDE_LO_W;
+          const dstBase = (wy + topBlackRows) * WIDE_LO_W;
+          for (let wx = 0; wx < WIDE_LO_W; wx++) {
+            outFb[dstBase + wx] = pal[wFb[rowOff + wx]];
+          }
+        }
+        const rLast = this.wideRowLast424;
+        for (let wx = 0; wx < WIDE_LO_W; wx++) {
+          rLast[wx] = pal[wFb[lastRow + wx] & 0x0F];
+        }
+        for (let sy = extStartRow; sy < 256; sy++) {
+          outFb.set(rLast, sy * WIDE_LO_W);
+        }
+      }
+      return;
+    }
+
     if (this.dirty) this._rebuildFrame();
     const pal = this.pal;
     const fb96 = this.fb96;

@@ -80,7 +80,7 @@ export const STAGE_MENU = Object.freeze([
   { id: 'part7_beams',   pos: 0x0C, row: 0x3C, label: '08/18 Volumetric Beams' },
   { id: 'part8_void',    pos: 0x0F, row: 0x00, label: '09/18 SHADE CLUSTER' },
   { id: 'part8_percept', pos: 0x12, row: 0x32, label: '10/18 USE YOUR PERCEPTION' },
-  { id: 'part9_warper',  pos: 0x13, row: 0x16, label: '11/18 Bicubic Warper' },
+  { id: 'part9_warper',  pos: 0x13, row: 0x16, label: '11/18 MOTION BLUR' },
   { id: 'part10_flash',  pos: 0x18, row: 0x00, label: '12/18 3-Beat Reveal' },
   { id: 'part11_morph',  pos: 0x18, row: 0x0C, label: '13/18 NATURAL MOTION' },
   { id: 'part11_ball',   pos: 0x1C, row: 0x3C, label: '14/18 Celtic Swirl Ball' },
@@ -170,7 +170,7 @@ export class DemoEngine {
         return this.part8.inPhaseB
           ? '10/18: USE YOUR PERCEPTION ($12:32)'
           : '09/18: SHADE CLUSTER ($0F:00)';
-      case ActiveStage.PART9_WARPER: return '11/18: Bicubic Motion-Blur Warper ($13:16)';
+      case ActiveStage.PART9_WARPER: return '11/18: MOTION BLUR ($13:16)';
       case ActiveStage.PART10_FLASH: return '12/18: 3-Beat Title Reveal ($18:00)';
       case ActiveStage.PART11_MORPH:
         return this.part11.isSpherePhase
@@ -322,6 +322,22 @@ export class DemoEngine {
       this.part3.render(outFb, width, height);
       return;
     }
+    if (this.prevStage === ActiveStage.PART9_WARPER) {
+      this.part9.render(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART10_FLASH) {
+      this.part10.render(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART12_PLASMA) {
+      this.part12.render(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART13_SCROLLER) {
+      this.part13.render(outFb, width, height);
+      return;
+    }
     if (this.prevStage === ActiveStage.PART14_FLY) {
       this.part14.renderFly(outFb, width, height);
       return;
@@ -375,10 +391,17 @@ export class DemoEngine {
     }
   }
 
-  /** Enables/disables GPU hardware-sprite separation for HIRES labels in 320×256 LoRes mode. */
+  /** Enables/disables GPU hardware-sprite separation for HIRES labels in LoRes mode. */
   setHardwareSpriteMode(enabled) {
     this.part9.suppressSprite = !!enabled;
     this.part12.suppressSprite = !!enabled;
+  }
+
+  /** Enables/disables stateful 16:9 widescreen buffers (Part 9 ring + Part 12 fractal). */
+  setWidescreenHint(enabled) {
+    const on = !!enabled;
+    this.part9.wideEnabled = on;
+    this.part12.wideEnabled = on;
   }
 
   /** Returns active HIRES hardware sprite (`"MOTION BLUR"` / `"PLASMA ZOOM"`) for GPU overlay. */
