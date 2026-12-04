@@ -108,7 +108,11 @@ node tools/verify_web_parity.mjs      # Verifies 18/18 stages: Modular ES == Bun
 
 Verified on real hardware across **Desktop** (macOS, Windows 11 Edge & Firefox at locked 60 fps), **iPhone** (landscape `19.5:9` + 4:3 `captureStream` fullscreen), **iPad 5** (iPadOS 16.7 Home Screen PWA, locked 60 fps), **LG CX 65" OLED TV** (webOS 5.0 Chrome 79 — zero sound drops via lookahead audio scheduler + 55-second fresh `uMediaServer` HTTP(S) MP4 pulse defeating the 2-minute OLED screensaver), **2011 iPad 2** (non-jailbroken iOS 7.1.2 Safari — pure ES5 + `25.6–45.7 fps` across all 18 stages), and big-endian PowerPC Canvas2D pixel packing. See [docs/WEB_PORT_HARDWARE_NOTES.md](docs/WEB_PORT_HARDWARE_NOTES.md) for the complete engineering breakdown.
 
-## Credits & License
+## Credits, Copyright & License
 
-- Original ***Nexus 7*** (1994) by **Andromeda** (code by Dr. Jekyll & Mr. Hyde, graphics by Archmage & View, music by Interphace).
-- This clean-room Zig implementation and extraction tooling are released into the public domain under the [Unlicense](LICENSE).
+- **Original Demo:** ***Nexus 7*** (December 29, 1994 — 1st place Amiga Demo at *The Party 1994*) by **Andromeda**:
+  - **Code:** Dr. Jekyll, Mr. Hyde, View
+  - **Graphics:** Archmage
+  - **Music:** Interphace (*"Nexus Seven"*)
+- **Copyright Notice:** All original artwork, 3D geometry, animations, music, and design of ***Nexus 7*** remain the copyright of **Andromeda** and their respective authors. This repository is a non-commercial, educational, and historical preservation / clean-room reverse-engineering tribute — no original copyrighted binaries or extracted assets are redistributed in this repository.
+- **License (Clean-Room Code Only):** This clean-room Zig/JavaScript engine implementation and extraction tooling are released into the public domain under the [Unlicense](LICENSE). If any original author has concerns or requests regarding this tribute, please open an issue or reach out and we will promptly comply.
