@@ -351,6 +351,7 @@ export class WebAudioDriver {
   _initBufferScheduler(pos, row, delaySec) {
     var self = this;
     var player = new ModPlayer(this.modBytes, this.ctx.sampleRate);
+    player.declick = true;
     player.seek(pos, row);
     this.fallbackPlayer = player;
     this._clearScheduledBuffers();
