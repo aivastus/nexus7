@@ -19,7 +19,7 @@ import { packAbgr } from './engine/fixed.js';
 import { loadAllAssets } from './assets.js';
 import { DemoEngine, STAGE_MENU } from './engine/demo.js';
 import { buildPart09WideWorkerCode } from './engine/part09_warper.js';
-import { WebAudioDriver, isSmartTvBrowser } from './audio_driver.js';
+import { WebAudioDriver, isSmartTvBrowser, isIosDevice } from './audio_driver.js';
 
 var _G = typeof globalThis !== 'undefined'
   ? globalThis
@@ -1643,11 +1643,12 @@ export function bootNexus7Demo(options) {
       var sh = stage ? stage.clientHeight : ((sw * 9) / 16);
       var rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
       var tvMode = isSmartTvBrowser();
-      var dpr = (!tvMode && !lowResMode)
+      var iosMode = isIosDevice();
+      var dpr = (!tvMode && !iosMode && !lowResMode)
         ? Math.min(2, rawDpr)
         : (sw >= 960 ? 1 : Math.min(1.5, rawDpr));
-      var maxGlW = (!tvMode && !lowResMode) ? 2560 : 1920;
-      var maxGlH = (!tvMode && !lowResMode) ? 1600 : 1080;
+      var maxGlW = (!tvMode && !iosMode && !lowResMode) ? 2560 : 1920;
+      var maxGlH = (!tvMode && !iosMode && !lowResMode) ? 1600 : 1080;
       var wantW = Math.min(maxGlW, Math.max(wideHiresW || 640, Math.round(sw * dpr)));
       var wantH = Math.min(maxGlH, Math.max(256, Math.round(sh * dpr)));
       if (p13Canvas.width !== wantW || p13Canvas.height !== wantH) {
