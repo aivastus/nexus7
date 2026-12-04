@@ -649,7 +649,9 @@ export class DemoEngine {
 
   /** Returns active Part 11B Celtic Swirl whole-ball GPU sprite descriptor. */
   getPart11SphereSprite(alpha = 0) {
-    if (this.prevStage === ActiveStage.PART11_MORPH) return this.part11.getSphereSprite(alpha);
+    if (this.prevStage === ActiveStage.PART11_MORPH && this.part11.suppressSphereSprite) {
+      return this.part11.getSphereSprite(alpha);
+    }
     return null;
   }
 
