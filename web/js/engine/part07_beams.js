@@ -32,6 +32,7 @@
  */
 
 import { sinQ8, cosQ8, packAbgr, clamp, divTrunc, readU32LE } from './fixed.js';
+import { getWideBg424 } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const SRC_H = 256;
@@ -82,8 +83,10 @@ export class Part07Beams {
     this.portalMask = new Uint8Array(SRC_W * SRC_H);
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.livePal64 = new Uint32Array(64);
-    this.wingPal4 = new Uint32Array(4); // Wing beam palette (bc=0 pure black -> #FFFFFF on glare; bc=1..3 beam glow)
+    this.wingPal4 = new Uint32Array(4); // Wing beam palette (kept for compatibility)
+    this.wideBgShifted = null;
     this.wideBeamDelta = null;
+    this.widePortalMask = null;
     this.wideCanvas = null;
     this.emittersRot = [];
     for (let ei = 0; ei < 6; ei++) {
@@ -107,6 +110,8 @@ export class Part07Beams {
     this.drawCx = INIT_CX;
     this.drawCy = INIT_CY;
     this.drawScale = INIT_SCALE;
+    this.wideSphCx = INIT_CX + WIDE_PAD_LO;
+    this.drawWideCx = INIT_CX + WIDE_PAD_LO;
     this.beamDelta.fill(0);
     this.portalMask.fill(0);
     this.canvas.fill(packAbgr(255, 255, 255));
@@ -116,6 +121,7 @@ export class Part07Beams {
 
   stepVbl() {
     this.drawCx = this.sphCx;
+    this.drawWideCx = this.wideSphCx;
     this.drawCy = this.sphCy;
     this.drawScale = this.sphScale;
 
@@ -138,7 +144,9 @@ export class Part07Beams {
     this.sphScale = divTrunc(t * t * 0x37, 0xC4) + 0x50;
     this.beatCtr++;
 
-    this.sphCx = 160 + ((sinQ8((this.posXAng & 0xFFE) >>> 1) * 0x41) >> 8);
+    const sinX = sinQ8((this.posXAng & 0xFFE) >>> 1);
+    this.sphCx = 160 + ((sinX * 0x41) >> 8);
+    this.wideSphCx = 212 + ((sinX * 114) >> 8);
     this.sphCy = 128 + ((sinQ8((this.posYAng & 0xFFE) >>> 1) * 0x23) >> 8);
     this.posXAng = (this.posXAng + 0x10) & 0xFFFF;
     this.posYAng = (this.posYAng + 0x22) & 0xFFFF;
@@ -498,10 +506,16 @@ export class Part07Beams {
   _renderWide(outFb, width) {
     if (!this.wideBeamDelta) {
       this.wideBeamDelta = new Int8Array(SRC_H * WIDE_DSTRIDE);
+      this.widePortalMask = new Uint8Array(WIDE_LO_W * SRC_H);
       this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+      const wideBg = getWideBg424(this.bgPixels, 'part04');
+      this.wideBgShifted = new Uint8Array(WIDE_LO_W * SRC_H);
+      for (let i = 0; i < WIDE_LO_W * SRC_H; i++) {
+        this.wideBgShifted[i] = BG_REMAP[wideBg[i] & 3] << 4;
+      }
     }
     const wDelta = this.wideBeamDelta;
-    const cxB = this.drawCx;
+    const cxB = this.drawWideCx;
     const cyB = this.drawCy;
     const scB = this.drawScale;
     const sphR = (160 * scB) >> 8;
@@ -540,18 +554,18 @@ export class Part07Beams {
       const r1x = q1xW - bx1, r1y = q1yW - by1;
       const r1Len = Math.max(1.0, Math.sqrt(r1x * r1x + r1y * r1y));
 
-      const farDist = 560.0;
+      const farDist = 600.0;
       const fx0 = bx0 + (r0x / r0Len) * farDist;
       const fy0 = by0 + (r0y / r0Len) * farDist;
       const fx1 = bx1 + (r1x / r1Len) * farDist;
       const fy1 = by1 + (r1y / r1Len) * farDist;
 
-      this._fillBeamTriW(wDelta, WIDE_DSTRIDE, WIDE_LO_W, bx0 + WIDE_PAD_LO, by0, bx1 + WIDE_PAD_LO, by1, fx1 + WIDE_PAD_LO, fy1);
-      this._fillBeamTriW(wDelta, WIDE_DSTRIDE, WIDE_LO_W, bx0 + WIDE_PAD_LO, by0, fx1 + WIDE_PAD_LO, fy1, fx0 + WIDE_PAD_LO, fy0);
+      this._fillBeamTriW(wDelta, WIDE_DSTRIDE, WIDE_LO_W, bx0, by0, bx1, by1, fx1, fy1);
+      this._fillBeamTriW(wDelta, WIDE_DSTRIDE, WIDE_LO_W, bx0, by0, fx1, fy1, fx0, fy0);
     }
 
-    // 2. Front-facing glowing portal ellipses (always inside centered 320×256 sphere area)
-    const portalMask = this.portalMask;
+    // 2. Front-facing glowing portal ellipses across full 424×256 canvas
+    const portalMask = this.widePortalMask;
     for (let i = 0; i < 6; i++) {
       const e = this.emittersRot[i];
       if (e.z >= 0) continue;
@@ -569,7 +583,7 @@ export class Part07Beams {
 
       const bound = Math.ceil(rMaj) + 1;
       const ix0 = Math.max(0, Math.floor(px) - bound);
-      const ix1 = Math.min(SRC_W - 1, Math.ceil(px) + bound);
+      const ix1 = Math.min(WIDE_LO_W - 1, Math.ceil(px) + bound);
       const iy0 = Math.max(0, Math.floor(py) - bound);
       const iy1 = Math.min(SRC_H - 1, Math.ceil(py) + bound);
 
@@ -616,65 +630,36 @@ export class Part07Beams {
           if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) break; else x1--;
         }
         if (x0 <= x1) {
-          const rowBase = y * SRC_W;
+          const rowBase = y * WIDE_LO_W;
           portalMask.fill(1, rowBase + x0, rowBase + x1 + 1);
         }
       }
     }
 
-    // 3. Compose full 424×256 (or direct 848×256 HIRES) + clear `wDelta` & `portalMask` on the fly
-    const bgShifted = this.bgShifted;
+    // 3. Compose full 424×256 AI-outpainted nebula + sphere + beams + portals + full-screen glare
+    const wBgShifted = this.wideBgShifted;
     const pal64 = this.livePal64;
-    const wPal = this.wingPal4;
     const hires = width === WIDE_HIRES_W;
 
     for (let y = 0; y < SRC_H; y++) {
       const dy = y - cyB;
       const rem = sphR2 - dy * dy;
-      const rowBase = y * SRC_W;
+      const rowBase = y * WIDE_LO_W;
       const dRow = y * WIDE_DSTRIDE;
       const dstBase = y * width;
       let bc = 0;
 
-      // Left wing (`wx = 0..51`): pure black (blooming white on glare) + extended searchlight beams!
-      for (let wx = 0; wx < WIDE_PAD_LO; wx++) {
-        const d = wDelta[dRow + wx];
-        if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
-        const c = wPal[bc < 3 ? bc : 3];
-        if (hires) {
-          const o = dstBase + (wx << 1);
-          outFb[o] = c; outFb[o + 1] = c;
-        } else {
-          outFb[dstBase + wx] = c;
-        }
-      }
-
-      // Center 320px (`wx = 52..371`, `x = 0..319`): 100% bit-exact original Amiga composition!
       const half = rem >= 0 ? Math.floor(Math.sqrt(rem)) : -1;
-      const sx0 = rem >= 0 ? (cxB - half > 0 ? cxB - half : 0) : 320;
-      const sx1 = rem >= 0 ? (cxB + half < SRC_W - 1 ? cxB + half : SRC_W - 1) : -1;
-      for (let x = 0; x < SRC_W; x++) {
-        const wx = WIDE_PAD_LO + x;
+      const sx0 = rem >= 0 ? (cxB - half > 0 ? cxB - half : 0) : WIDE_LO_W;
+      const sx1 = rem >= 0 ? (cxB + half < WIDE_LO_W - 1 ? cxB + half : WIDE_LO_W - 1) : -1;
+      for (let wx = 0; wx < WIDE_LO_W; wx++) {
         const d = wDelta[dRow + wx];
         if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
-        const idx = rowBase + x;
+        const idx = rowBase + wx;
         const p = portalMask[idx];
         if (p !== 0) portalMask[idx] = 0;
-        const sphBit = (x >= sx0 && x <= sx1) ? 8 : 0;
-        const c = pal64[bgShifted[idx] | sphBit | ((bc < 3 ? bc : 3) << 1) | p];
-        if (hires) {
-          const o = dstBase + (wx << 1);
-          outFb[o] = c; outFb[o + 1] = c;
-        } else {
-          outFb[dstBase + wx] = c;
-        }
-      }
-
-      // Right wing (`wx = 372..423`): pure black (blooming white on glare) + extended searchlight beams!
-      for (let wx = WIDE_PAD_LO + SRC_W; wx < WIDE_LO_W; wx++) {
-        const d = wDelta[dRow + wx];
-        if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
-        const c = wPal[bc < 3 ? bc : 3];
+        const sphBit = (wx >= sx0 && wx <= sx1) ? 8 : 0;
+        const c = pal64[wBgShifted[idx] | sphBit | ((bc < 3 ? bc : 3) << 1) | p];
         if (hires) {
           const o = dstBase + (wx << 1);
           outFb[o] = c; outFb[o + 1] = c;

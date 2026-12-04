@@ -56,7 +56,8 @@ const NUM_FRAMES = 16;
 const MAX_GLYPHS = 30;
 const MAX_CONTOURS = 4;
 const MAX_PTS = 24;
-const MAX_SLOTS = 16;
+const MAX_SLOTS = 32;
+const WIDE_SPAWN_BACK = 16; // Back-steps spawn by 16 VBLs in 16:9 (`minSpawnX = 404 > 387` right edge!)
 const BLACK_ABGR = packAbgr(0, 0, 0);
 
 function sByte(byteOff) {
@@ -220,6 +221,7 @@ export class Part13Scroller {
     this.syScratch = new Int32Array(MAX_PTS);
     this.dirty = true;
     this.wideDirty = true;
+    this.wideEnabled = false;
 
     // Lazy 16:9 widescreen (`424 × 112`) mask, extruded buffer & precomputed ribbon UV map
     this.wideMask = null;
@@ -433,8 +435,22 @@ export class Part13Scroller {
           const gi = charToGlyph(ch);
           if (gi >= 0) {
             const g = this.glyphs[gi];
+            const contours = cloneContours(g.contours, g.numContours);
+            if (this.wideEnabled) {
+              const bx = this.velX * WIDE_SPAWN_BACK;
+              const by = this.velY * WIDE_SPAWN_BACK;
+              const bz = this.velZ * WIDE_SPAWN_BACK;
+              for (let ci = 0; ci < g.numContours; ci++) {
+                const c = contours[ci];
+                for (let pi = 0; pi < c.count; pi++) {
+                  c.x[pi] -= bx;
+                  c.y[pi] -= by;
+                  c.z[pi] -= bz;
+                }
+              }
+            }
             this.slots[nextSlot] = {
-              contours: cloneContours(g.contours, g.numContours),
+              contours: contours,
               numContours: g.numContours,
               timer: g.widthVbls,
             };
@@ -449,7 +465,7 @@ export class Part13Scroller {
         this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
       }
 
-      if (slot.timer === -65) {
+      if (slot.timer === (this.wideEnabled ? -85 : -65)) {
         this.head = (this.head + 1) & (MAX_SLOTS - 1);
       }
 

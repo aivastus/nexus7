@@ -37,10 +37,14 @@
 import {
   sinQ8, cosQ8, packAbgr, clamp, divTrunc, readI16LE, readU16LE, readU32LE,
 } from './fixed.js';
+import { getWideBg424 } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const HIRES_W = 640;
 export const SRC_H = 256;
+const WIDE_LO_W = 424;
+const WIDE_HIRES_W = 848;
+const WIDE_PAD_LO = 52;
 const SPR_W = 192;
 const SPR_H = 32;
 
@@ -121,6 +125,10 @@ export class Part05Gouraud {
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.bgCache = new Uint32Array(SRC_W * SRC_H);
     this.cachedBgT = -1;
+    this.wideBgPixels = null;
+    this.wideBgCache = null;
+    this.wideCanvas = null;
+    this.cachedWideBgT = -1;
     this.livePal = new Uint32Array(38);
 
     // Pre-allocated scratch buffers (zero GC per frame)
@@ -139,6 +147,7 @@ export class Part05Gouraud {
   reset() {
     this.vblTick = 0;
     this.cachedBgT = -1;
+    this.cachedWideBgT = -1;
     this.ang0 = 0;
     this.ang1 = 0;
     this.lightX = 0;
@@ -228,18 +237,45 @@ export class Part05Gouraud {
   }
 
   render(outFb, width, height) {
-    const canvas = this.canvas;
     const pal = this.livePal;
     const curT = PULSE_CURVE[this.pulseIdx];
-    if (curT !== this.cachedBgT) {
-      const bgPx = this.bgPixels;
-      const bgCache = this.bgCache;
-      for (let i = 0; i < SRC_W * SRC_H; i++) {
-        bgCache[i] = pal[bgPx[i]];
+    const isWide = height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W);
+
+    let dstCanvas;
+    let dstW;
+    let cxOff;
+    if (isWide) {
+      if (!this.wideBgPixels) {
+        this.wideBgPixels = getWideBg424(this.bgPixels, 'part04');
+        this.wideBgCache = new Uint32Array(WIDE_LO_W * SRC_H);
+        this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
       }
-      this.cachedBgT = curT;
+      if (curT !== this.cachedWideBgT) {
+        const wBg = this.wideBgPixels;
+        const wCache = this.wideBgCache;
+        for (let i = 0; i < WIDE_LO_W * SRC_H; i++) {
+          wCache[i] = pal[wBg[i]];
+        }
+        this.cachedWideBgT = curT;
+      }
+      this.wideCanvas.set(this.wideBgCache);
+      dstCanvas = this.wideCanvas;
+      dstW = WIDE_LO_W;
+      cxOff = WIDE_PAD_LO;
+    } else {
+      if (curT !== this.cachedBgT) {
+        const bgPx = this.bgPixels;
+        const bgCache = this.bgCache;
+        for (let i = 0; i < SRC_W * SRC_H; i++) {
+          bgCache[i] = pal[bgPx[i]];
+        }
+        this.cachedBgT = curT;
+      }
+      this.canvas.set(this.bgCache);
+      dstCanvas = this.canvas;
+      dstW = SRC_W;
+      cxOff = 0;
     }
-    canvas.set(this.bgCache);
 
     const verts = this.useMesh2 ? this.m2Verts : this.m1Verts;
     const faces = this.useMesh2 ? this.m2Faces : this.m1Faces;
@@ -251,7 +287,7 @@ export class Part05Gouraud {
     const s0 = sinQ8(a0Idx), c0 = cosQ8(a0Idx);
     const s1 = sinQ8(a1Idx), c1 = cosQ8(a1Idx);
     const lx = this.lightX, ly = this.lightY;
-    const cx = this.objCx, cy = this.objCy;
+    const cx = this.objCx + cxOff, cy = this.objCy;
 
     const pSx = this.projSx, pSy = this.projSy, pZ = this.projZ, pSh = this.projShade;
 
@@ -308,21 +344,32 @@ export class Part05Gouraud {
       const f = visIdx[i] * 3;
       const i0 = faces[f], i1 = faces[f + 1], i2 = faces[f + 2];
       this._rasterizeTri(
+        dstCanvas, dstW,
         pSx[i0], pSy[i0], pSh[i0],
         pSx[i1], pSy[i1], pSh[i1],
         pSx[i2], pSy[i2], pSh[i2]
       );
     }
 
-    // Scale 320×256 -> output framebuffer (fast 1:1 memcpy when width === 320, height === 256)
-    if (width === SRC_W && height === SRC_H) {
-      outFb.set(canvas);
+    // Scale LoRes -> output framebuffer
+    if (isWide) {
+      if (width === WIDE_LO_W) {
+        outFb.set(dstCanvas);
+      } else {
+        for (let i = 0, d = 0; i < WIDE_LO_W * SRC_H; i++, d += 2) {
+          const px = dstCanvas[i];
+          outFb[d] = px;
+          outFb[d + 1] = px;
+        }
+      }
+    } else if (width === SRC_W && height === SRC_H) {
+      outFb.set(dstCanvas);
     } else if (width === HIRES_W && height === SRC_H) {
       for (let y = 0; y < SRC_H; y++) {
         const srcBase = y * SRC_W;
         const dstBase = y * HIRES_W;
         for (let sx = 0; sx < SRC_W; sx++) {
-          const c = canvas[srcBase + sx];
+          const c = dstCanvas[srcBase + sx];
           outFb[dstBase + sx * 2] = c;
           outFb[dstBase + sx * 2 + 1] = c;
         }
@@ -335,13 +382,13 @@ export class Part05Gouraud {
         const dstBase = dy * width;
         let sxFp = 0;
         for (let dx = 0; dx < width; dx++) {
-          outFb[dstBase + dx] = canvas[srcBase + (sxFp >>> 16)];
+          outFb[dstBase + dx] = dstCanvas[srcBase + (sxFp >>> 16)];
           sxFp = (sxFp + stepX) >>> 0;
         }
       }
     }
 
-    // Native HIRES "GOURAUD PULSE" sprite overlay (`0x0230..0x0282`, resting hx=468, y=214)
+    // Native HIRES "GOURAUD PULSE" sprite overlay (`0x0230..0x0282`, bottom-right corner)
     const v = this.vblTick % 1100;
     const dist = Math.abs(v - 0x226);
     if (dist < 0x1C2) {
@@ -350,21 +397,22 @@ export class Part05Gouraud {
         const d = dist - 0x17C;
         slideDx = (d * d) >> 4;
       }
-      const sprHx = 468 + slideDx;
-      if (sprHx < HIRES_W) {
+      const hiresSpan = isWide ? WIDE_HIRES_W : HIRES_W;
+      const sprHx = (isWide ? (WIDE_HIRES_W - 172) : 468) + slideDx;
+      if (sprHx < hiresSpan) {
         const sprY = 214;
         const sprPx = this.spritePixels;
         const dyStart = ((sprY * height) / SRC_H) | 0;
         const dyEnd = Math.min(height, (((sprY + SPR_H) * height + SRC_H - 1) / SRC_H) | 0);
-        const dxStart = Math.max(0, ((sprHx * width) / HIRES_W) | 0);
-        const dxEnd = Math.min(width, (((sprHx + SPR_W) * width + HIRES_W - 1) / HIRES_W) | 0);
+        const dxStart = Math.max(0, ((sprHx * width) / hiresSpan) | 0);
+        const dxEnd = Math.min(width, (((sprHx + SPR_W) * width + hiresSpan - 1) / hiresSpan) | 0);
         for (let dy = dyStart; dy < dyEnd; dy++) {
           const py = ((dy * SRC_H) / height) | 0;
           if (py < sprY || py >= sprY + SPR_H) continue;
           const sprRow = (py - sprY) * SPR_W;
           const dstBase = dy * width;
           for (let dx = dxStart; dx < dxEnd; dx++) {
-            const hx = ((dx * HIRES_W) / width) | 0;
+            const hx = ((dx * hiresSpan) / width) | 0;
             const rx = hx - sprHx;
             if (rx >= 0 && rx < SPR_W) {
               const c = sprPx[sprRow + rx];
@@ -376,7 +424,7 @@ export class Part05Gouraud {
     }
   }
 
-  _rasterizeTri(x0, y0, s0, x1, y1, s1, x2, y2, s2) {
+  _rasterizeTri(canvas, dstW, x0, y0, s0, x1, y1, s1, x2, y2, s2) {
     let t;
     if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = s0; s0 = s1; s1 = t; }
     if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; t = s1; s1 = s2; s2 = t; }
@@ -397,6 +445,7 @@ export class Part05Gouraud {
       for (let y = yS; y < yE; y++) {
         const dy = y - y0;
         this._drawSpan(
+          canvas, dstW,
           y,
           ((x0 << 16) + Math.imul(dxLong, dy)) | 0,
           ((s0 << 16) + Math.imul(dsLong, dy)) | 0,
@@ -416,6 +465,7 @@ export class Part05Gouraud {
         const dyL = y - y0;
         const dyS = y - y1;
         this._drawSpan(
+          canvas, dstW,
           y,
           ((x0 << 16) + Math.imul(dxLong, dyL)) | 0,
           ((s0 << 16) + Math.imul(dsLong, dyL)) | 0,
@@ -426,7 +476,7 @@ export class Part05Gouraud {
     }
   }
 
-  _drawSpan(y, xa, sa, xb, sb) {
+  _drawSpan(canvas, dstW, y, xa, sa, xb, sb) {
     if (xa > xb) {
       let t = xa; xa = xb; xb = t;
       t = sa; sa = sb; sb = t;
@@ -434,14 +484,13 @@ export class Part05Gouraud {
     const x0Raw = xa >> 16;
     const x1Raw = xb >> 16;
     const spanW = x1Raw - x0Raw;
-    if (x1Raw <= 0 || x0Raw >= SRC_W || spanW <= 0) return;
+    if (x1Raw <= 0 || x0Raw >= dstW || spanW <= 0) return;
 
     const dsDx = divTrunc(sb - sa, spanW);
     const x0 = x0Raw > 0 ? x0Raw : 0;
-    const x1 = x1Raw < SRC_W ? x1Raw : SRC_W;
+    const x1 = x1Raw < dstW ? x1Raw : dstW;
     let s = (sa + Math.imul(dsDx, x0 - x0Raw)) | 0;
-    const rowBase = y * SRC_W;
-    const canvas = this.canvas;
+    const rowBase = y * dstW;
     const pal = this.livePal;
 
     for (let x = x0; x < x1; x++) {

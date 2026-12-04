@@ -63,9 +63,12 @@ import {
   readU32BE,
   readAbgrPalette,
 } from './fixed.js';
+import { getWideBg424 } from './wide_bg_wings.js';
 
 const SRC_W = 320;
 const SRC_H = 256;
+const WIDE_LO_W = 424;
+const WIDE_HIRES_W = 848;
 const MAX_ROOM_VERTS = 256;
 const MAX_ROOM_QUADS = 256;
 const MAX_NODES_WORDS = 256; // 512 bytes covers all lamp nodes + 40 verts
@@ -282,6 +285,13 @@ export class Part11Morph {
     this.bgLive = new Uint32Array(4);
     this.bg11bCache = new Uint32Array(SRC_W * SRC_H);
     this.cachedColorT = -1;
+    this.wideBg11b = null;
+    this.wideBg11bCache = null;
+    this.wideCanvas = null;
+    this.cachedWideColorT = -1;
+    this.lastSphereD5 = 0;
+    this.lastSphereCyOff = -33;
+    this.lastColorT = 0;
     this.sphIdxCache = new Uint16Array(208 * 208);
     this.cachedDispRoll = -1;
     this.cachedDispSu = 99999;
@@ -329,6 +339,10 @@ export class Part11Morph {
     this.dispSv = 0;
     this.dispEfc = 0x52AC;
     this.cachedColorT = -1;
+    this.cachedWideColorT = -1;
+    this.lastSphereD5 = 0;
+    this.lastSphereCyOff = -33;
+    this.lastColorT = 0;
     this.cachedDispRoll = -1;
     this.allScenesDone = false;
     this.sceneBlackVbls = 20; // ~0.4s black while 68EC020 renders Scene 1 Gouraud staircase
@@ -1092,6 +1106,9 @@ export class Part11Morph {
 
     // Stamp the cached 208×208 sphere disk at live 50 Hz Copper `(cxOff, cyOff)`
     const cyOff = cyOffRaw - 1;
+    this.lastSphereD5 = d5;
+    this.lastSphereCyOff = cyOff;
+    this.lastColorT = colorT;
     const syStart = cyOff < 0 ? -cyOff : 0;
     const syEnd = cyOff + 208 > SRC_H ? SRC_H - cyOff : 208;
     for (let sy = syStart; sy < syEnd; sy++) {
@@ -1135,6 +1152,68 @@ export class Part11Morph {
         for (let dx = 0; dx < width; dx++) {
           const sx = ((dx * SRC_W) / width) | 0;
           outFb[dstBase + dx] = canvas[srcBase + sx];
+        }
+      }
+      return;
+    }
+
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) for Part 11B Celtic Swirl Sphere:
+    // Full 424×256 AI-outpainted burgundy spiral nebula + sphere bouncing cleanly off both 16:9 edges!
+    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
+      if (!this.wideBg11b) {
+        this.wideBg11b = getWideBg424(this.bg11b, 'part11b');
+        this.wideBg11bCache = new Uint32Array(WIDE_LO_W * SRC_H);
+        this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+      }
+      if (this.lastColorT !== this.cachedWideColorT) {
+        const bgLive = this.bgLive;
+        const wCache = this.wideBg11bCache;
+        const wBg = this.wideBg11b;
+        for (let sy = 0; sy < SRC_H; sy++) {
+          const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
+          const dstBase = sy * WIDE_LO_W;
+          const srcBase = srcY * WIDE_LO_W;
+          for (let sx = 0; sx < WIDE_LO_W; sx++) {
+            wCache[dstBase + sx] = bgLive[wBg[srcBase + sx] & 3];
+          }
+        }
+        this.cachedWideColorT = this.lastColorT;
+      }
+      const wCanvas = this.wideCanvas;
+      wCanvas.set(this.wideBg11bCache);
+
+      // Exact 16:9 ping-pong bounce (`cxOffW = -32 .. +248`, hitting x=0 and x=424 at 2 px/VBL!)
+      const xmW = (this.lastSphereD5 % 280) - 140;
+      const cxOffW = Math.abs(xmW) * 2 - 32;
+      const cyOff = this.lastSphereCyOff;
+      const syStart = cyOff < 0 ? -cyOff : 0;
+      const syEnd = cyOff + 208 > SRC_H ? SRC_H - cyOff : 208;
+      const sphMinX = this.sphMinX;
+      const sphMaxX = this.sphMaxX;
+      const sphIdxCache = this.sphIdxCache;
+      const banks = this.banks;
+      for (let sy = syStart; sy < syEnd; sy++) {
+        let x0 = sphMinX[sy];
+        let x1 = sphMaxX[sy];
+        if (x0 > x1) continue;
+        if (x0 + cxOffW < 0) x0 = -cxOffW;
+        if (x1 + cxOffW >= WIDE_LO_W) x1 = WIDE_LO_W - 1 - cxOffW;
+        if (x0 > x1) continue;
+        const dstBase = (sy + cyOff) * WIDE_LO_W + cxOffW;
+        const cRow = sy * 208;
+        for (let sx = x0; sx <= x1; sx++) {
+          const idx = sphIdxCache[cRow + sx];
+          if (idx !== 0) wCanvas[dstBase + sx] = banks[idx];
+        }
+      }
+
+      if (width === WIDE_LO_W) {
+        outFb.set(wCanvas);
+      } else {
+        for (let i = 0, d = 0; i < WIDE_LO_W * SRC_H; i++, d += 2) {
+          const px = wCanvas[i];
+          outFb[d] = px;
+          outFb[d + 1] = px;
         }
       }
       return;

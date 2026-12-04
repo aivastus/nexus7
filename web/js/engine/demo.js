@@ -322,6 +322,14 @@ export class DemoEngine {
       this.part3.render(outFb, width, height);
       return;
     }
+    if (this.prevStage === ActiveStage.PART4_SPHERE) {
+      this.part4.render(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART5_GOURAUD) {
+      this.part5.render(outFb, width, height);
+      return;
+    }
     if (this.prevStage === ActiveStage.PART6_CRACK) {
       this.part6.render(outFb, width, height);
       return;
@@ -336,6 +344,10 @@ export class DemoEngine {
     }
     if (this.prevStage === ActiveStage.PART10_FLASH) {
       this.part10.render(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART11_MORPH && this.part11.isSpherePhase) {
+      this.part11.render(outFb, width, height);
       return;
     }
     if (this.prevStage === ActiveStage.PART12_PLASMA) {
@@ -411,6 +423,7 @@ export class DemoEngine {
     this.part6.wideEnabled = on;
     this.part9.wideEnabled = on;
     this.part12.wideEnabled = on;
+    this.part13.wideEnabled = on;
   }
 
   /** Returns active HIRES hardware sprite (`"MOTION BLUR"` / `"PLASMA ZOOM"`) for GPU overlay. */

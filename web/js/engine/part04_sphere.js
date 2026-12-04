@@ -41,9 +41,13 @@
 import {
   sinQ8, cosQ8, packAbgr, xrgbToAbgr, divTrunc, isqrt, readU32LE,
 } from './fixed.js';
+import { getWideBg424 } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const SRC_H = 256;
+const WIDE_LO_W = 424;
+const WIDE_HIRES_W = 848;
+const WIDE_PAD_LO = 52;
 const SPH_W = 208;
 const SPH_H = 200;
 const SPH_CX = 100;
@@ -84,6 +88,8 @@ export class Part04Sphere {
     }
 
     this.canvas = new Uint32Array(SRC_W * SRC_H);
+    this.wideBgPixels = null;
+    this.wideCanvas = null;
     this.bgPal = new Uint32Array(4);
     this.axisRing = [[0, 0, 256], [0, 0, 256], [0, 0, 256], [0, 0, 256]];
     this.reset();
@@ -102,6 +108,12 @@ export class Part04Sphere {
     this.yRaw = 0x0164;
     this.dispX = 0x02E4;
     this.dispY = 0x0164;
+    // Parallel 16:9 bounce state (keeps 4:3 bit-exact while bouncing across 0..423)
+    this.wideVx = 4;
+    this.wideX = 1 + WIDE_PAD_LO;
+    this.wideXD1 = this.wideX;
+    this.wideXD2 = this.wideX;
+    this.wideDispX = this.wideX;
     this.angX = 0x0200;
     this.angY = 0x00F1;
     this.angZ = 0x0190;
@@ -129,6 +141,7 @@ export class Part04Sphere {
 
     // 2. Exact `0x00bc..0x00c0` Copper display snapshot
     this.dispX = this.xD2;
+    this.wideDispX = this.wideXD2;
     this.dispY = this.yRaw;
     const rdIdx = (this.axisWr + 1) & 3;
     this.axisX = this.axisRing[rdIdx][0];
@@ -138,6 +151,8 @@ export class Part04Sphere {
     // 3. Exact `0x072e..0x073e` x_raw shift register (`$06e6 -> $06ea -> $06ec`)
     this.xD2 = this.xD1;
     this.xD1 = this.xRaw;
+    this.wideXD2 = this.wideXD1;
+    this.wideXD1 = this.wideX;
 
     // 4. Write next rotated axis into 4-buffer ring
     const nextAx = this._computeRotationAxis();
@@ -173,6 +188,15 @@ export class Part04Sphere {
       this.vx = -this.vx;
     }
 
+    this.wideX += this.wideVx;
+    if (this.wideX <= 1) {
+      this.wideX = 1;
+      this.wideVx = 4;
+    } else if (this.wideX >= 220) {
+      this.wideX = 220;
+      this.wideVx = -4;
+    }
+
     this.vblTick = (this.vblTick + 1) & 0x7FFF;
   }
 
@@ -203,6 +227,71 @@ export class Part04Sphere {
   }
 
   render(outFb, width, height) {
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
+    // Full 424×256 nebula backdrop + golden hollow sphere bouncing off both 16:9 edges!
+    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
+      if (!this.wideBgPixels) {
+        this.wideBgPixels = getWideBg424(this.bgPixels, 'part04');
+        this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+      }
+      const wCanvas = this.wideCanvas;
+      const wBg = this.wideBgPixels;
+      const bgPal = this.bgPal;
+      for (let i = 0; i < WIDE_LO_W * SRC_H; i++) {
+        wCanvas[i] = bgPal[wBg[i]];
+      }
+
+      const leftX = this.wideDispX;
+      const topY = this.dispY - 100;
+      const ax = this.axisX;
+      const ay = this.axisY;
+      const az = this.axisZ;
+      const dzLut = this.dzLut;
+      const shadeArr = this.sphereShade;
+      const frontPal = this.frontPal;
+      const backCol = this.backRingCol;
+
+      const syStart = topY < 0 ? Math.min(SPH_H, -topY) : 0;
+      const syEnd = topY + SPH_H > SRC_H ? Math.max(0, SRC_H - topY) : SPH_H;
+
+      for (let sy = syStart; sy < syEnd; sy++) {
+        const dstRow = (topY + sy) * WIDE_LO_W;
+        const yTerm = (sy - SPH_CY) * ay;
+        const lutRow = sy * SPH_W;
+
+        for (let sx = 0; sx < SPH_W; sx++) {
+          const dz = dzLut[lutRow + sx];
+          if (dz < 0) continue;
+          const screenX = leftX + sx;
+          if (screenX < 0 || screenX >= WIDE_LO_W) continue;
+
+          const xyDot = (sx - SPH_CX) * ax + yTerm;
+          const zTerm = dz * az;
+          const hFront = (xyDot - zTerm) >> 8;
+          if (inRingBand(hFront)) {
+            const sh = shadeArr[lutRow + sx];
+            wCanvas[dstRow + screenX] = sh > 0 ? frontPal[sh] : backCol;
+          } else {
+            const hBack = (xyDot + zTerm) >> 8;
+            if (inRingBand(hBack)) {
+              wCanvas[dstRow + screenX] = backCol;
+            }
+          }
+        }
+      }
+
+      if (width === WIDE_LO_W) {
+        outFb.set(wCanvas);
+      } else {
+        for (let i = 0, d = 0; i < WIDE_LO_W * SRC_H; i++, d += 2) {
+          const px = wCanvas[i];
+          outFb[d] = px;
+          outFb[d + 1] = px;
+        }
+      }
+      return;
+    }
+
     const canvas = this.canvas;
     const bgPx = this.bgPixels;
     const bgPal = this.bgPal;

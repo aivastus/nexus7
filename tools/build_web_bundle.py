@@ -44,6 +44,7 @@ OUT_HTML = ROOT / "work" / "nexus7-demo.html"
 # (`engine/fixed.js` goes first so ES5 polyfills for iOS 7.1.2–9 install immediately!)
 MODULE_ORDER = [
     "engine/fixed.js",
+    "engine/wide_bg_wings.js",
     "assets.js",
     "engine/mod_player.js",
     "engine/part01_intro.js",

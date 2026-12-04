@@ -34,6 +34,7 @@
  */
 
 import { packAbgr, clamp, divTrunc, readU32LE } from './fixed.js';
+import { getWideBg424 } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const SRC_H = 256;
@@ -151,6 +152,7 @@ export class Part06Crack {
     this.wideEnabled = false;
     this.wideEdgeBits = null;
     this.wideBeamMask = null;
+    this.wideBgPixels = null;
     this.prng = new Uint16Array(4);
     this.beams = [];
     for (let bi = 0; bi < 18; bi++) {
@@ -408,63 +410,47 @@ export class Part06Crack {
     const pal = this.livePal;
 
     // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
-    // Keeps `part04_bg.bin` centered in 4:3 while casting all 18 volumetric rays and
-    // the final `#FFFFFF` whiteout seamlessly across the entire 16:9 screen into Part 7!
+    // Rips the entire 424×256 AI-outpainted nebula apart down the central jagged fissure
+    // while casting all 18 volumetric rays and the final `#FFFFFF` whiteout across 16:9!
     if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
       this.wideEnabled = true;
+      if (!this.wideBgPixels) {
+        this.wideBgPixels = getWideBg424(this.bgPixels, 'part04');
+      }
+      const wBg = this.wideBgPixels;
       const wMask = this.wideBeamMask;
-      const wingBg = this.wingBgCol;
       const hires = width === WIDE_HIRES_W;
 
       for (let y = 0; y < SRC_H; y++) {
-        const cx = crackX[y];
-        const leftEdge = cx - sep;
-        const rightEdge = cx + sep;
-        const rowBase = y * SRC_W;
+        const wcx = crackX[y] + WIDE_PAD_LO;
+        const leftEdge = wcx - sep;
+        const rightEdge = wcx + sep;
         const wRowBase = y * WIDE_LO_W;
         const dstBase = y * width;
-        const leftEnd = leftEdge < 0 ? 0 : (leftEdge > SRC_W ? SRC_W : leftEdge);
-        const midEnd = rightEdge + 1 < leftEnd ? leftEnd : (rightEdge + 1 > SRC_W ? SRC_W : rightEdge + 1);
+        const leftEnd = leftEdge < 0 ? 0 : (leftEdge > WIDE_LO_W ? WIDE_LO_W : leftEdge);
+        const midEnd = rightEdge + 1 < leftEnd ? leftEnd : (rightEdge + 1 > WIDE_LO_W ? WIDE_LO_W : rightEdge + 1);
 
-        // Left wing (`wx = 0..51`)
-        for (let wx = 0; wx < WIDE_PAD_LO; wx++) {
+        for (let wx = 0; wx < leftEnd; wx++) {
           const bm = wMask ? wMask[wRowBase + wx] : 0;
-          const c = bm === 0 ? wingBg : pal[((bm >>> 1) << 3) + (bm & 1) * 3];
-          if (hires) { const o = dstBase + (wx << 1); outFb[o] = c; outFb[o + 1] = c; }
-          else outFb[dstBase + wx] = c;
-        }
-        // Center 320px (`wx = 52..371`, bit-exact 4:3)
-        for (let x = 0; x < leftEnd; x++) {
-          const bm = beamMask[rowBase + x];
-          const sx = x + sep;
-          const bg = sx < SRC_W ? bgPx[rowBase + sx] : 2;
+          const sx = wx + sep;
+          const bg = sx < WIDE_LO_W ? wBg[wRowBase + sx] : 2;
           const slot = (bg >= 1 && bg <= 3) ? bg - 1 : 1;
           const c = pal[((bm >>> 1) << 3) + (bm & 1) * 3 + slot];
-          const wx = WIDE_PAD_LO + x;
           if (hires) { const o = dstBase + (wx << 1); outFb[o] = c; outFb[o + 1] = c; }
           else outFb[dstBase + wx] = c;
         }
-        for (let x = leftEnd; x < midEnd; x++) {
-          const bm = beamMask[rowBase + x];
+        for (let wx = leftEnd; wx < midEnd; wx++) {
+          const bm = wMask ? wMask[wRowBase + wx] : 0;
           const c = pal[((bm >>> 1) << 3) + 6 + (bm & 1)];
-          const wx = WIDE_PAD_LO + x;
           if (hires) { const o = dstBase + (wx << 1); outFb[o] = c; outFb[o + 1] = c; }
           else outFb[dstBase + wx] = c;
         }
-        for (let x = midEnd; x < SRC_W; x++) {
-          const bm = beamMask[rowBase + x];
-          const sx = x - sep;
-          const bg = sx >= 0 ? bgPx[rowBase + sx] : 2;
+        for (let wx = midEnd; wx < WIDE_LO_W; wx++) {
+          const bm = wMask ? wMask[wRowBase + wx] : 0;
+          const sx = wx - sep;
+          const bg = sx >= 0 ? wBg[wRowBase + sx] : 2;
           const slot = (bg >= 1 && bg <= 3) ? bg - 1 : 1;
           const c = pal[((bm >>> 1) << 3) + (bm & 1) * 3 + slot];
-          const wx = WIDE_PAD_LO + x;
-          if (hires) { const o = dstBase + (wx << 1); outFb[o] = c; outFb[o + 1] = c; }
-          else outFb[dstBase + wx] = c;
-        }
-        // Right wing (`wx = 372..423`)
-        for (let wx = WIDE_PAD_LO + SRC_W; wx < WIDE_LO_W; wx++) {
-          const bm = wMask ? wMask[wRowBase + wx] : 0;
-          const c = bm === 0 ? wingBg : pal[((bm >>> 1) << 3) + (bm & 1) * 3];
           if (hires) { const o = dstBase + (wx << 1); outFb[o] = c; outFb[o + 1] = c; }
           else outFb[dstBase + wx] = c;
         }
