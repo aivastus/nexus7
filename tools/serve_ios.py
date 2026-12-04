@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
 """
-Local iPad / Smart TV LAN debug HTTP server for `work/` (port 80 by default).
+Local iPad / Smart TV LAN debug & deep-telemetry HTTP server for `work/` (port 80 by default).
 - `/` and `/index.html`: serves `work/nexus7-demo.html` with `Cache-Control: no-store`.
-- `/ios`, `/ios/<stage>`, `/lg`, `/lg/<stage>`, `/tv`, `/tv/<stage>`: serves launcher with
-  early error/boot telemetry beacon (`GET /log?m=...`) and `window.__NEXUS7_DEBUG__ = true`
-  so devices on the LAN need zero query params and beam errors/UA/milestones to stdout.
+- `/ios`, `/ios/<stage>`, `/lg`, `/lg/<stage>`, `/tv`, `/tv/<stage>`: serves debug launcher
+  with early error/boot/stage/performance telemetry (`GET|POST /log`) streamed both to
+  stdout and `/tmp/nexus7_tv_logs/telemetry.jsonl`.
+- `/logs`: live plain-text tail of recorded telemetry events (`?n=200` / `?ip=...`).
 """
 
+from collections import deque
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+import datetime
+import json
 import sys
+import threading
 
 WORK_DIR = Path(__file__).resolve().parent.parent / "work"
+LOG_DIR = Path("/tmp/nexus7_tv_logs")
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOG_DIR / "telemetry.jsonl"
+LOG_LOCK = threading.Lock()
+LOG_RING = deque(maxlen=400)
 
 EARLY_BEACON_JS = (
     "<script>"
@@ -24,17 +34,46 @@ EARLY_BEACON_JS = (
     "(document.body||document.documentElement).appendChild(el);}"
     "el.textContent=(el.textContent?el.textContent+'\\n':'')+s;"
     "}"
-    "function send(m){try{var i=new Image();i.src='/log?m='+encodeURIComponent(String(m).slice(0,500))+'&t='+(+new Date());}catch(e){}}"
+    "var seq=0;"
+    "function send(m){"
+    "try{"
+    "seq++;"
+    "var s=String(m).slice(0,1500);"
+    "var url='/log?seq='+seq+'&m='+encodeURIComponent(s)+'&t='+(+new Date());"
+    "var i=new Image();i.src=url;"
+    "}catch(e){}"
+    "}"
     "window.__n7Log=function(m){send(m);};"
     "window.__n7Err=function(m){send('ERR: '+m);showErr('ERR: '+m);};"
-    "window.onerror=function(msg,src,line,col){"
+    "window.onerror=function(msg,src,line,col,err){"
     "if(!src&&!(line|0)&&!(col|0)&&String(msg).indexOf('Script error')===0){send('EXT-ERR: '+msg+' @0:0');return;}"
-    "window.__n7Err(msg+' @'+line+':'+col);};"
-    "if(window.addEventListener){window.addEventListener('unhandledrejection',function(e){window.__n7Err('REJ: '+(e&&e.reason?(e.reason.message||e.reason):'unknown'));});}"
-    "send('UA: '+(navigator&&navigator.userAgent||'unknown'));"
+    "var st=(err&&err.stack)?(' | '+String(err.stack).replace(/\\s+/g,' ')):'';"
+    "window.__n7Err(msg+' @'+(src||'')+':'+line+':'+col+st);"
+    "};"
+    "if(window.addEventListener){window.addEventListener('unhandledrejection',function(e){"
+    "var r=e&&e.reason;"
+    "window.__n7Err('REJ: '+(r?(r.stack||r.message||r):'unknown'));"
+    "});}"
+    "var scr=(typeof screen!=='undefined')?(screen.width+'x'+screen.height):'?';"
+    "var dpr=(typeof devicePixelRatio!=='undefined')?devicePixelRatio:1;"
+    "var cor=(navigator&&navigator.hardwareConcurrency)||'?';"
+    "var mem=(navigator&&navigator.deviceMemory)||'?';"
+    "send('UA: '+(navigator&&navigator.userAgent||'unknown')+' | scr='+scr+' dpr='+dpr+' cores='+cor+' ram='+mem);"
     "})();"
     "</script>"
 )
+
+
+def record_log(ip, seq, client_ts, msg):
+    now_iso = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    seq_tag = f"#{seq}" if seq else ""
+    line = f"[{now_iso} {ip}{seq_tag}] {msg}"
+    rec = {"ts": now_iso, "ip": ip, "seq": seq, "ct": client_ts, "msg": msg}
+    with LOG_LOCK:
+        LOG_RING.append((ip, line))
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    print(f"[DEV-LOG] {line}", flush=True)
 
 
 class IosDebugHandler(SimpleHTTPRequestHandler):
@@ -46,15 +85,55 @@ class IosDebugHandler(SimpleHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         super().end_headers()
 
+    def log_message(self, format, *args):
+        # Suppress noisy `/log?...` HTTP access lines so telemetry stream stays readable
+        path = getattr(self, "path", "")
+        if path.startswith("/log?"):
+            return
+        super().log_message(format, *args)
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/log":
+            n = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(min(n, 65536)).decode("utf-8", "replace")
+            msg = raw
+            try:
+                j = json.loads(raw)
+                if isinstance(j, dict) and "m" in j:
+                    msg = str(j["m"])
+            except Exception:
+                pass
+            record_log(self.client_address[0], "", "", msg)
+            self.send_response(204)
+            self.end_headers()
+            return
+        self.send_error(404)
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/log":
             qs = parse_qs(parsed.query)
             msg = qs.get("m", [""])[0]
-            print(f"[IPAD-LOG] {self.client_address[0]}: {msg}", flush=True)
+            seq = qs.get("seq", [""])[0]
+            ct = qs.get("t", [""])[0]
+            record_log(self.client_address[0], seq, ct, msg)
             self.send_response(204)
             self.end_headers()
+            return
+        if path == "/logs":
+            qs = parse_qs(parsed.query)
+            n = max(1, min(400, int(qs.get("n", ["200"])[0])))
+            want_ip = qs.get("ip", [""])[0]
+            with LOG_LOCK:
+                rows = [ln for (ip, ln) in LOG_RING if not want_ip or ip == want_ip]
+            body = ("\n".join(rows[-n:]) + ("\n" if rows else "(no telemetry yet)\n")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         for prefix in ("/ios", "/lg", "/tv"):
             if path == prefix or path.startswith(prefix + "/"):
@@ -84,7 +163,10 @@ class IosDebugHandler(SimpleHTTPRequestHandler):
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 80
     srv = ThreadingHTTPServer(("0.0.0.0", port), IosDebugHandler)
-    print(f"Serving Nexus 7 work/ on http://0.0.0.0:{port} (/ , /ios , /log)", flush=True)
+    print(
+        f"Serving Nexus 7 work/ on http://0.0.0.0:{port} (/ , /lg , /ios , /tv , /logs) -> {LOG_FILE}",
+        flush=True,
+    )
     srv.serve_forever()
 
 

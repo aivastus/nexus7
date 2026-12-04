@@ -725,8 +725,19 @@ export function bootNexus7Demo(options) {
       vblQueue.push(sw);
     });
 
+    var gpuLabel = '';
+    if (gl) {
+      try {
+        var dbgExt = gl.getExtension('WEBGL_debug_renderer_info');
+        var rawRend = dbgExt ? gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        gpuLabel = String(rawRend || '').replace(/\s+/g, ' ').trim();
+      } catch (_) {}
+    }
+    var p13DepthBits = gl13 ? (gl13.getParameter(gl13.DEPTH_BITS) | 0) : 0;
+    var p13StenBits = gl13 ? (gl13.getParameter(gl13.STENCIL_BITS) | 0) : 0;
     startBtn.disabled = false;
-    _n7Log('start-enabled gl=' + (glReady ? 1 : 0) + ' p13gl=' + (p13GlReady ? 1 : 0));
+    _n7Log('start-enabled gl=' + (glReady ? 1 : 0) + ' p13gl=' + (p13GlReady ? 1 : 0) +
+      ' d=' + p13DepthBits + ' s=' + p13StenBits + (gpuLabel ? (' gpu="' + gpuLabel + '"') : ''));
 
     var reqFsFn = root.requestFullscreen || root.webkitRequestFullscreen || null;
     var isStandalonePwa = (typeof navigator !== 'undefined' && navigator.standalone === true) ||
@@ -971,9 +982,37 @@ export function bootNexus7Demo(options) {
     var dbgLastMs = nowMs();
     var dbgFps = 0;
     var dbgLastErr = '';
+    var dbgSumMs = 0;
+    var dbgMaxMs = 0;
+    var dbgVblSteps = 0;
+    var dbgVblDrops = 0;
+    var dbgLastRafMs = 0;
+    var dbgMaxRafGap = 0;
+    var dbgLastTelemMs = 0;
+    var dbgLastSpikeMs = 0;
+    var dbgStgName = '';
+    var dbgStgStartMs = 0;
+    var dbgStgFrames = 0;
+    var dbgStgSumMs = 0;
+    var dbgStgMaxMs = 0;
+    var dbgStgMaxGap = 0;
+    var dbgStgDrops = 0;
+    var dbgStgSteps = 0;
+    var dbgGpuShort = gpuLabel ? gpuLabel.replace(/^ANGLE\s*\(([^,)]+).*$/, '$1').slice(0, 26) : (glReady ? 'WebGL' : 'C2D');
+    function _n7Tel(tag, msg) {
+      if (debugMode) _n7Log(tag + ' ' + msg);
+    }
+    if (debugMode) {
+      var vp0 = getRootViewportSize();
+      _n7Log('CAPS vp=' + vp0.w + 'x' + vp0.h + ' wide=' + (widescreen ? wideHiresW : 0) +
+        ' ar=' + wideAr.toFixed(3) + ' hwSpr=' + (hwSpriteActive ? 1 : 0) +
+        ' iosVidFs=' + (hasIosVideoFs ? 1 : 0) + ' touch=' + (isTouchDevice ? 1 : 0) +
+        ' part=' + startPartNum + ' gpu=' + (gpuLabel || 'none'));
+    }
     if (debugMode && debugEl) {
       debugEl.classList.remove('hidden');
-      debugEl.textContent = 'NEXUS7 DEBUG | TAP START';
+      debugEl.textContent = 'NEXUS7 DEBUG | TAP START | ' + dbgGpuShort +
+        (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3');
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('error', function (ev) {
           if (ev && !ev.filename && !ev.lineno && !ev.colno) {
@@ -1110,11 +1149,14 @@ export function bootNexus7Demo(options) {
           tvWakePulseCount++;
           var sep = tvWakeHttpUrl.indexOf('?') >= 0 ? '&' : '?';
           v.src = tvWakeHttpUrl + sep + 'p=' + tvWakePulseCount;
+          _n7Tel('WAKE', 'video http p=' + tvWakePulseCount + ' src=' + v.src);
           v.onerror = function () {
             // ONLY fall back to embedded Blob if `wake.mp4` is genuinely missing (HTTP 404:
             // readyState === 0, networkState === NETWORK_NO_SOURCE (3), MEDIA_ERR_SRC_NOT_SUPPORTED (4)).
             // Never latch fallback on transient LG `uMediaServer` seek/loop errors!
             if (v !== tvWakeVideo) return;
+            _n7Tel('WAKE', 'video-err rs=' + v.readyState + ' ns=' + v.networkState +
+              ' code=' + (v.error ? v.error.code : 0));
             if (v.readyState === 0 && v.networkState === 3 && v.error && v.error.code === 4) {
               tvWakeHttpFailed = true;
               respawnTvWakeVideo();
@@ -1656,20 +1698,99 @@ export function bootNexus7Demo(options) {
       return true;
     }
 
-    function tickDebugHud(rMs, isP13) {
+    function tickDebugHud(rMs, isP13, stepCnt, dropCnt, rafGap) {
       if (!debugMode || !debugEl) return;
-      dbgFrames++;
       var dbgNow = nowMs();
-      if (dbgNow - dbgLastMs < 450) return;
-      dbgFps = Math.round((dbgFrames * 1000) / (dbgNow - dbgLastMs));
+      var stg = engine.prevStage || 'init';
+      if (!dbgStgName) {
+        dbgStgName = stg;
+        dbgStgStartMs = dbgNow;
+      } else if (stg !== dbgStgName) {
+        var durS = (dbgNow - dbgStgStartMs) / 1000;
+        var stgAvgFps = durS > 0.05 ? Math.round(dbgStgFrames / durS) : 0;
+        var stgAvgMs = dbgStgFrames > 0 ? (dbgStgSumMs / dbgStgFrames).toFixed(1) : '0.0';
+        var audS = typeof audio.getDebugStats === 'function' ? audio.getDebugStats() : null;
+        _n7Log('STAGE ' + dbgStgName + '->' + stg + ' sync=' + formatSyncWord(engine.lastSyncWord) +
+          ' | prev dur=' + durS.toFixed(1) + 's fps=' + stgAvgFps + ' avg=' + stgAvgMs +
+          'ms max=' + dbgStgMaxMs.toFixed(1) + 'ms gapMax=' + Math.round(dbgStgMaxGap) +
+          'ms vbls=' + dbgStgSteps + ' drops=' + dbgStgDrops +
+          ' | now=' + renderW + 'x' + renderH + (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3') +
+          (audS ? (' aud=' + audS.mode + '/' + audS.state + ' q=' + audS.qLen + ' lead=' + audS.leadMs + 'ms') : ''));
+        dbgStgName = stg;
+        dbgStgStartMs = dbgNow;
+        dbgStgFrames = 0;
+        dbgStgSumMs = 0;
+        dbgStgMaxMs = 0;
+        dbgStgMaxGap = 0;
+        dbgStgDrops = 0;
+        dbgStgSteps = 0;
+      }
+
+      var curMs = rMs >= 0 ? rMs : 0;
+      var curGap = rafGap > 0 ? rafGap : 0;
+      dbgFrames++;
+      dbgSumMs += curMs;
+      if (curMs > dbgMaxMs) dbgMaxMs = curMs;
+      if (curGap > dbgMaxRafGap) dbgMaxRafGap = curGap;
+      dbgVblSteps += stepCnt || 0;
+      dbgVblDrops += dropCnt || 0;
+
+      dbgStgFrames++;
+      dbgStgSumMs += curMs;
+      if (curMs > dbgStgMaxMs) dbgStgMaxMs = curMs;
+      if (curGap > dbgStgMaxGap) dbgStgMaxGap = curGap;
+      dbgStgSteps += stepCnt || 0;
+      dbgStgDrops += dropCnt || 0;
+
+      if ((curMs > 32 || curGap > 65 || (dropCnt || 0) > 0) && (dbgNow - dbgLastSpikeMs) >= 1500) {
+        dbgLastSpikeMs = dbgNow;
+        _n7Log('SPIKE stage=' + stg + ' sync=' + formatSyncWord(engine.lastSyncWord) +
+          ' rMs=' + curMs.toFixed(1) + ' rafGap=' + Math.round(curGap) +
+          ' steps=' + (stepCnt || 0) + ' drops=' + (dropCnt || 0) +
+          ' res=' + renderW + 'x' + renderH);
+      }
+
+      var winMs = dbgNow - dbgLastMs;
+      if (winMs < 450) return;
+      dbgFps = Math.round((dbgFrames * 1000) / winMs);
+      var winAvgMs = dbgFrames > 0 ? (dbgSumMs / dbgFrames) : 0;
+      var winMaxMs = dbgMaxMs;
+      var winMaxGap = dbgMaxRafGap;
+      var winSteps = dbgVblSteps;
+      var winDrops = dbgVblDrops;
       dbgFrames = 0;
+      dbgSumMs = 0;
+      dbgMaxMs = 0;
+      dbgMaxRafGap = 0;
+      dbgVblSteps = 0;
+      dbgVblDrops = 0;
       dbgLastMs = dbgNow;
+
       var rPath = isP13 ? '13-GL' : (glReady ? 'GL2D' : 'C2D');
       if (lowResMode) rPath += '-LO';
-      var dTxt = dbgFps + 'fps ' + (rMs >= 0 ? rMs.toFixed(1) : '0.0') + 'ms | ' +
-        formatSyncWord(engine.lastSyncWord) + ' | ' + (audio.mode || 'init') +
-        ' | ' + rPath + ' ' + renderW + 'x' + renderH +
-        (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3');
+      var aud = typeof audio.getDebugStats === 'function' ? audio.getDebugStats() : null;
+      var audStr = aud
+        ? (aud.mode + '/' + Math.round(aud.sr / 1000) + 'k q=' + aud.qLen + ' lead=' + aud.leadMs + 'ms' +
+           (aud.hasWk ? (' wk=' + aud.wkIn + '+' + aud.wkQ) : ''))
+        : (audio.mode || 'init');
+
+      if (!dbgLastTelemMs || (dbgNow - dbgLastTelemMs) >= 2000) {
+        dbgLastTelemMs = dbgNow;
+        var extra = (isP13 && p13Canvas) ? (' gl13=' + p13W + 'x' + p13H) : '';
+        _n7Log('TELEM stg=' + stg + ' sync=' + formatSyncWord(engine.lastSyncWord) +
+          ' fps=' + dbgFps + ' avg=' + winAvgMs.toFixed(1) + ' max=' + winMaxMs.toFixed(1) +
+          ' gap=' + Math.round(winMaxGap) + ' v=' + winSteps + ' drp=' + winDrops +
+          ' r=' + rPath + ' ' + renderW + 'x' + renderH +
+          (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3') + extra +
+          ' aud=[' + audStr + ' st=' + (aud ? aud.state : '?') + ' bl=' + (aud ? aud.baseLatMs : -1) + ']');
+      }
+
+      var line1 = dbgFps + 'fps ' + winAvgMs.toFixed(1) + '/' + winMaxMs.toFixed(1) + 'ms gap=' +
+        Math.round(winMaxGap) + ' | ' + formatSyncWord(engine.lastSyncWord) + ' | ' + stg;
+      var line2 = rPath + ' ' + renderW + 'x' + renderH +
+        (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3') +
+        ' | ' + audStr + ' | ' + dbgGpuShort;
+      var dTxt = line1 + '\n' + line2;
       if (dbgLastErr) dTxt += '\nERR: ' + dbgLastErr;
       debugEl.textContent = dTxt;
     }
@@ -1677,6 +1798,9 @@ export function bootNexus7Demo(options) {
     function renderLoop(rafTs) {
       rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
+      var rafNow = nowMs();
+      var rafGap = dbgLastRafMs > 0 ? (rafNow - dbgLastRafMs) : 0;
+      dbgLastRafMs = rafNow;
 
       if (engine.prevStage !== 'part3_title') {
         part4WarmedThisTitle = false;
@@ -1741,8 +1865,10 @@ export function bootNexus7Demo(options) {
       // Flush hardware-clock-locked VBLs via PLL-smoothed AudioContext clock synced to rAF VSync
       audio.pollVbls(rafTs);
 
+      var droppedVbls = 0;
       if (vblQueue.length > 32) {
-        vblQueue.splice(0, vblQueue.length - 8);
+        droppedVbls = vblQueue.length - 8;
+        vblQueue.splice(0, droppedVbls);
       }
       var steps = vblQueue.length;
       for (var i = 0; i < steps; i++) {
@@ -1771,7 +1897,7 @@ export function bootNexus7Demo(options) {
         if (renderPart13Gl(rawAlpha > 0.0001 ? rawAlpha : 0.0001)) {
           var r13Ms = nowMs() - r13Start;
           if (hudVisible && steps > 0) updateHud();
-          tickDebugHud(r13Ms, true);
+          tickDebugHud(r13Ms, true, steps, droppedVbls, rafGap);
           return;
         }
       } else {
@@ -1783,7 +1909,7 @@ export function bootNexus7Demo(options) {
         if (spriteSmooth) {
           updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
         }
-        tickDebugHud(0, false);
+        tickDebugHud(0, false, steps, droppedVbls, rafGap);
         return;
       }
 
@@ -1796,7 +1922,7 @@ export function bootNexus7Demo(options) {
           presentExistingFrame();
           updateHardwareSprite(spriteSmooth ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
           if (hudVisible && steps > 0) updateHud();
-          tickDebugHud(0, false);
+          tickDebugHud(0, false, steps, droppedVbls, rafGap);
           return;
         }
         p1LastBgKey = curP1Key;
@@ -1811,7 +1937,7 @@ export function bootNexus7Demo(options) {
           presentExistingFrame();
           updateHardwareSprite(spriteSmooth ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
           if (hudVisible && steps > 0) updateHud();
-          tickDebugHud(0, false);
+          tickDebugHud(0, false, steps, droppedVbls, rafGap);
           return;
         }
         p11LastBgKey = curP11Key;
@@ -1833,6 +1959,7 @@ export function bootNexus7Demo(options) {
         slowFrames++;
         if (slowFrames >= 8) {
           lowResMode = true;
+          _n7Tel('LOWRES', 'triggered at stage=' + engine.prevStage + ' rMs=' + rMs.toFixed(1));
           applyAspectMode(widescreen, undefined, undefined, false);
           if (sprCanvas && sprFb32) {
             hwSpriteActive = true;
@@ -1845,7 +1972,7 @@ export function bootNexus7Demo(options) {
       }
 
       if (hudVisible && steps > 0) updateHud();
-      tickDebugHud(rMs, false);
+      tickDebugHud(rMs, false, steps, droppedVbls, rafGap);
     }
 
     function updatePart1Sprites(alpha) {
@@ -2000,6 +2127,7 @@ export function bootNexus7Demo(options) {
       hideCursorNow();
 
       var t0 = nowMs();
+      _n7Tel('START', 'clicked wide=' + (widescreen ? wideHiresW : 0) + ' lo=' + (lowResMode ? 1 : 0));
       vblQueue.length = 0;
       var audioInitPromise = audio.start(0, 0, true, START_PAUSE_MS / 1000);
       enterBestFullscreen();
@@ -2011,6 +2139,8 @@ export function bootNexus7Demo(options) {
         if (wideWarmStarted || !widescreen || typeof engine.prepareWideStep !== 'function') return;
         if (engine.part9 && engine.part9.wideBaseR) { wideWarmStarted = true; return; }
         wideWarmStarted = true;
+        var p9w0 = nowMs();
+        _n7Tel('WARM', 'part09-wide begin allowFb=' + (allowMainFallback ? 1 : 0));
 
         function startSlicedFallback() {
           function tickWarm() {
@@ -2036,11 +2166,13 @@ export function bootNexus7Demo(options) {
               var d = ev.data;
               if (d && d.rBuf && d.gBuf && d.bBuf && engine.part9) {
                 engine.part9.setWideTexBuffers(d.rBuf, d.gBuf, d.bBuf);
+                _n7Tel('WARM', 'part09-worker done in ' + (nowMs() - p9w0).toFixed(0) + 'ms');
               }
               try { URL.revokeObjectURL(blobUrl); } catch (_) {}
               worker.terminate();
             };
-            worker.onerror = function () {
+            worker.onerror = function (wev) {
+              _n7Tel('WARM', 'part09-worker err=' + (wev && wev.message ? wev.message : 'err'));
               try { URL.revokeObjectURL(blobUrl); } catch (_) {}
               worker.terminate();
               if (allowMainFallback) {
@@ -2137,6 +2269,9 @@ export function bootNexus7Demo(options) {
       }
 
       audioInitPromise.then(function () {
+        var audInfo = typeof audio.getDebugStats === 'function' ? audio.getDebugStats() : null;
+        _n7Tel('AUDIO', 'ready in ' + (nowMs() - t0).toFixed(0) + 'ms mode=' + audio.mode +
+          (audInfo ? (' sr=' + audInfo.sr + ' bl=' + audInfo.baseLatMs + 'ms wk=' + (audInfo.hasWk ? 1 : 0)) : ''));
         requestWakeLock();
         schedulePrePlaybackWarmups();
         var waitMs = Math.max(0, START_PAUSE_MS - (nowMs() - t0));
@@ -2153,6 +2288,7 @@ export function bootNexus7Demo(options) {
           if (startPartNum >= 1 && startPartNum <= STAGE_MENU.length) {
             jumpToStageId(STAGE_MENU[startPartNum - 1].id);
           }
+          _n7Tel('PLAY', 'started at +' + (nowMs() - t0).toFixed(0) + 'ms part=' + engine.prevStage);
           syncRenderWidthForStage();
           engine.render(fb32, renderW, renderH);
           presentFrame();

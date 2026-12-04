@@ -533,6 +533,35 @@ export class WebAudioDriver {
     return 0;
   }
 
+  /** Returns lightweight runtime audio telemetry for `/lg` and `/ios` debug monitors. */
+  getDebugStats() {
+    var sr = this.ctx ? (this.ctx.sampleRate | 0) : 0;
+    var state = this.ctx && this.ctx.state ? String(this.ctx.state) : 'none';
+    var baseLatMs = (this.ctx && typeof this.ctx.baseLatency === 'number')
+      ? Math.round(this.ctx.baseLatency * 1000)
+      : -1;
+    var leadMs = 0;
+    var qLen = 0;
+    if (this.mode === 'buffer' && this.ctx) {
+      leadMs = Math.round((this._nextChunkTime - this.ctx.currentTime) * 1000);
+      qLen = this._vblTimeline.length;
+    } else if (this.mode === 'worklet') {
+      qLen = this._wVblTimeline.length;
+      leadMs = qLen * 20;
+    }
+    return {
+      mode: this.mode || 'idle',
+      state: state,
+      sr: sr,
+      baseLatMs: baseLatMs,
+      leadMs: leadMs,
+      qLen: qLen,
+      wkIn: this._workerInFlight | 0,
+      wkQ: this._workerQueue.length,
+      hasWk: !!this._worker,
+    };
+  }
+
   seek(pos, row) {
     if (row === undefined) row = 0;
     if (this.workletNode) {
