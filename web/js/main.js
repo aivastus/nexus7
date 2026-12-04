@@ -1655,20 +1655,34 @@ export function bootNexus7Demo(options) {
       }
       p13TexBounds = makeTex(gl13.TEXTURE1, 352, 1, gl13.RGBA, gl13.NEAREST, bnd);
       p13StaticUploaded = true;
+
+      // Pre-allocate MSAA+Depth+Stencil backing store and warm the D3D11/Metal/GL shader
+      // pipeline while p13Canvas is hidden so Part 13 enters at 60 fps from frame 1.
+      syncPart13GlSize();
+      try {
+        gl13.useProgram(p13Prog);
+        gl13.activeTexture(gl13.TEXTURE0);
+        gl13.bindTexture(gl13.TEXTURE_2D, p13TexFrames[0]);
+        gl13.activeTexture(gl13.TEXTURE1);
+        gl13.bindTexture(gl13.TEXTURE_2D, p13TexBounds);
+        gl13.activeTexture(gl13.TEXTURE2);
+        gl13.bindTexture(gl13.TEXTURE_2D, p13TexFrames[0]);
+        gl13.uniform1f(p13ULoW, widescreen ? (wideHiresW >>> 1) : 320);
+        gl13.uniform1f(p13UPassMode, 2.0);
+        gl13.uniform1f(p13UWaveAlpha, 0.0);
+        gl13.uniform1f(p13UPalYOff, 1.0);
+        gl13.bindBuffer(gl13.ARRAY_BUFFER, p13QuadBuf);
+        gl13.vertexAttribPointer(p13AttrPos, 4, gl13.FLOAT, false, 0, 0);
+        gl13.clearColor(0, 0, 0, 1);
+        gl13.clear(gl13.COLOR_BUFFER_BIT | gl13.DEPTH_BUFFER_BIT | gl13.STENCIL_BUFFER_BIT);
+        gl13.drawArrays(gl13.TRIANGLE_STRIP, 0, 4);
+        gl13.clear(gl13.COLOR_BUFFER_BIT | gl13.DEPTH_BUFFER_BIT | gl13.STENCIL_BUFFER_BIT);
+      } catch (_) {}
       return true;
     }
 
-    function hidePart13Gl() {
-      if (p13Showing && p13Canvas) {
-        p13Canvas.style.display = 'none';
-        p13Showing = false;
-      }
-    }
-
-    function renderPart13Gl(alpha) {
-      if (!p13GlReady || !gl13 || !p13Canvas || typeof engine.getPart13GlState !== 'function') return false;
-      if (!ensurePart13GlTextures()) return false;
-
+    function syncPart13GlSize() {
+      if (!p13Canvas || !gl13) return;
       var sw = stage ? stage.clientWidth : (widescreen ? wideHiresW : CANVAS_W);
       var sh = stage ? stage.clientHeight : ((sw * 9) / 16);
       var rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
@@ -1688,6 +1702,19 @@ export function bootNexus7Demo(options) {
         p13Canvas.height = wantH;
         gl13.viewport(0, 0, wantW, wantH);
       }
+    }
+
+    function hidePart13Gl() {
+      if (p13Showing && p13Canvas) {
+        p13Canvas.style.display = 'none';
+        p13Showing = false;
+      }
+    }
+
+    function renderPart13Gl(alpha) {
+      if (!p13GlReady || !gl13 || !p13Canvas || typeof engine.getPart13GlState !== 'function') return false;
+      if (!ensurePart13GlTextures()) return false;
+      syncPart13GlSize();
       if (!p13Showing) {
         p13Canvas.style.display = 'block';
         p13Showing = true;
