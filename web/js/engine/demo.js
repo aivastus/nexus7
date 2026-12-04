@@ -586,4 +586,12 @@ export class DemoEngine {
     if (this.prevStage === ActiveStage.PART11_MORPH) return this.part11.getSphereSprite(alpha);
     return null;
   }
+
+  /** Returns Part 13 Raytraced Scroller floating-point 3D geometry & ribbon state for WebGL 3D. */
+  getPart13GlState(alpha = 0) {
+    if (this.prevStage === ActiveStage.PART13_SCROLLER) {
+      return this.part13.getGlFrameState(alpha, this.wideLoW > 320 ? this.wideLoW : 320);
+    }
+    return null;
+  }
 }

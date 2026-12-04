@@ -95,6 +95,8 @@ var INLINE_FALLBACK_CSS = [
   '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
   '  image-rendering: crisp-edges; image-rendering: pixelated;',
   '  -webkit-backface-visibility: hidden; backface-visibility: hidden; }',
+  '#nexus7-part13-gl { position: absolute; left: 0; top: 0; width: 100%; height: 100%;',
+  '  display: none; pointer-events: none; z-index: 4; }',
   '#nexus7-canvas { width: 100%; height: 100%; display: block; background: #000;',
   '  image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges;',
   '  image-rendering: pixelated; }',
@@ -463,6 +465,174 @@ export function bootNexus7Demo(options) {
   var p11LastBgKey = -1;
   var p11LastBgW = 0;
 
+  // Part 13 Raytraced 3D Scroller dedicated MSAA WebGL 3D canvas (depth + stencil XOR)
+  var p13Canvas = stage ? document.getElementById('nexus7-part13-gl') : null;
+  if (!p13Canvas && stage) {
+    p13Canvas = document.createElement('canvas');
+    p13Canvas.id = 'nexus7-part13-gl';
+    stage.appendChild(p13Canvas);
+  }
+  var gl13 = null;
+  var p13GlReady = false;
+  var p13Showing = false;
+  var p13StaticUploaded = false;
+  var p13Prog = null;
+  var p13DynBuf = null;
+  var p13QuadBuf = null;
+  var p13TexFrames = null;
+  var p13TexPal = null;
+  var p13TexBounds = null;
+  var p13AttrPos = -1;
+  var p13ULoW = null;
+  var p13UPassMode = null;
+  var p13UFrame0 = null;
+  var p13UFrame1 = null;
+  var p13UWaveAlpha = null;
+  var p13UPalRow = null;
+  var p13W = 0;
+  var p13H = 0;
+
+  function setupPart13Gl() {
+    if (!p13Canvas) return false;
+    try {
+      var opts = { alpha: false, antialias: true, depth: true, stencil: true, preserveDrawingBuffer: false };
+      gl13 = p13Canvas.getContext('webgl', opts) || p13Canvas.getContext('experimental-webgl', opts);
+      if (!gl13) return false;
+      if (gl13.getParameter(gl13.DEPTH_BITS) < 16 || gl13.getParameter(gl13.STENCIL_BITS) < 1) {
+        gl13 = null;
+        return false;
+      }
+      var vsSrc =
+        'attribute vec4 a_v;\n' +
+        'uniform float u_loW;\n' +
+        'uniform float u_passMode;\n' +
+        'varying vec2 v_amiga;\n' +
+        'void main() {\n' +
+        '  float sx = (u_passMode > 1.5) ? (a_v.x * u_loW) : a_v.x;\n' +
+        '  float sy = (u_passMode > 1.5) ? (a_v.y * 256.0) : a_v.y;\n' +
+        '  float rx = (u_passMode < 0.5) ? a_v.z : sx;\n' +
+        '  float ry = (u_passMode < 0.5) ? a_v.w : sy;\n' +
+        '  v_amiga = vec2(rx, ry);\n' +
+        '  float ndcX = (sx / u_loW) * 2.0 - 1.0;\n' +
+        '  float ndcY = 1.0 - (sy / 256.0) * 2.0;\n' +
+        '  float ndcZ = (u_passMode < 0.5) ? (1.0 - 2.0 * clamp(ry / 256.0, 0.0, 1.0)) : 0.0;\n' +
+        '  gl_Position = vec4(ndcX, ndcY, ndcZ, 1.0);\n' +
+        '}';
+      var fsSrc =
+        '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n' +
+        'uniform sampler2D u_frames;\n' +
+        'uniform sampler2D u_pal;\n' +
+        'uniform sampler2D u_bounds;\n' +
+        'uniform float u_loW;\n' +
+        'uniform float u_frame0;\n' +
+        'uniform float u_frame1;\n' +
+        'uniform float u_waveAlpha;\n' +
+        'uniform float u_palRow;\n' +
+        'varying vec2 v_amiga;\n' +
+        'vec2 mapRibbonCoord(float fx, float fy) {\n' +
+        '  if (fx >= 16.0 && fx <= 335.0 && fy >= 0.0 && fy <= 95.0) {\n' +
+        '    return vec2(fx, fy);\n' +
+        '  }\n' +
+        '  float topY = 35.0 - 0.1045 * fx;\n' +
+        '  float botY = 97.6 - 0.160 * fx;\n' +
+        '  float v = clamp((fy - topY) / (botY - topY), 0.0, 1.0);\n' +
+        '  float sx;\n' +
+        '  if (fx >= 0.0 && fx <= 350.0) {\n' +
+        '    sx = fx;\n' +
+        '  } else if (fx > 350.0) {\n' +
+        '    float p = mod(fx - 350.0, 60.0);\n' +
+        '    sx = p <= 30.0 ? (350.0 - p) : (320.0 + (p - 30.0));\n' +
+        '  } else {\n' +
+        '    float p = mod(-fx, 96.0);\n' +
+        '    sx = p <= 48.0 ? p : (96.0 - p);\n' +
+        '  }\n' +
+        '  vec2 bnd = texture2D(u_bounds, vec2((floor(clamp(sx, 0.0, 351.0)) + 0.5) / 352.0, 0.5)).rg * 255.0;\n' +
+        '  float sy = clamp(bnd.r + v * (bnd.g - bnd.r), bnd.r, bnd.g);\n' +
+        '  return vec2(sx, sy);\n' +
+        '}\n' +
+        'vec3 samplePal(float ix, float iy, float fIdx) {\n' +
+        '  float uy = (fIdx * 96.0 + clamp(iy, 0.0, 95.0) + 0.5) / 1536.0;\n' +
+        '  float ux = (clamp(ix, 0.0, 351.0) + 0.5) / 352.0;\n' +
+        '  float cIdx = floor(texture2D(u_frames, vec2(ux, uy)).r * 255.0 + 0.5);\n' +
+        '  return texture2D(u_pal, vec2((cIdx + 0.5) / 16.0, u_palRow)).rgb;\n' +
+        '}\n' +
+        'vec3 sampleChrome(float sx, float sy, float fIdx) {\n' +
+        '  float x0 = floor(sx);\n' +
+        '  float y0 = floor(sy);\n' +
+        '  float tx = sx - x0;\n' +
+        '  float ty = sy - y0;\n' +
+        '  float x1 = min(351.0, x0 + 1.0);\n' +
+        '  float y1 = min(95.0, y0 + 1.0);\n' +
+        '  vec3 c00 = samplePal(x0, y0, fIdx);\n' +
+        '  vec3 c10 = samplePal(x1, y0, fIdx);\n' +
+        '  vec3 c01 = samplePal(x0, y1, fIdx);\n' +
+        '  vec3 c11 = samplePal(x1, y1, fIdx);\n' +
+        '  return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);\n' +
+        '}\n' +
+        'void main() {\n' +
+        '  float fx = v_amiga.x - u_loW * 0.5 + 176.0;\n' +
+        '  float fy = v_amiga.y - 96.0;\n' +
+        '  vec2 rc = mapRibbonCoord(fx, fy);\n' +
+        '  vec3 col0 = sampleChrome(rc.x, rc.y, u_frame0);\n' +
+        '  vec3 col1 = (u_waveAlpha > 0.001) ? sampleChrome(rc.x, rc.y, u_frame1) : col0;\n' +
+        '  gl_FragColor = vec4(mix(col0, col1, u_waveAlpha), 1.0);\n' +
+        '}';
+      function comp13(type, src) {
+        var s = gl13.createShader(type);
+        gl13.shaderSource(s, src);
+        gl13.compileShader(s);
+        if (!gl13.getShaderParameter(s, gl13.COMPILE_STATUS)) { gl13.deleteShader(s); return null; }
+        return s;
+      }
+      var vs13 = comp13(gl13.VERTEX_SHADER, vsSrc);
+      var fs13 = comp13(gl13.FRAGMENT_SHADER, fsSrc);
+      if (!vs13 || !fs13) return false;
+      p13Prog = gl13.createProgram();
+      gl13.attachShader(p13Prog, vs13);
+      gl13.attachShader(p13Prog, fs13);
+      gl13.linkProgram(p13Prog);
+      if (!gl13.getProgramParameter(p13Prog, gl13.LINK_STATUS)) return false;
+
+      gl13.useProgram(p13Prog);
+      p13AttrPos = gl13.getAttribLocation(p13Prog, 'a_v');
+      gl13.enableVertexAttribArray(p13AttrPos);
+      p13ULoW = gl13.getUniformLocation(p13Prog, 'u_loW');
+      p13UPassMode = gl13.getUniformLocation(p13Prog, 'u_passMode');
+      p13UFrame0 = gl13.getUniformLocation(p13Prog, 'u_frame0');
+      p13UFrame1 = gl13.getUniformLocation(p13Prog, 'u_frame1');
+      p13UWaveAlpha = gl13.getUniformLocation(p13Prog, 'u_waveAlpha');
+      p13UPalRow = gl13.getUniformLocation(p13Prog, 'u_palRow');
+      gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_frames'), 0);
+      gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_pal'), 1);
+      gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_bounds'), 2);
+
+      p13DynBuf = gl13.createBuffer();
+      gl13.bindBuffer(gl13.ARRAY_BUFFER, p13DynBuf);
+      gl13.bufferData(gl13.ARRAY_BUFFER, 2048 * 6 * 16, gl13.DYNAMIC_DRAW);
+
+      p13QuadBuf = gl13.createBuffer();
+      gl13.bindBuffer(gl13.ARRAY_BUFFER, p13QuadBuf);
+      gl13.bufferData(gl13.ARRAY_BUFFER, new Float32Array([
+        0, 0, 0, 0,  1, 0, 0, 0,  0, 1, 0, 0,  1, 1, 0, 0,
+      ]), gl13.STATIC_DRAW);
+
+      p13StaticUploaded = false;
+      p13GlReady = true;
+      return true;
+    } catch (_) {
+      p13GlReady = false;
+      gl13 = null;
+      return false;
+    }
+  }
+  setupPart13Gl();
+  if (p13Canvas) {
+    p13Canvas.addEventListener('webglcontextlost', function (ev) {
+      ev.preventDefault();
+      p13GlReady = false;
+    });
+  }
+
   function setRenderWidth(newW, newBackingW) {
     var wantBacking = newBackingW || newW;
     if (gl) {
@@ -545,6 +715,9 @@ export function bootNexus7Demo(options) {
     if (gl && sprCanvas && sprFb32) {
       hwSpriteActive = true;
       engine.setHardwareSpriteMode(true);
+    }
+    if (p13GlReady && engine.part13) {
+      engine.part13.glActive = true;
     }
     function syncRenderWidthForStage() {
       var fullW = widescreen ? wideHiresW : CANVAS_W;
@@ -1183,9 +1356,17 @@ export function bootNexus7Demo(options) {
         p11LastBgKey = -1;
         p11LastX = -99999;
         p1NeedReposition = true;
-        engine.render(fb32, renderW, renderH);
-        presentFrame();
-        updateHardwareSprite(0);
+        if (p13GlReady && engine.prevStage === 'part13_scroller' && engine.part13 && engine.part13.glActive) {
+          fb32.fill(BLACK_PIXEL);
+          presentFrame();
+          updateHardwareSprite(0);
+          renderPart13Gl(0);
+        } else {
+          hidePart13Gl();
+          engine.render(fb32, renderW, renderH);
+          presentFrame();
+          updateHardwareSprite(0);
+        }
       } else {
         fb32.fill(BLACK_PIXEL);
         presentFrame();
@@ -1204,9 +1385,17 @@ export function bootNexus7Demo(options) {
       if (started) audio.seek(target.pos, target.row);
       syncStageWakePolicy(true);
       syncRenderWidthForStage();
-      engine.render(fb32, renderW, renderH);
-      presentFrame();
-      updateHardwareSprite(0);
+      if (p13GlReady && engine.prevStage === 'part13_scroller' && engine.part13 && engine.part13.glActive) {
+        fb32.fill(BLACK_PIXEL);
+        presentFrame();
+        updateHardwareSprite(0);
+        renderPart13Gl(0);
+      } else {
+        hidePart13Gl();
+        engine.render(fb32, renderW, renderH);
+        presentFrame();
+        updateHardwareSprite(0);
+      }
       updateHud();
     }
 
@@ -1256,6 +1445,146 @@ export function bootNexus7Demo(options) {
     var slowFrames = 0;
     var part4WarmedThisTitle = false;
 
+    function ensurePart13GlTextures() {
+      if (!p13GlReady || !gl13 || p13StaticUploaded || !engine.part13) return p13StaticUploaded;
+      var d = engine.part13.getGlStaticData();
+      function makeTex(unit, w, h, fmt, pixels) {
+        var t = gl13.createTexture();
+        gl13.activeTexture(unit);
+        gl13.bindTexture(gl13.TEXTURE_2D, t);
+        gl13.pixelStorei(gl13.UNPACK_ALIGNMENT, 1);
+        gl13.texParameteri(gl13.TEXTURE_2D, gl13.TEXTURE_MIN_FILTER, gl13.NEAREST);
+        gl13.texParameteri(gl13.TEXTURE_2D, gl13.TEXTURE_MAG_FILTER, gl13.NEAREST);
+        gl13.texParameteri(gl13.TEXTURE_2D, gl13.TEXTURE_WRAP_S, gl13.CLAMP_TO_EDGE);
+        gl13.texParameteri(gl13.TEXTURE_2D, gl13.TEXTURE_WRAP_T, gl13.CLAMP_TO_EDGE);
+        gl13.texImage2D(gl13.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl13.UNSIGNED_BYTE, pixels);
+        return t;
+      }
+      var lum = new Uint8Array(352 * 96 * 16);
+      var raw = d.framesRaw;
+      for (var fi = 0; fi < 16; fi++) {
+        var sBase = fi * 96 * 176;
+        var dBase = fi * 96 * 352;
+        for (var p = 0; p < 96 * 176; p++) {
+          var b = raw[sBase + p];
+          lum[dBase + p * 2] = (b >>> 4) & 0x0F;
+          lum[dBase + p * 2 + 1] = b & 0x0F;
+        }
+      }
+      p13TexFrames = makeTex(gl13.TEXTURE0, 352, 96 * 16, gl13.LUMINANCE, lum);
+
+      var pal32 = new Uint32Array(16 * 2);
+      for (var pi = 0; pi < 32; pi++) pal32[pi] = d.pal[pi];
+      p13TexPal = makeTex(gl13.TEXTURE1, 16, 2, gl13.RGBA, new Uint8Array(pal32.buffer));
+
+      var bnd = new Uint8Array(352 * 4);
+      for (var xi = 0; xi < 352; xi++) {
+        bnd[xi * 4] = d.minNZ[xi];
+        bnd[xi * 4 + 1] = d.maxNZ[xi];
+        bnd[xi * 4 + 2] = 0;
+        bnd[xi * 4 + 3] = 255;
+      }
+      p13TexBounds = makeTex(gl13.TEXTURE2, 352, 1, gl13.RGBA, bnd);
+      p13StaticUploaded = true;
+      return true;
+    }
+
+    function hidePart13Gl() {
+      if (p13Showing && p13Canvas) {
+        p13Canvas.style.display = 'none';
+        p13Showing = false;
+      }
+    }
+
+    function renderPart13Gl(alpha) {
+      if (!p13GlReady || !gl13 || !p13Canvas || typeof engine.getPart13GlState !== 'function') return false;
+      if (!ensurePart13GlTextures()) return false;
+
+      var sw = stage ? stage.clientWidth : (widescreen ? wideHiresW : CANVAS_W);
+      var sh = stage ? stage.clientHeight : ((sw * 9) / 16);
+      var dpr = typeof window !== 'undefined' && window.devicePixelRatio ? Math.min(2, window.devicePixelRatio) : 1;
+      var wantW = Math.min(2560, Math.max(wideHiresW || 640, Math.round(sw * dpr)));
+      var wantH = Math.min(1440, Math.max(256, Math.round(sh * dpr)));
+      if (p13Canvas.width !== wantW || p13Canvas.height !== wantH) {
+        p13W = wantW;
+        p13H = wantH;
+        p13Canvas.width = wantW;
+        p13Canvas.height = wantH;
+        gl13.viewport(0, 0, wantW, wantH);
+      }
+      if (!p13Showing) {
+        p13Canvas.style.display = 'block';
+        p13Showing = true;
+      }
+
+      var st = engine.getPart13GlState(alpha || 0);
+      if (!st) return false;
+
+      var g = gl13;
+      g.useProgram(p13Prog);
+      g.uniform1f(p13ULoW, st.loW);
+      g.uniform1f(p13UFrame0, st.frame0);
+      g.uniform1f(p13UFrame1, st.frame1);
+      g.uniform1f(p13UWaveAlpha, st.waveAlpha);
+
+      g.clearColor(0, 0, 0, 1);
+      g.clearDepth(1.0);
+      g.clearStencil(0);
+      g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT | g.STENCIL_BUFFER_BIT);
+
+      if (st.wallVertCount > 0) {
+        // Pass 1: 3D extruded chrome walls sorted by Y depth (`gl.LESS`, nearest lower silhouette wins)
+        g.disable(g.STENCIL_TEST);
+        g.enable(g.DEPTH_TEST);
+        g.depthFunc(g.LESS);
+        g.depthMask(true);
+        g.colorMask(true, true, true, true);
+        g.uniform1f(p13UPassMode, 0.0);
+        g.uniform1f(p13UPalRow, 0.25);
+        g.bindBuffer(g.ARRAY_BUFFER, p13DynBuf);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, st.wallVerts.subarray(0, st.wallVertCount * 4));
+        g.vertexAttribPointer(p13AttrPos, 4, g.FLOAT, false, 0, 0);
+        g.drawArrays(g.TRIANGLES, 0, st.wallVertCount);
+      }
+
+      if (st.contourCount > 0) {
+        // Pass 2: Hardware Even-Odd Stencil XOR fill of floating-point glyph contours
+        g.disable(g.DEPTH_TEST);
+        g.depthMask(false);
+        g.enable(g.STENCIL_TEST);
+        g.colorMask(false, false, false, false);
+        g.stencilMask(0xFF);
+        g.stencilFunc(g.ALWAYS, 0, 0xFF);
+        g.stencilOp(g.KEEP, g.KEEP, g.INVERT);
+        g.uniform1f(p13UPassMode, 1.0);
+        g.bindBuffer(g.ARRAY_BUFFER, p13DynBuf);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, st.fanVerts.subarray(0, st.fanVertCount * 4));
+        g.vertexAttribPointer(p13AttrPos, 4, g.FLOAT, false, 0, 0);
+        var starts = st.fanStarts;
+        var counts = st.fanCounts;
+        for (var ci = 0; ci < st.contourCount; ci++) {
+          g.drawArrays(g.TRIANGLE_FAN, starts[ci], counts[ci]);
+        }
+
+        // Pass 3: Lit metallic top face (`pal[16..31]`) wherever stencil != 0
+        g.colorMask(true, true, true, true);
+        g.stencilFunc(g.NOTEQUAL, 0, 0xFF);
+        g.stencilOp(g.ZERO, g.ZERO, g.ZERO);
+        g.uniform1f(p13UPassMode, 2.0);
+        g.uniform1f(p13UPalRow, 0.75);
+        g.bindBuffer(g.ARRAY_BUFFER, p13QuadBuf);
+        g.vertexAttribPointer(p13AttrPos, 4, g.FLOAT, false, 0, 0);
+        g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+        g.disable(g.STENCIL_TEST);
+      }
+      g.depthMask(true);
+
+      if (iosMirrorCtx && iosMirrorCanvas) {
+        iosMirrorCtx.drawImage(p13Canvas, 0, 0, iosMirrorCanvas.width, iosMirrorCanvas.height);
+      }
+      return true;
+    }
+
     function renderLoop() {
       rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
@@ -1282,6 +1611,7 @@ export function bootNexus7Demo(options) {
             if (started && !engine.paused && engine.prevStage === 'part3_title') {
               engine.prepareWideStep(3);
               if (engine.part9 && engine.part9.wideBaseR) engine.prepareWideStep(0);
+              ensurePart13GlTextures();
             }
           }, 1200);
         }
@@ -1336,9 +1666,25 @@ export function bootNexus7Demo(options) {
         engine.part1 && engine.part1.suppressText;
       var part11Gpu = hwSpriteActive && engine.prevStage === 'part11_morph' &&
         engine.part11 && engine.part11.isSpherePhase && engine.part11.suppressSphereSprite;
+      var part13Gpu = p13GlReady && engine.prevStage === 'part13_scroller' &&
+        engine.part13 && engine.part13.glActive;
       var spriteSmooth = hwSpriteActive &&
         (engine.prevStage === 'part9_warper' || engine.prevStage === 'part12_plasma' || part1Gpu || part11Gpu);
       var rawAlpha = typeof audio.getVblAlpha === 'function' ? audio.getVblAlpha() : 0;
+
+      if (part13Gpu) {
+        if (p13Showing === false) {
+          fb32.fill(BLACK_PIXEL);
+          presentFrame();
+        }
+        updateHardwareSprite(0);
+        if (renderPart13Gl(rawAlpha > 0.0001 ? rawAlpha : 0.0001)) {
+          if (hudVisible && steps > 0) updateHud();
+          return;
+        }
+      } else {
+        hidePart13Gl();
+      }
 
       if (steps === 0 && (!interp || part1Gpu || part11Gpu)) {
         presentExistingFrame();

@@ -216,6 +216,27 @@ export class Part13Scroller {
     this.syScratch = new Int32Array(MAX_PTS);
     this.dirty = true;
     this.wideDirty = true;
+    this.glActive = false;
+    this.prevFrameIdx = 2;
+    this.glWallVerts = new Float32Array(2048 * 6 * 4);
+    this.glFanVerts = new Float32Array(2048 * 4);
+    this.glFanStarts = new Int32Array(256);
+    this.glFanCounts = new Int32Array(256);
+    this._glSx = new Float32Array(MAX_PTS);
+    this._glSy = new Float32Array(MAX_PTS);
+    this._glState = {
+      loW: 320,
+      frame0: 2,
+      frame1: 2,
+      waveAlpha: 0,
+      wallVerts: this.glWallVerts,
+      wallVertCount: 0,
+      fanVerts: this.glFanVerts,
+      fanVertCount: 0,
+      fanStarts: this.glFanStarts,
+      fanCounts: this.glFanCounts,
+      contourCount: 0,
+    };
     this.wideEnabled = false;
     this.wideLoW = 0;
     this.wBufLoW = 0;
@@ -341,6 +362,7 @@ export class Part13Scroller {
     this.vbl = 0;
     // Exact triple-buffered mask ring (`$fd0 -> $fd8 -> $fd4`) +2 frame phase
     this.frameIdx = 2;
+    this.prevFrameIdx = 2;
     this.slots = [];
     for (let si = 0; si < MAX_SLOTS; si++) {
       this.slots.push({ contours: [], numContours: 0, timer: 0 });
@@ -461,6 +483,7 @@ export class Part13Scroller {
     if (this.vbl <= 4) return;
 
     // 1. Exact 16-frame loop of the pre-raytraced metallic ribbon
+    this.prevFrameIdx = this.frameIdx;
     this.frameIdx = (this.frameIdx + 1) & (NUM_FRAMES - 1);
 
     // 2. Step all active 3D characters & spawn/retire
@@ -530,6 +553,118 @@ export class Part13Scroller {
     // instead of repeating 33,792-pixel extrusion on every catch-up VBL!
     this.dirty = true;
     this.wideDirty = true;
+  }
+
+  /** Returns static metallic wave frames, column NZ bounds & palette for WebGL 3D Part 13 init. */
+  getGlStaticData() {
+    this._ensureRibbonBounds();
+    return {
+      pal: this.pal,
+      framesRaw: this.framesRaw,
+      minNZ: this.ribbonColMinNZ,
+      maxNZ: this.ribbonColMaxNZ,
+    };
+  }
+
+  /**
+   * Builds floating-point 3D extruded chrome wall quads and stencil fan polygons in
+   * `[0..loW] x [0..256]` Amiga screen space for smooth full-resolution WebGL 3D rendering.
+   * @param {number} [alpha=0]
+   * @param {number} [loWOverride=0]
+   */
+  getGlFrameState(alpha = 0, loWOverride = 0) {
+    const loW = loWOverride > 320 ? loWOverride : (this.wideLoW > 320 ? this.wideLoW : 320);
+    const a = (alpha > 0 && alpha < 1 && this.vbl > 4) ? alpha : 0;
+    const st = this._glState;
+    st.loW = loW;
+    st.frame0 = this.prevFrameIdx;
+    st.frame1 = this.frameIdx;
+    st.waveAlpha = a;
+
+    if (this.vbl <= 4) {
+      st.wallVertCount = 0;
+      st.fanVertCount = 0;
+      st.contourCount = 0;
+      return st;
+    }
+
+    const back = a > 0 ? (1 - a) : 0;
+    const ox = this.velX * back;
+    const oy = this.velY * back;
+    const oz = this.velZ * back;
+    const halfW = loW * 0.5;
+
+    const sxArr = this._glSx;
+    const syArr = this._glSy;
+    const wallVerts = this.glWallVerts;
+    const fanVerts = this.glFanVerts;
+    const fanStarts = this.glFanStarts;
+    const fanCounts = this.glFanCounts;
+
+    let wv = 0;
+    let fv = 0;
+    let cc = 0;
+    const maxWallTrisVerts = (wallVerts.length / 4) | 0;
+    const maxFanVerts = (fanVerts.length / 4) | 0;
+
+    let slotIdx = this.head;
+    while (slotIdx !== this.tail) {
+      const slot = this.slots[slotIdx];
+      for (let ci = 0; ci < slot.numContours; ci++) {
+        const c = slot.contours[ci];
+        const n = c.count;
+        if (n < 3) continue;
+        let ok = true;
+        for (let pi = 0; pi < n; pi++) {
+          const denom = (c.z[pi] - oz) / 256.0 + 128.0;
+          if (denom <= 1.0) {
+            ok = false;
+            break;
+          }
+          sxArr[pi] = (c.x[pi] - ox) / denom + halfW;
+          syArr[pi] = (c.y[pi] - oy) / denom + 144.0;
+        }
+        if (!ok) continue;
+
+        if (cc < fanStarts.length && fv + n <= maxFanVerts) {
+          fanStarts[cc] = fv;
+          fanCounts[cc] = n;
+          cc++;
+          for (let pi = 0; pi < n; pi++) {
+            const o = fv * 4;
+            fanVerts[o] = sxArr[pi];
+            fanVerts[o + 1] = syArr[pi];
+            fanVerts[o + 2] = sxArr[pi];
+            fanVerts[o + 3] = syArr[pi];
+            fv++;
+          }
+        }
+
+        if (wv + n * 6 <= maxWallTrisVerts) {
+          for (let pi = 0; pi < n; pi++) {
+            const pj = (pi + 1) < n ? (pi + 1) : 0;
+            const x0 = sxArr[pi], y0 = syArr[pi];
+            const x1 = sxArr[pj], y1 = syArr[pj];
+            if (x0 === x1) continue;
+            // Quad extruded downward from edge (x0,y0)->(x1,y1) to bottom edge y=256
+            let o = wv * 4;
+            wallVerts[o] = x0; wallVerts[o + 1] = y0; wallVerts[o + 2] = x0; wallVerts[o + 3] = y0;
+            wallVerts[o + 4] = x1; wallVerts[o + 5] = y1; wallVerts[o + 6] = x1; wallVerts[o + 7] = y1;
+            wallVerts[o + 8] = x1; wallVerts[o + 9] = 256.0; wallVerts[o + 10] = x1; wallVerts[o + 11] = y1;
+            wallVerts[o + 12] = x0; wallVerts[o + 13] = y0; wallVerts[o + 14] = x0; wallVerts[o + 15] = y0;
+            wallVerts[o + 16] = x1; wallVerts[o + 17] = 256.0; wallVerts[o + 18] = x1; wallVerts[o + 19] = y1;
+            wallVerts[o + 20] = x0; wallVerts[o + 21] = 256.0; wallVerts[o + 22] = x0; wallVerts[o + 23] = y0;
+            wv += 6;
+          }
+        }
+      }
+      slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);
+    }
+
+    st.wallVertCount = wv;
+    st.fanVertCount = fv;
+    st.contourCount = cc;
+    return st;
   }
 
   _rebuildWideFrame(alpha = 0) {
