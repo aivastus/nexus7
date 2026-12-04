@@ -976,6 +976,10 @@ export function bootNexus7Demo(options) {
       debugEl.textContent = 'NEXUS7 DEBUG | TAP START';
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('error', function (ev) {
+          if (ev && !ev.filename && !ev.lineno && !ev.colno) {
+            _n7Log('ext-err: ' + (ev.message || 'script error'));
+            return;
+          }
           dbgLastErr = (ev && ev.message) ? String(ev.message) : 'script error';
           if (debugEl) {
             debugEl.style.borderColor = '#f44';

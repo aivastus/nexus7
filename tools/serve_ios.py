@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Local iPad / LAN debug HTTP server for `work/` (port 80 by default).
+Local iPad / Smart TV LAN debug HTTP server for `work/` (port 80 by default).
 - `/` and `/index.html`: serves `work/nexus7-demo.html` with `Cache-Control: no-store`.
-- `/ios` and `/ios/<stage>`: serves launcher with early error/boot telemetry beacon
-  (`GET /log?m=...`) and `window.__NEXUS7_DEBUG__ = true` so `http://m1.local/ios`
-  needs zero query params and beams errors/UA/milestones straight to stdout.
+- `/ios`, `/ios/<stage>`, `/lg`, `/lg/<stage>`, `/tv`, `/tv/<stage>`: serves launcher with
+  early error/boot telemetry beacon (`GET /log?m=...`) and `window.__NEXUS7_DEBUG__ = true`
+  so devices on the LAN need zero query params and beam errors/UA/milestones to stdout.
 """
 
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +27,9 @@ EARLY_BEACON_JS = (
     "function send(m){try{var i=new Image();i.src='/log?m='+encodeURIComponent(String(m).slice(0,500))+'&t='+(+new Date());}catch(e){}}"
     "window.__n7Log=function(m){send(m);};"
     "window.__n7Err=function(m){send('ERR: '+m);showErr('ERR: '+m);};"
-    "window.onerror=function(msg,src,line,col){window.__n7Err(msg+' @'+line+':'+col);};"
+    "window.onerror=function(msg,src,line,col){"
+    "if(!src&&!(line|0)&&!(col|0)&&String(msg).indexOf('Script error')===0){send('EXT-ERR: '+msg+' @0:0');return;}"
+    "window.__n7Err(msg+' @'+line+':'+col);};"
     "if(window.addEventListener){window.addEventListener('unhandledrejection',function(e){window.__n7Err('REJ: '+(e&&e.reason?(e.reason.message||e.reason):'unknown'));});}"
     "send('UA: '+(navigator&&navigator.userAgent||'unknown'));"
     "})();"
@@ -54,27 +56,28 @@ class IosDebugHandler(SimpleHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if path == "/ios" or path.startswith("/ios/"):
-            sub = path[4:].strip("/")
-            part_js = ""
-            if sub.isdigit():
-                part_js = "window.__NEXUS7_PART__=" + str(int(sub)) + ";"
-            html = (WORK_DIR / "nexus7-demo.html").read_text(encoding="utf-8")
-            inject = (
-                "<script>window.__NEXUS7_DEBUG__=true;" + part_js + "</script>"
-                + EARLY_BEACON_JS
-            )
-            html = html.replace(
-                '<script src="nexus7-demo.js"></script>',
-                inject + '<script src="/nexus7-demo.js"></script>',
-            )
-            body = html.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
+        for prefix in ("/ios", "/lg", "/tv"):
+            if path == prefix or path.startswith(prefix + "/"):
+                sub = path[len(prefix):].strip("/")
+                part_js = ""
+                if sub.isdigit():
+                    part_js = "window.__NEXUS7_PART__=" + str(int(sub)) + ";"
+                html = (WORK_DIR / "nexus7-demo.html").read_text(encoding="utf-8")
+                inject = (
+                    "<script>window.__NEXUS7_DEBUG__=true;" + part_js + "</script>"
+                    + EARLY_BEACON_JS
+                )
+                html = html.replace(
+                    '<script src="nexus7-demo.js"></script>',
+                    inject + '<script src="/nexus7-demo.js"></script>',
+                )
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
         super().do_GET()
 
 
