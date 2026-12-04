@@ -298,6 +298,21 @@ export class Part11Morph {
     this.lastSphereCyOff = -33;
     this.lastColorT = 0;
     this.sphIdxCache = new Uint16Array(208 * 208);
+    this.suppressSphereSprite = false;
+    this.sphSpritePixels = new Uint32Array(208 * 208);
+    this._sphSurfGen = 0;
+    this._sphSpriteSurfGen = -1;
+    this._sphSpriteColorT = -1;
+    this._sphUploadKey = 0;
+    this._sphSprObj = {
+      key: 0,
+      w: 208,
+      h: 208,
+      x: 0,
+      y: 0,
+      loW: SRC_W,
+      pixels: this.sphSpritePixels,
+    };
     this.cachedDispRoll = -1;
     this.cachedDispSu = 99999;
     this.cachedDispSv = 99999;
@@ -356,6 +371,8 @@ export class Part11Morph {
     this.hasPrevSpherePos = false;
     this.lastColorT = 0;
     this.cachedDispRoll = -1;
+    this._sphSpriteSurfGen = -1;
+    this._sphSpriteColorT = -1;
     this.allScenesDone = false;
     this.sceneBlackVbls = 20; // ~0.4s black while 68EC020 renders Scene 1 Gouraud staircase
     this.loadScene(0);
@@ -1498,6 +1515,70 @@ export class Part11Morph {
         sphIdxCache[cRow + sx] = (shade << 5) | tv | (eb << 4);
       }
     }
+    this._sphSurfGen = (this._sphSurfGen + 1) | 0;
+  }
+
+  /** Returns active background cache key `(colorT << 12) | wideLoW` for Part 11B. */
+  getSphereBgStateKey() {
+    return ((this.lastColorT & 0xFF) << 12) | (this.wideLoW | 0);
+  }
+
+  /**
+   * Returns whole `208×208` RGBA sprite & smooth sub-pixel `(x, y)` position for
+   * GPU overlay rendering during Phase B (`14/18 Celtic Swirl Ball`), or `null` otherwise.
+   * @param {number} [alpha=0]
+   */
+  getSphereSprite(alpha = 0) {
+    if (!this.isSpherePhase) return null;
+    this._ensureSpherePalette(this.lastColorT, false);
+    this._ensureSphereSurface();
+
+    if (this._sphSpriteSurfGen !== this._sphSurfGen || this._sphSpriteColorT !== this.lastColorT) {
+      const sphMinX = this.sphMinX;
+      const sphMaxX = this.sphMaxX;
+      const sphIdxCache = this.sphIdxCache;
+      const banks = this.banks;
+      const out = this.sphSpritePixels;
+      for (let sy = 0; sy < 208; sy++) {
+        const x0 = sphMinX[sy];
+        const x1 = sphMaxX[sy];
+        if (x0 > x1) continue;
+        const cRow = sy * 208;
+        for (let sx = x0; sx <= x1; sx++) {
+          const idx = sphIdxCache[cRow + sx];
+          out[cRow + sx] = idx !== 0 ? banks[idx] : 0;
+        }
+      }
+      this._sphSpriteSurfGen = this._sphSurfGen;
+      this._sphSpriteColorT = this.lastColorT;
+      this._sphUploadKey = (this._sphUploadKey + 1) | 0;
+    }
+
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevSpherePos) ? alpha : 0;
+    const isWide = this.wideLoW > SRC_W;
+    const loW = isWide ? this.wideLoW : SRC_W;
+    let cx = this.lastSphereCxOff;
+    if (isWide) {
+      const halfSpan = (loW - 144) >>> 1;
+      const curCxW = Math.abs((this.lastSphereD5 % (halfSpan * 2)) - halfSpan) * 2 - 32;
+      cx = curCxW;
+      if (a > 0) {
+        const prevCxW = Math.abs((this.prevSphereD5 % (halfSpan * 2)) - halfSpan) * 2 - 32;
+        cx = prevCxW + (curCxW - prevCxW) * a;
+      }
+    } else if (a > 0) {
+      cx = this.prevSphereCxOff + (this.lastSphereCxOff - this.prevSphereCxOff) * a;
+    }
+    const cy = a > 0
+      ? this.prevSphereCyOff + (this.lastSphereCyOff - this.prevSphereCyOff) * a
+      : this.lastSphereCyOff;
+
+    const spr = this._sphSprObj;
+    spr.key = this._sphUploadKey;
+    spr.x = cx;
+    spr.y = cy;
+    spr.loW = loW;
+    return spr;
   }
 
   _stampSphereToBuf(dst, dstW, cxOff, cyOff) {
@@ -1602,11 +1683,15 @@ export class Part11Morph {
 
       if (!wt.hires) {
         outFb.set(this.wideBg11bCache);
-        this._stampSphereToBuf(outFb, loW, cxOffW, cyOff);
+        if (!this.suppressSphereSprite) {
+          this._stampSphereToBuf(outFb, loW, cxOffW, cyOff);
+        }
       } else {
         const wCanvas = this.wideCanvas;
         wCanvas.set(this.wideBg11bCache);
-        this._stampSphereToBuf(wCanvas, loW, cxOffW, cyOff);
+        if (!this.suppressSphereSprite) {
+          this._stampSphereToBuf(wCanvas, loW, cxOffW, cyOff);
+        }
         for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
           const px = wCanvas[i];
           outFb[d] = px;
@@ -1626,12 +1711,16 @@ export class Part11Morph {
 
     if (width === SRC_W && height === SRC_H) {
       outFb.set(this.bg11bCache);
-      this._stampSphereToBuf(outFb, SRC_W, cxOff43, cyOff43);
+      if (!this.suppressSphereSprite) {
+        this._stampSphereToBuf(outFb, SRC_W, cxOff43, cyOff43);
+      }
       return;
     }
 
     canvas.set(this.bg11bCache);
-    this._stampSphereToBuf(canvas, SRC_W, cxOff43, cyOff43);
+    if (!this.suppressSphereSprite) {
+      this._stampSphereToBuf(canvas, SRC_W, cxOff43, cyOff43);
+    }
 
     if (width === 640 && height === SRC_H) {
       for (let y = 0; y < SRC_H; y++) {

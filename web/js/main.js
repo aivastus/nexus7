@@ -91,6 +91,10 @@ var INLINE_FALLBACK_CSS = [
   '  display: none; pointer-events: none; image-rendering: -webkit-optimize-contrast;',
   '  image-rendering: crisp-edges; image-rendering: pixelated;',
   '  -webkit-backface-visibility: hidden; backface-visibility: hidden; }',
+  '#nexus7-part11-sphere { position: absolute; left: 0; top: 0; width: 49.0566%; height: 81.25%;',
+  '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
+  '  image-rendering: crisp-edges; image-rendering: pixelated;',
+  '  -webkit-backface-visibility: hidden; backface-visibility: hidden; }',
   '#nexus7-canvas { width: 100%; height: 100%; display: block; background: #000;',
   '  image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges;',
   '  image-rendering: pixelated; }',
@@ -437,6 +441,28 @@ export function bootNexus7Demo(options) {
   var p1LastBgKey = -1;
   var p1LastBgW = 0;
 
+  // Part 11B Celtic Swirl whole-ball 208×208 GPU hardware sprite
+  var p11Canvas = stage ? document.getElementById('nexus7-part11-sphere') : null;
+  if (!p11Canvas && stage) {
+    p11Canvas = document.createElement('canvas');
+    p11Canvas.id = 'nexus7-part11-sphere';
+    p11Canvas.width = 208;
+    p11Canvas.height = 208;
+    stage.appendChild(p11Canvas);
+  }
+  var p11Ctx = p11Canvas ? p11Canvas.getContext('2d') : null;
+  var p11Img = p11Ctx ? p11Ctx.createImageData(208, 208) : null;
+  var p11Fb32 = p11Img ? new Uint32Array(p11Img.data.buffer) : null;
+  var p11LoadedKey = -1;
+  var p11Showing = false;
+  var p11LastLoW = 0;
+  var p11LastSw = 0;
+  var p11LastSh = 0;
+  var p11LastX = -99999;
+  var p11LastY = -99999;
+  var p11LastBgKey = -1;
+  var p11LastBgW = 0;
+
   function setRenderWidth(newW, newBackingW) {
     var wantBacking = newBackingW || newW;
     if (gl) {
@@ -709,6 +735,20 @@ export function bootNexus7Demo(options) {
               );
             }
             iosMirrorCtx.globalAlpha = mPrevAlpha;
+          }
+        }
+        if (hwSpriteActive && p11Showing && p11Canvas && typeof engine.getPart11SphereSprite === 'function') {
+          var msp11 = engine.getPart11SphereSprite(0);
+          if (msp11) {
+            var mw11 = iosMirrorCanvas.width;
+            var mh11 = iosMirrorCanvas.height;
+            iosMirrorCtx.drawImage(
+              p11Canvas,
+              (msp11.x * mw11) / msp11.loW,
+              (msp11.y * mh11) / 256,
+              (208 * mw11) / msp11.loW,
+              (208 * mh11) / 256
+            );
           }
         }
       }
@@ -1140,6 +1180,8 @@ export function bootNexus7Demo(options) {
       }
       if (started) {
         p1LastBgKey = -1;
+        p11LastBgKey = -1;
+        p11LastX = -99999;
         p1NeedReposition = true;
         engine.render(fb32, renderW, renderH);
         presentFrame();
@@ -1155,6 +1197,9 @@ export function bootNexus7Demo(options) {
       vblQueue.length = 0;
       p1LastBgKey = -1;
       p1LoadedWord = -1;
+      p11LastBgKey = -1;
+      p11LoadedKey = -1;
+      p11LastX = -99999;
       var target = engine.jumpToStage(id);
       if (started) audio.seek(target.pos, target.row);
       syncStageWakePolicy(true);
@@ -1289,11 +1334,13 @@ export function bootNexus7Demo(options) {
       var interp = engine.isInterpolatedStage();
       var part1Gpu = hwSpriteActive && engine.prevStage === 'part1_intro' &&
         engine.part1 && engine.part1.suppressText;
+      var part11Gpu = hwSpriteActive && engine.prevStage === 'part11_morph' &&
+        engine.part11 && engine.part11.isSpherePhase && engine.part11.suppressSphereSprite;
       var spriteSmooth = hwSpriteActive &&
-        (engine.prevStage === 'part9_warper' || engine.prevStage === 'part12_plasma' || part1Gpu);
+        (engine.prevStage === 'part9_warper' || engine.prevStage === 'part12_plasma' || part1Gpu || part11Gpu);
       var rawAlpha = typeof audio.getVblAlpha === 'function' ? audio.getVblAlpha() : 0;
 
-      if (steps === 0 && (!interp || part1Gpu)) {
+      if (steps === 0 && (!interp || part1Gpu || part11Gpu)) {
         presentExistingFrame();
         if (spriteSmooth) {
           updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
@@ -1316,6 +1363,20 @@ export function bootNexus7Demo(options) {
         p1LastBgW = renderW;
       } else {
         p1LastBgKey = -1;
+      }
+
+      if (part11Gpu && gl && glReady && glTexW === renderW) {
+        var curP11Key = engine.part11.getSphereBgStateKey();
+        if (curP11Key === p11LastBgKey && renderW === p11LastBgW) {
+          presentExistingFrame();
+          updateHardwareSprite(spriteSmooth ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
+          if (hudVisible && steps > 0) updateHud();
+          return;
+        }
+        p11LastBgKey = curP11Key;
+        p11LastBgW = renderW;
+      } else {
+        p11LastBgKey = -1;
       }
 
       var r0 = nowMs();
@@ -1401,8 +1462,51 @@ export function bootNexus7Demo(options) {
       }
     }
 
+    function updatePart11SphereSprite(alpha) {
+      if (!p11Canvas || !p11Fb32) return;
+      var sp11 = (hwSpriteActive && typeof engine.getPart11SphereSprite === 'function')
+        ? engine.getPart11SphereSprite(alpha || 0)
+        : null;
+      if (!sp11) {
+        if (p11Showing) {
+          p11Canvas.style.display = 'none';
+          p11Showing = false;
+          p11LastX = -99999;
+        }
+        return;
+      }
+      if (sp11.key !== p11LoadedKey) {
+        p11LoadedKey = sp11.key;
+        p11Fb32.set(sp11.pixels);
+        p11Ctx.putImageData(p11Img, 0, 0);
+      }
+      if (sp11.loW !== p11LastLoW) {
+        p11LastLoW = sp11.loW;
+        p11Canvas.style.width = ((208 * 100) / sp11.loW).toFixed(4) + '%';
+        p11LastX = -99999;
+      }
+      if (!p11Showing) {
+        p11Canvas.style.display = 'block';
+        p11Showing = true;
+      }
+      var sw = stage ? stage.clientWidth : (widescreen ? wideHiresW : CANVAS_W);
+      var sh = stage ? stage.clientHeight : ((sw * 9) / 16);
+      if (sp11.x !== p11LastX || sp11.y !== p11LastY || sw !== p11LastSw || sh !== p11LastSh) {
+        p11LastX = sp11.x;
+        p11LastY = sp11.y;
+        p11LastSw = sw;
+        p11LastSh = sh;
+        var tx = ((sp11.x * sw) / sp11.loW).toFixed(2);
+        var ty = ((sp11.y * sh) / 256).toFixed(2);
+        var tf = 'translate3d(' + tx + 'px,' + ty + 'px,0)';
+        p11Canvas.style.webkitTransform = tf;
+        p11Canvas.style.transform = tf;
+      }
+    }
+
     function updateHardwareSprite(alpha) {
       updatePart1Sprites(alpha);
+      updatePart11SphereSprite(alpha);
       if (!hwSpriteActive || !sprCanvas || !sprFb32) return;
       var sp = engine.getHardwareSprite(alpha || 0);
       if (!sp) {

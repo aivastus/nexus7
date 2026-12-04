@@ -425,10 +425,11 @@ export class DemoEngine {
   }
 
   /** Enables/disables GPU hardware-sprite separation for HIRES labels in LoRes mode. */
-  /** Enables GPU hardware sprite overlay mode for Part 01, Part 09, and Part 12. */
+  /** Enables GPU hardware sprite overlay mode for Part 01, Part 09, Part 11B, and Part 12. */
   setHardwareSpriteMode(enabled) {
     this.part1.suppressText = !!enabled;
     this.part9.suppressSprite = !!enabled;
+    this.part11.suppressSphereSprite = !!enabled;
     this.part12.suppressSprite = !!enabled;
   }
 
@@ -577,6 +578,12 @@ export class DemoEngine {
   /** Returns active Part 01 GPU glyph sprite descriptor for hardware text compositing. */
   getPart1Sprites(alpha = 0) {
     if (this.prevStage === ActiveStage.PART1_INTRO) return this.part1.getTextSprites(alpha);
+    return null;
+  }
+
+  /** Returns active Part 11B Celtic Swirl whole-ball GPU sprite descriptor. */
+  getPart11SphereSprite(alpha = 0) {
+    if (this.prevStage === ActiveStage.PART11_MORPH) return this.part11.getSphereSprite(alpha);
     return null;
   }
 }
