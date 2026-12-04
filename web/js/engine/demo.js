@@ -78,13 +78,13 @@ export const STAGE_MENU = Object.freeze([
   { id: 'part5_gouraud', pos: 0x0A, row: 0x00, label: '06/18 Gouraud Pulse' },
   { id: 'part6_crack',   pos: 0x0C, row: 0x22, label: '07/18 Jagged Crack Shutter' },
   { id: 'part7_beams',   pos: 0x0C, row: 0x3C, label: '08/18 Volumetric Beams' },
-  { id: 'part8_void',    pos: 0x0F, row: 0x00, label: '09/18 SHADE CLUSTER' },
-  { id: 'part8_percept', pos: 0x12, row: 0x32, label: '10/18 USE YOUR PERCEPTION' },
-  { id: 'part9_warper',  pos: 0x13, row: 0x16, label: '11/18 MOTION BLUR' },
+  { id: 'part8_void',    pos: 0x0F, row: 0x00, label: '09/18 Shade Cluster' },
+  { id: 'part8_percept', pos: 0x12, row: 0x32, label: '10/18 Use Your Perception' },
+  { id: 'part9_warper',  pos: 0x13, row: 0x16, label: '11/18 Motion Blur' },
   { id: 'part10_flash',  pos: 0x18, row: 0x00, label: '12/18 3-Beat Reveal' },
-  { id: 'part11_morph',  pos: 0x18, row: 0x0C, label: '13/18 NATURAL MOTION' },
+  { id: 'part11_morph',  pos: 0x18, row: 0x0C, label: '13/18 Natural Motion' },
   { id: 'part11_ball',   pos: 0x1C, row: 0x3C, label: '14/18 Celtic Swirl Ball' },
-  { id: 'part12_plasma', pos: 0x20, row: 0x00, label: '15/18 PLASMA ZOOM' },
+  { id: 'part12_plasma', pos: 0x20, row: 0x00, label: '15/18 Plasma Zoom' },
   { id: 'part13_scroller', pos: 0x24, row: 0x00, label: '16/18 Raytraced Scroller' },
   { id: 'part14_fly',    pos: 0x27, row: 0x2E, label: '17/18 Flying 3D Triangle' },
   { id: 'part14_end',    pos: 0x27, row: 0x3F, label: '18/18 End Screen' },
@@ -168,18 +168,18 @@ export class DemoEngine {
       case ActiveStage.PART7_BEAMS: return '08/18: Volumetric Light Beams ($0C:3C)';
       case ActiveStage.PART8_VOID:
         return this.part8.inPhaseB
-          ? '10/18: USE YOUR PERCEPTION ($12:32)'
-          : '09/18: SHADE CLUSTER ($0F:00)';
-      case ActiveStage.PART9_WARPER: return '11/18: MOTION BLUR ($13:16)';
+          ? '10/18: Use Your Perception ($12:32)'
+          : '09/18: Shade Cluster ($0F:00)';
+      case ActiveStage.PART9_WARPER: return '11/18: Motion Blur ($13:16)';
       case ActiveStage.PART10_FLASH: return '12/18: 3-Beat Title Reveal ($18:00)';
       case ActiveStage.PART11_MORPH:
         return this.part11.isSpherePhase
           ? '14/18: Celtic Swirl Ball ($1C:3C)'
-          : '13/18: NATURAL MOTION (3D Lamp) ($18:0C)';
-      case ActiveStage.PART12_PLASMA: return '15/18: PLASMA ZOOM ($20:00)';
+          : '13/18: Natural Motion (3D Lamp) ($18:0C)';
+      case ActiveStage.PART12_PLASMA: return '15/18: Plasma Zoom ($20:00)';
       case ActiveStage.PART13_SCROLLER: return '16/18: Raytraced Scroller ($24:00)';
       case ActiveStage.PART14_FLY: return '17/18: Flying 3D Triangle ($27:2E)';
-      case ActiveStage.PART14_END: return '18/18: End Screen (NEXUS 7 / MCMXCIV)';
+      case ActiveStage.PART14_END: return '18/18: End Screen (Nexus 7)';
       default: return 'Nexus 7';
     }
   }
@@ -338,6 +338,10 @@ export class DemoEngine {
       this.part7.render(outFb, width, height);
       return;
     }
+    if (this.prevStage === ActiveStage.PART8_VOID) {
+      this.part8.render(outFb, width, height);
+      return;
+    }
     if (this.prevStage === ActiveStage.PART9_WARPER) {
       this.part9.render(outFb, width, height);
       return;
@@ -431,6 +435,7 @@ export class DemoEngine {
     this.part6.wideLoW = w;
     this.part6.wideEnabled = on;
     this.part7.wideLoW = w;
+    this.part8.wideLoW = w;
     this.part9.wideLoW = w;
     this.part9.wideEnabled = on;
     this.part10.wideLoW = w;

@@ -37,6 +37,7 @@
  */
 
 import { packAbgr, abgrR, abgrG, abgrB, divTrunc, readU16LE, readU32LE } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const HIRES_W = 640;
@@ -73,6 +74,69 @@ const WHITE_ABGR = packAbgr(255, 255, 255);
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const CAP_COL1 = packAbgr(0xEB, 0xEB, 0xEB);
 const CAP_COL2 = packAbgr(0x8F, 0x8F, 0x8F);
+
+const BOWTIE_PAT = [
+  [16, -12,  7,  4],
+  [18,  14, 10, -5],
+  [14, -22,  9,  6],
+  [20,   8,  8, -4],
+  [16, -14, 11,  5],
+  [18,  18,  7, -6],
+  [15, -26, 10,  4],
+  [22,   6,  8, -3],
+  [16, -16,  9,  5],
+  [18,  12,  8, -5],
+  [15, -18, 10,  4],
+  [20,  10,  7, -4],
+  [17, -14,  9,  5],
+  [19,  16,  8, -5],
+];
+
+function fillMaskTri(mask, w, h, x0, y0, x1, y1, x2, y2) {
+  let t;
+  if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+  if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; }
+  if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+  if (y2 === y0) return;
+  const ys = Math.max(0, Math.ceil(y0));
+  const ye = Math.min(h - 1, Math.floor(y2));
+  const totalH = y2 - y0;
+  for (let y = ys; y <= ye; y++) {
+    const xa = x0 + (x2 - x0) * ((y - y0) / totalH);
+    let xb;
+    if (y < y1 && y1 !== y0) xb = x0 + (x1 - x0) * ((y - y0) / (y1 - y0));
+    else if (y2 !== y1) xb = x1 + (x2 - x1) * ((y - y1) / (y2 - y1));
+    else xb = x1;
+    const lx = Math.max(0, Math.ceil(xa < xb ? xa : xb));
+    const rx = Math.min(w - 1, Math.floor(xa > xb ? xa : xb));
+    const row = y * w;
+    for (let x = lx; x <= rx; x++) mask[row + x] = 1;
+  }
+}
+
+function drawBowtieRibbon(mask, w, h, ax, ay, bx, by, edges) {
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const nx = e[0], ny = e[1], mx = e[2], my = e[3];
+    const r1x = mx - ax, r1y = my - ay;
+    const r2x = nx - bx, r2y = ny - by;
+    const denom = r1x * r2y - r1y * r2x;
+    if (Math.abs(denom) > 1e-6) {
+      const t = ((bx - ax) * r2y - (by - ay) * r2x) / denom;
+      if (t > 0.05 && t < 0.95) {
+        const px = ax + t * r1x;
+        const py = ay + t * r1y;
+        fillMaskTri(mask, w, h, ax, ay, bx, by, px, py);
+        fillMaskTri(mask, w, h, px, py, nx, ny, mx, my);
+      } else {
+        fillMaskTri(mask, w, h, ax, ay, bx, by, nx, ny);
+        fillMaskTri(mask, w, h, bx, by, nx, ny, mx, my);
+      }
+    }
+    ax = nx; ay = ny;
+    bx = mx; by = my;
+  }
+}
 
 function fadeFromWhiteAbgr(targetAbgr, step) {
   if (step >= 16) return targetAbgr;
@@ -127,6 +191,11 @@ export class Part08Void {
     this.density = new Uint8Array(CLUSTER_N * CLUSTER_N);
     this.pbTextLayer = new Uint8Array(HIRES_W * SRC_H);
     this.pbBoltsFb = new Uint8Array(SRC_W * SRC_H);
+    this.wideLoW = 0;
+    this.wideBgW = 0;
+    this.wideBg = null;
+    this.wideBoltsW = 0;
+    this.wideBoltsFb = null;
     this.bgLive = new Uint32Array(4);
     this.pbPrng = new Uint16Array(3);
     this.bolts = [];
@@ -269,6 +338,75 @@ export class Part08Void {
     this.density.fill(0);
     this.pbBoltsFb.fill(0);
     this._initBolts();
+  }
+
+  _ensureWideBg(loW) {
+    if (this.wideBg && this.wideBgW === loW) return;
+    this.wideBgW = loW;
+    const pad = (loW - SRC_W) >>> 1;
+    const raw = this.bgRaw;
+    const blue = new Uint8Array(loW * SRC_H);
+    for (let y = 0; y < SRC_H; y++) {
+      const sRow = y * SRC_W;
+      const dRow = y * loW + pad;
+      for (let x = 0; x < SRC_W; x++) {
+        if (raw[sRow + x] === 1) blue[dRow + x] = 1;
+      }
+    }
+
+    const rEdges = [];
+    const lEdges = [];
+    let cx = 0.0, cy = 72.0;
+    let idx = 0;
+    while (cx < pad + 48) {
+      const p = BOWTIE_PAT[idx % BOWTIE_PAT.length];
+      cx += p[0];
+      cy += p[1] - 2.2;
+      const tx = cx + p[3], ty = cy - p[2];
+      const bx = cx - p[3], by = cy + p[2];
+      rEdges.push([pad + 319 + tx, ty, pad + 319 + bx, by]);
+      lEdges.push([pad + 1 - bx, 255 - by + 3, pad + 1 - tx, 255 - ty + 3]);
+      idx++;
+    }
+    drawBowtieRibbon(blue, loW, SRC_H, pad + 319, 66, pad + 319, 78, rEdges);
+    drawBowtieRibbon(blue, loW, SRC_H, pad + 1, 180, pad + 1, 192, lEdges);
+
+    // Exact Andromeda (-1, -1) two-bitplane emboss (`!blue && nbr(+1,+1) == blue -> 3`)
+    const out = new Uint8Array(loW * SRC_H);
+    for (let y = 0; y < SRC_H; y++) {
+      const row = y * loW;
+      const orow = y * SRC_W;
+      for (let x = 0; x < loW; x++) {
+        const ox = x - pad;
+        if (ox >= 1 && ox < SRC_W) {
+          out[row + x] = raw[orow + ox];
+        } else if (blue[row + x]) {
+          out[row + x] = 1;
+        } else if (x + 1 < loW && y + 1 < SRC_H && blue[(y + 1) * loW + (x + 1)]) {
+          out[row + x] = 3;
+        } else {
+          out[row + x] = 2;
+        }
+      }
+    }
+    this.wideBg = out;
+  }
+
+  _drawBoltLineW(fb, fbW, x0, y0, x1, y1, shade) {
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (let steps = 0; steps < 640; steps++) {
+      if (x0 >= 0 && x0 < fbW && y0 >= 0 && y0 < SRC_H) {
+        fb[y0 * fbW + x0] |= shade;
+      }
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = err * 2;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+    }
   }
 
   _drawBoltLine(x0, y0, x1, y1, shade) {
@@ -494,11 +632,78 @@ export class Part08Void {
 
     const slideRem = this.vbl < 350 ? 350 - this.vbl : 0;
     const capXSlide = Math.min(344, (slideRem * slideRem) >>> 4);
-    const clX0 = 66;
     const clY0 = this.clusterY0;
-    const bgRaw = this.bgRaw;
     const capRaw = this.capRaw;
     const density = this.density;
+
+    // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes)
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      const padLo = wt.padLo;
+      this._ensureWideBg(loW);
+      const wBg = this.wideBg;
+      const clX0 = 66 + padLo;
+      const hires = wt.hires;
+
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const rowOff = sy * loW;
+        const dstBase = sy * width;
+        const inCap = sy >= 13 && sy < 43;
+        const capY = inCap ? (sy - 13) * 352 : 0;
+        const inClY = sy >= clY0 && sy < clY0 + CLUSTER_N * 2;
+        const clRow = inClY ? (((sy - clY0) >> 1) * CLUSTER_N) : 0;
+
+        if (hires) {
+          for (let sx = 0, d = dstBase; sx < loW; sx++, d += 2) {
+            let col = bgLive[wBg[rowOff + sx] & 3];
+            if (inClY && sx >= clX0 && sx < clX0 + CLUSTER_N * 2) {
+              const dv = density[clRow + ((sx - clX0) >> 1)];
+              if (dv > 0) {
+                const rawC = dv >= 32 ? WHITE_ABGR : pal[dv];
+                col = fadeStep < 16 ? fadeFromWhiteAbgr(rawC, fadeStep) : rawC;
+              }
+            }
+            outFb[d] = col;
+            outFb[d + 1] = col;
+          }
+          if (inCap) {
+            const xEnd = Math.min(width, 352 - capXSlide);
+            for (let hx = 0; hx < xEnd; hx++) {
+              const cv = capRaw[capY + hx + capXSlide];
+              if (cv === 1) outFb[dstBase + hx] = CAP_COL1;
+              else if (cv === 2) outFb[dstBase + hx] = CAP_COL2;
+              else if (cv === 3) outFb[dstBase + hx] = BLACK_ABGR;
+            }
+          }
+        } else {
+          for (let sx = 0; sx < loW; sx++) {
+            let col = bgLive[wBg[rowOff + sx] & 3];
+            if (inClY && sx >= clX0 && sx < clX0 + CLUSTER_N * 2) {
+              const dv = density[clRow + ((sx - clX0) >> 1)];
+              if (dv > 0) {
+                const rawC = dv >= 32 ? WHITE_ABGR : pal[dv];
+                col = fadeStep < 16 ? fadeFromWhiteAbgr(rawC, fadeStep) : rawC;
+              }
+            }
+            if (inCap) {
+              const cx = (sx << 1) + capXSlide;
+              if (cx < 352) {
+                const cv = capRaw[capY + cx];
+                if (cv === 1) col = CAP_COL1;
+                else if (cv === 2) col = CAP_COL2;
+                else if (cv === 3) col = BLACK_ABGR;
+              }
+            }
+            outFb[dstBase + sx] = col;
+          }
+        }
+      }
+      return;
+    }
+
+    const clX0 = 66;
+    const bgRaw = this.bgRaw;
 
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * SRC_H) / height) | 0;
@@ -541,6 +746,89 @@ export class Part08Void {
       ? 0
       : 56 + this.pbRevealedLines * 24;
     const textLayer = this.pbTextLayer;
+
+    // Native arbitrary-aspect widescreen for Phase B ("Use Your Perception"):
+    // Renders all 11 3D zooming lightning bolts across the entire wide screen with centered HIRES text!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      const padLo = wt.padLo;
+      if (!this.wideBoltsFb || this.wideBoltsW !== loW) {
+        this.wideBoltsW = loW;
+        this.wideBoltsFb = new Uint8Array(loW * SRC_H);
+      }
+      const wBolts = this.wideBoltsFb;
+      wBolts.fill(0);
+      const halfW = loW >>> 1;
+      for (let bi = 0; bi < NUM_BOLTS; bi++) {
+        const b = this.bolts[bi];
+        let idx = b.head;
+        const stopIdx = (b.head + 7) & 7;
+        // Reconstruct live bolt projection from current state (`b.z` was decremented by 3 at end of step)
+        let z = b.z + 3;
+        let segCol = 0;
+        while (idx !== stopIdx) {
+          const xA = b.px[idx], yA = b.py[idx];
+          idx = (idx + 1) & 7;
+          const xB = b.px[idx], yB = b.py[idx];
+          if (z <= 11) break;
+          const sx0 = halfW + divTrunc(xA << 6, z);
+          const sy0 = 128 + divTrunc(yA << 6, z);
+          z -= 11;
+          if (z <= 0) break;
+          const sx1 = halfW + divTrunc(xB << 6, z);
+          const sy1 = 128 + divTrunc(yB << 6, z);
+          if (sx0 < 0 || sx0 >= loW || sx1 < 0 || sx1 >= loW ||
+              sy0 < 0 || sy0 >= SRC_H || sy1 < 0 || sy1 >= SRC_H) {
+            break;
+          }
+          segCol++;
+          this._drawBoltLineW(wBolts, loW, sx0, sy0, sx1, sy1, segCol < 7 ? segCol : 7);
+        }
+      }
+
+      const hires = wt.hires;
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const rowOff = sy * loW;
+        const hRowOff = sy * HIRES_W;
+        const dstBase = sy * width;
+        const showText = sy < revealYMax;
+
+        if (hires) {
+          for (let sx = 0, d = dstBase; sx < loW; sx++, d += 2) {
+            const bc = PB_BLUE_PAL[wBolts[rowOff + sx] & 7];
+            if (showText) {
+              const hx = (sx - padLo) << 1;
+              if (hx >= 0 && hx < HIRES_W) {
+                const tv0 = textLayer[hRowOff + hx];
+                const tv1 = textLayer[hRowOff + hx + 1];
+                outFb[d] = tv0 !== 0 ? PB_TEXT_PAL[tv0 & 3] : bc;
+                outFb[d + 1] = tv1 !== 0 ? PB_TEXT_PAL[tv1 & 3] : bc;
+                continue;
+              }
+            }
+            outFb[d] = bc;
+            outFb[d + 1] = bc;
+          }
+        } else {
+          for (let sx = 0; sx < loW; sx++) {
+            if (showText) {
+              const hx = (sx - padLo) << 1;
+              if (hx >= 0 && hx < HIRES_W) {
+                const tv = textLayer[hRowOff + hx];
+                if (tv !== 0) {
+                  outFb[dstBase + sx] = PB_TEXT_PAL[tv & 3];
+                  continue;
+                }
+              }
+            }
+            outFb[dstBase + sx] = PB_BLUE_PAL[wBolts[rowOff + sx] & 7];
+          }
+        }
+      }
+      return;
+    }
+
     const boltsFb = this.pbBoltsFb;
 
     for (let dy = 0; dy < height; dy++) {
