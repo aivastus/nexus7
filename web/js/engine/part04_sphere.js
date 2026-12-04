@@ -162,7 +162,7 @@ export class Part04Sphere {
     this.axisY = this.axisRing[rdIdx][1];
     this.axisZ = this.axisRing[rdIdx][2];
 
-    if (!this.hasPrevSphere) {
+    if (!this.hasPrevSphere || Math.abs(this.dispY - oldDispY) > 64) {
       this.prevDispX = this.dispX;
       this.prevWideDispX = this.wideDispX;
       this.prevDispY = this.dispY;
@@ -261,7 +261,7 @@ export class Part04Sphere {
   }
 
   render(outFb, width, height, alpha = 0) {
-    const a = (alpha > 0 && alpha < 1 && this.hasPrevSphere) ? alpha : 0;
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevSphere && Math.abs(this.dispY - this.prevDispY) <= 64) ? alpha : 0;
     const curDispY = a > 0 ? Math.round(this.prevDispY + (this.dispY - this.prevDispY) * a) : this.dispY;
     const curAxisX = a > 0 ? Math.round(this.prevAxisX + (this.axisX - this.prevAxisX) * a) : this.axisX;
     const curAxisY = a > 0 ? Math.round(this.prevAxisY + (this.axisY - this.prevAxisY) * a) : this.axisY;
