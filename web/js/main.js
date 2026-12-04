@@ -553,9 +553,10 @@ export function bootNexus7Demo(options) {
         '    float p = mod(-fx, 96.0);\n' +
         '    sx = p <= 48.0 ? p : (96.0 - p);\n' +
         '  }\n' +
-        '  vec2 bnd = texture2D(u_bounds, vec2((floor(clamp(sx, 0.0, 351.0)) + 0.5) / 352.0, 0.5)).rg * 255.0;\n' +
+        '  float csx = clamp(sx, 0.0, 350.0);\n' +
+        '  vec2 bnd = texture2D(u_bounds, vec2((floor(csx) + 0.5) / 352.0, 0.5)).rg * 255.0;\n' +
         '  float sy = clamp(bnd.r + v * (bnd.g - bnd.r), bnd.r, bnd.g);\n' +
-        '  return vec2(clamp(sx, 0.0, 351.0), clamp(sy, 0.0, 95.0));\n' +
+        '  return vec2(csx, clamp(sy, 0.0, 95.0));\n' +
         '}\n' +
         'void main() {\n' +
         '  if (u_passMode > 0.5 && u_passMode < 1.5) { gl_FragColor = vec4(0.0); return; }\n' +
@@ -1506,6 +1507,31 @@ export function bootNexus7Demo(options) {
             fBuf32[tRow + x2 + 1] = pal[16 | i1];
           }
         }
+        // Extend non-black edge texels across [0..mn-1] and [mx+1..95] (plus mirror x=351
+        // from empty col 351->350) so gl.LINEAR never bleeds pal[0]=#000000 spikes on slopes.
+        for (var cx = 0; cx < 352; cx++) {
+          var srcX = cx < 351 ? cx : 350;
+          var mn = d.minNZ[srcX];
+          var mx = d.maxNZ[srcX];
+          if (cx === 351) {
+            for (var copyY = mn; copyY <= mx; copyY++) {
+              fBuf32[(1 + copyY) * 352 + 351] = fBuf32[(1 + copyY) * 352 + 350];
+              fBuf32[(99 + copyY) * 352 + 351] = fBuf32[(99 + copyY) * 352 + 350];
+            }
+          }
+          var topW = fBuf32[(1 + mn) * 352 + cx];
+          var topT = fBuf32[(99 + mn) * 352 + cx];
+          for (var padT = 0; padT < mn; padT++) {
+            fBuf32[(1 + padT) * 352 + cx] = topW;
+            fBuf32[(99 + padT) * 352 + cx] = topT;
+          }
+          var botW = fBuf32[(1 + mx) * 352 + cx];
+          var botT = fBuf32[(99 + mx) * 352 + cx];
+          for (var padB = mx + 1; padB < 96; padB++) {
+            fBuf32[(1 + padB) * 352 + cx] = botW;
+            fBuf32[(99 + padB) * 352 + cx] = botT;
+          }
+        }
         fBuf32.set(fBuf32.subarray(352, 704), 0);
         fBuf32.set(fBuf32.subarray(96 * 352, 97 * 352), 97 * 352);
         fBuf32.set(fBuf32.subarray(99 * 352, 100 * 352), 98 * 352);
@@ -1515,8 +1541,9 @@ export function bootNexus7Demo(options) {
 
       var bnd = new Uint8Array(352 * 4);
       for (var xi = 0; xi < 352; xi++) {
-        bnd[xi * 4] = d.minNZ[xi];
-        bnd[xi * 4 + 1] = d.maxNZ[xi];
+        var bSrc = xi < 351 ? xi : 350;
+        bnd[xi * 4] = d.minNZ[bSrc];
+        bnd[xi * 4 + 1] = d.maxNZ[bSrc];
         bnd[xi * 4 + 2] = 0;
         bnd[xi * 4 + 3] = 255;
       }
