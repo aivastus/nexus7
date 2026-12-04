@@ -173,17 +173,35 @@ export class Part09Warper {
     this.wideTexR = null;
     this.wideTexG = null;
     this.wideTexB = null;
+    this._wideBuilder = null;
 
     this.reset();
+  }
+
+  /**
+   * Advances lazy `768×768` Part 09 wide texture generation by one tiny slice (~3–8 ms).
+   * Returns `true` once `this.wideBaseR/G/B` is complete.
+   */
+  stepWideTexBuild() {
+    if (this.wideBaseR) return true;
+    if (!this._wideBuilder) {
+      this._wideBuilder = createSingleSkullWideBuilder(this.texRaw);
+    }
+    if (this._wideBuilder.step()) {
+      const built = this._wideBuilder.result();
+      this.wideBaseR = built[0];
+      this.wideBaseG = built[1];
+      this.wideBaseB = built[2];
+      this._wideBuilder = null;
+      return true;
+    }
+    return false;
   }
 
   _ensureWideTex() {
     if (this.wideTexR) return;
     if (!this.wideBaseR) {
-      const built = buildSingleSkullWideTex(this.texRaw);
-      this.wideBaseR = built[0];
-      this.wideBaseG = built[1];
-      this.wideBaseB = built[2];
+      while (!this.stepWideTexBuild()) {}
     }
     this.wideTexR = new Uint8Array(this.wideBaseR);
     this.wideTexG = new Uint8Array(this.wideBaseG);
@@ -785,163 +803,175 @@ function sampleHermitePts(p0, t0, p1, t1, n) {
   return pts;
 }
 
-/** Synthesizes the single-skull 768×768 AGA extended canvas using multigrid Laplace + continuous tendrils & lightning. */
-function buildSingleSkullWideTex(raw) {
-  const srcR = new Uint8Array(65536), srcG = new Uint8Array(65536), srcB = new Uint8Array(65536);
-  for (let i = 0; i < 65536; i++) {
-    const w = readU32LE(raw, i * 4);
-    srcR[i] = (w >>> 20) & 0x0F;
-    srcB[i] = (w >>> 12) & 0x0F;
-    srcG[i] = w & 0x0F;
-  }
-
-  const col0 = [], col255 = [], row0 = [], row255 = [];
-  for (let i = 0; i < 256; i++) {
-    col0.push([srcR[i * 256], srcG[i * 256], srcB[i * 256]]);
-    col255.push([srcR[i * 256 + 255], srcG[i * 256 + 255], srcB[i * 256 + 255]]);
-    row0.push([srcR[i], srcG[i], srcB[i]]);
-    row255.push([srcR[255 * 256 + i], srcG[255 * 256 + i], srcB[255 * 256 + i]]);
-  }
-  const eL = buildCleanEdgeProfile(col0, function (y) {
-    return (y >= 37 && y <= 57) || (y >= 95 && y <= 108) || (y >= 198 && y <= 217) || (y >= 192 && y <= 194) ? 0 : (y >= 184 && y <= 197 ? 2 : 1);
-  });
-  const eR = buildCleanEdgeProfile(col255, function (y) {
-    return (y >= 39 && y <= 60) || (y >= 127 && y <= 141) || (y >= 193 && y <= 223) ? 0 : (y >= 184 && y <= 192 ? 2 : 1);
-  });
-  const eT = buildCleanEdgeProfile(row0, function (x) {
-    return (x >= 134 && x <= 146) || (x >= 205 && x <= 220) ? 0 : 1;
-  });
-  const eB = buildCleanEdgeProfile(row255, function () { return 2; });
-
+/** Creates a time-sliced builder for the 768×768 extended skull texture (~3–8 ms per step). */
+function createSingleSkullWideBuilder(raw) {
   const CW = 96;
-  const cR = new Float32Array(CW * CW), cG = new Float32Array(CW * CW), cB = new Float32Array(CW * CW);
-  const cFix = new Uint8Array(CW * CW);
-  for (let cy = 0; cy < CW; cy++) {
-    for (let cx = 0; cx < CW; cx++) {
-      const i = cy * CW + cx;
-      if (cx >= 32 && cx < 64 && cy >= 32 && cy < 64) {
-        cFix[i] = 1;
-        const vx = Math.min(255, (cx - 32) * 8 + 4), uy = Math.min(255, (cy - 32) * 8 + 4);
-        if (cx === 32) { cR[i] = eL[0][uy]; cG[i] = eL[1][uy]; cB[i] = eL[2][uy]; }
-        else if (cx === 63) { cR[i] = eR[0][uy]; cG[i] = eR[1][uy]; cB[i] = eR[2][uy]; }
-        else if (cy === 32) { cR[i] = eT[0][vx]; cG[i] = eT[1][vx]; cB[i] = eT[2][vx]; }
-        else if (cy === 63) { cR[i] = eB[0][vx]; cG[i] = eB[1][vx]; cB[i] = eB[2][vx]; }
-        else { const si = uy * 256 + vx; cR[i] = srcR[si]; cG[i] = srcG[si]; cB[i] = srcB[si]; }
-      } else {
-        cR[i] = 1.8; cG[i] = 0.8; cB[i] = 4.5;
-      }
+  const W = WIDE_TEX_W;
+  const N = W * W;
+  let phase = 0;
+  let iter = 0;
+  let nebBand = 0;
+  let nebGrid = null;
+  let tendrilIdx = 0;
+  let srcR, srcG, srcB, eL, eR, eT, eB, cR, cG, cB, ctR, ctG, ctB, cFix, cPull;
+  let bgRf, bgGf, bgBf, tmpR, tmpG, tmpB, tendrilJobs, extR, extG, extB;
+
+  function initCoarse() {
+    srcR = new Uint8Array(65536);
+    srcG = new Uint8Array(65536);
+    srcB = new Uint8Array(65536);
+    for (let i = 0; i < 65536; i++) {
+      const w = readU32LE(raw, i * 4);
+      srcR[i] = (w >>> 20) & 0x0F;
+      srcB[i] = (w >>> 12) & 0x0F;
+      srcG[i] = w & 0x0F;
     }
-  }
-  const ctR = new Float32Array(CW * CW), ctG = new Float32Array(CW * CW), ctB = new Float32Array(CW * CW);
-  for (let it = 0; it < 220; it++) {
+    const col0 = [], col255 = [], row0 = [], row255 = [];
+    for (let i = 0; i < 256; i++) {
+      col0.push([srcR[i * 256], srcG[i * 256], srcB[i * 256]]);
+      col255.push([srcR[i * 256 + 255], srcG[i * 256 + 255], srcB[i * 256 + 255]]);
+      row0.push([srcR[i], srcG[i], srcB[i]]);
+      row255.push([srcR[255 * 256 + i], srcG[255 * 256 + i], srcB[255 * 256 + i]]);
+    }
+    eL = buildCleanEdgeProfile(col0, function (y) {
+      return (y >= 37 && y <= 57) || (y >= 95 && y <= 108) || (y >= 198 && y <= 217) || (y >= 192 && y <= 194) ? 0 : (y >= 184 && y <= 197 ? 2 : 1);
+    });
+    eR = buildCleanEdgeProfile(col255, function (y) {
+      return (y >= 39 && y <= 60) || (y >= 127 && y <= 141) || (y >= 193 && y <= 223) ? 0 : (y >= 184 && y <= 192 ? 2 : 1);
+    });
+    eT = buildCleanEdgeProfile(row0, function (x) {
+      return (x >= 134 && x <= 146) || (x >= 205 && x <= 220) ? 0 : 1;
+    });
+    eB = buildCleanEdgeProfile(row255, function () { return 2; });
+
+    cR = new Float32Array(CW * CW);
+    cG = new Float32Array(CW * CW);
+    cB = new Float32Array(CW * CW);
+    ctR = new Float32Array(CW * CW);
+    ctG = new Float32Array(CW * CW);
+    ctB = new Float32Array(CW * CW);
+    cFix = new Uint8Array(CW * CW);
+    cPull = new Float32Array(CW * CW);
     for (let cy = 0; cy < CW; cy++) {
-      const ym = cy > 0 ? cy - 1 : 0, yp = cy < CW - 1 ? cy + 1 : CW - 1;
       for (let cx = 0; cx < CW; cx++) {
         const i = cy * CW + cx;
-        if (cFix[i]) { ctR[i] = cR[i]; ctG[i] = cG[i]; ctB[i] = cB[i]; continue; }
-        const xm = cx > 0 ? cx - 1 : 0, xp = cx < CW - 1 ? cx + 1 : CW - 1;
-        const dx = (cx < 32 ? 32 - cx : (cx > 63 ? cx - 63 : 0));
-        const dy = (cy < 32 ? 32 - cy : (cy > 63 ? cy - 63 : 0));
-        const cdist = Math.sqrt(dx * dx + dy * dy);
-        const pull = cdist > 5 ? 0.006 * Math.min(1, (cdist - 5) / 22) : 0;
-        const sr = (cR[cy * CW + xm] + cR[cy * CW + xp] + cR[ym * CW + cx] + cR[yp * CW + cx]) * 0.25;
-        const sg = (cG[cy * CW + xm] + cG[cy * CW + xp] + cG[ym * CW + cx] + cG[yp * CW + cx]) * 0.25;
-        const sb = (cB[cy * CW + xm] + cB[cy * CW + xp] + cB[ym * CW + cx] + cB[yp * CW + cx]) * 0.25;
-        ctR[i] = sr * (1 - pull) + 1.8 * pull;
-        ctG[i] = sg * (1 - pull) + 0.8 * pull;
-        ctB[i] = sb * (1 - pull) + 4.4 * pull;
+        if (cx >= 32 && cx < 64 && cy >= 32 && cy < 64) {
+          cFix[i] = 1;
+          const vx = Math.min(255, (cx - 32) * 8 + 4), uy = Math.min(255, (cy - 32) * 8 + 4);
+          if (cx === 32) { cR[i] = eL[0][uy]; cG[i] = eL[1][uy]; cB[i] = eL[2][uy]; }
+          else if (cx === 63) { cR[i] = eR[0][uy]; cG[i] = eR[1][uy]; cB[i] = eR[2][uy]; }
+          else if (cy === 32) { cR[i] = eT[0][vx]; cG[i] = eT[1][vx]; cB[i] = eT[2][vx]; }
+          else if (cy === 63) { cR[i] = eB[0][vx]; cG[i] = eB[1][vx]; cB[i] = eB[2][vx]; }
+          else { const si = uy * 256 + vx; cR[i] = srcR[si]; cG[i] = srcG[si]; cB[i] = srcB[si]; }
+        } else {
+          cR[i] = 1.8; cG[i] = 0.8; cB[i] = 4.5;
+          const dx = (cx < 32 ? 32 - cx : (cx > 63 ? cx - 63 : 0));
+          const dy = (cy < 32 ? 32 - cy : (cy > 63 ? cy - 63 : 0));
+          const cdist = Math.sqrt(dx * dx + dy * dy);
+          cPull[i] = cdist > 5 ? 0.006 * Math.min(1, (cdist - 5) / 22) : 0;
+        }
       }
     }
-    cR.set(ctR); cG.set(ctG); cB.set(ctB);
+    iter = 0;
+    phase = 1;
   }
 
-  const W = WIDE_TEX_W, N = W * W;
-  const bgRf = new Float32Array(N), bgGf = new Float32Array(N), bgBf = new Float32Array(N);
-
-  for (let wy = 0; wy < W; wy++) {
-    const uy = wy - 256, gy = (wy - 3.5) / 8.0;
-    const iy0 = Math.max(0, Math.min(CW - 1, Math.floor(gy))), iy1 = Math.min(CW - 1, iy0 + 1);
-    const fy = Math.max(0, Math.min(1, gy - iy0));
-    for (let wx = 0; wx < W; wx++) {
-      const vx = wx - 256, idx = wy * W + wx;
-      if (vx >= 0 && vx < 256 && uy >= 0 && uy < 256) {
-        if (vx === 0) { bgRf[idx] = eL[0][uy]; bgGf[idx] = eL[1][uy]; bgBf[idx] = eL[2][uy]; }
-        else if (vx === 255) { bgRf[idx] = eR[0][uy]; bgGf[idx] = eR[1][uy]; bgBf[idx] = eR[2][uy]; }
-        else if (uy === 0) { bgRf[idx] = eT[0][vx]; bgGf[idx] = eT[1][vx]; bgBf[idx] = eT[2][vx]; }
-        else if (uy === 255) { bgRf[idx] = eB[0][vx]; bgGf[idx] = eB[1][vx]; bgBf[idx] = eB[2][vx]; }
-        else { const si = uy * 256 + vx; bgRf[idx] = srcR[si]; bgGf[idx] = srcG[si]; bgBf[idx] = srcB[si]; }
-        continue;
+  function stepCoarse(count) {
+    const end = Math.min(220, iter + count);
+    for (; iter < end; iter++) {
+      for (let cy = 0; cy < CW; cy++) {
+        const ym = cy > 0 ? cy - 1 : 0, yp = cy < CW - 1 ? cy + 1 : CW - 1;
+        const row = cy * CW, rM = ym * CW, rP = yp * CW;
+        for (let cx = 0; cx < CW; cx++) {
+          const i = row + cx;
+          if (cFix[i]) { ctR[i] = cR[i]; ctG[i] = cG[i]; ctB[i] = cB[i]; continue; }
+          const xm = cx > 0 ? cx - 1 : 0, xp = cx < CW - 1 ? cx + 1 : CW - 1;
+          const pull = cPull[i];
+          const oneMinus = 1 - pull;
+          const sr = (cR[row + xm] + cR[row + xp] + cR[rM + cx] + cR[rP + cx]) * 0.25;
+          const sg = (cG[row + xm] + cG[row + xp] + cG[rM + cx] + cG[rP + cx]) * 0.25;
+          const sb = (cB[row + xm] + cB[row + xp] + cB[rM + cx] + cB[rP + cx]) * 0.25;
+          ctR[i] = sr * oneMinus + 1.8 * pull;
+          ctG[i] = sg * oneMinus + 0.8 * pull;
+          ctB[i] = sb * oneMinus + 4.4 * pull;
+        }
       }
-      const gx = (wx - 3.5) / 8.0;
-      const ix0 = Math.max(0, Math.min(CW - 1, Math.floor(gx))), ix1 = Math.min(CW - 1, ix0 + 1);
-      const fx = Math.max(0, Math.min(1, gx - ix0));
-      const i00 = iy0 * CW + ix0, i10 = iy0 * CW + ix1, i01 = iy1 * CW + ix0, i11 = iy1 * CW + ix1;
-      const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-      bgRf[idx] = cR[i00] * w00 + cR[i10] * w10 + cR[i01] * w01 + cR[i11] * w11;
-      bgGf[idx] = cG[i00] * w00 + cG[i10] * w10 + cG[i01] * w01 + cG[i11] * w11;
-      bgBf[idx] = cB[i00] * w00 + cB[i10] * w10 + cB[i01] * w01 + cB[i11] * w11;
+      cR.set(ctR); cG.set(ctG); cB.set(ctB);
     }
+    if (iter >= 220) phase = 2;
   }
 
-  // In-place Gauss-Seidel relaxation converges ~2x faster per pass than Jacobi with zero scratch arrays
-  for (let iter = 0; iter < 18; iter++) {
-    for (let wy = 192; wy < 576; wy++) {
-      const uy = wy - 256, inY = (uy >= 0 && uy < 256);
-      const row = wy * W;
-      for (let wx = 192; wx < 576; wx++) {
-        const vx = wx - 256;
-        if (inY && vx >= 0 && vx < 256) continue;
-        const idx = row + wx;
-        bgRf[idx] = (bgRf[idx - 1] + bgRf[idx + 1] + bgRf[idx - W] + bgRf[idx + W]) * 0.25;
-        bgGf[idx] = (bgGf[idx - 1] + bgGf[idx + 1] + bgGf[idx - W] + bgGf[idx + W]) * 0.25;
-        bgBf[idx] = (bgBf[idx - 1] + bgBf[idx + 1] + bgBf[idx - W] + bgBf[idx + W]) * 0.25;
+  function upsampleFine() {
+    bgRf = new Float32Array(N); bgGf = new Float32Array(N); bgBf = new Float32Array(N);
+    tmpR = new Float32Array(N); tmpG = new Float32Array(N); tmpB = new Float32Array(N);
+    for (let wy = 0; wy < W; wy++) {
+      const uy = wy - 256, gy = (wy - 3.5) / 8.0;
+      const iy0 = Math.max(0, Math.min(CW - 1, Math.floor(gy))), iy1 = Math.min(CW - 1, iy0 + 1);
+      const fy = Math.max(0, Math.min(1, gy - iy0));
+      for (let wx = 0; wx < W; wx++) {
+        const vx = wx - 256, idx = wy * W + wx;
+        if (vx >= 0 && vx < 256 && uy >= 0 && uy < 256) {
+          if (vx === 0) { bgRf[idx] = eL[0][uy]; bgGf[idx] = eL[1][uy]; bgBf[idx] = eL[2][uy]; }
+          else if (vx === 255) { bgRf[idx] = eR[0][uy]; bgGf[idx] = eR[1][uy]; bgBf[idx] = eR[2][uy]; }
+          else if (uy === 0) { bgRf[idx] = eT[0][vx]; bgGf[idx] = eT[1][vx]; bgBf[idx] = eT[2][vx]; }
+          else if (uy === 255) { bgRf[idx] = eB[0][vx]; bgGf[idx] = eB[1][vx]; bgBf[idx] = eB[2][vx]; }
+          else { const si = uy * 256 + vx; bgRf[idx] = srcR[si]; bgGf[idx] = srcG[si]; bgBf[idx] = srcB[si]; }
+          continue;
+        }
+        const gx = (wx - 3.5) / 8.0;
+        const ix0 = Math.max(0, Math.min(CW - 1, Math.floor(gx))), ix1 = Math.min(CW - 1, ix0 + 1);
+        const fx = Math.max(0, Math.min(1, gx - ix0));
+        const i00 = iy0 * CW + ix0, i10 = iy0 * CW + ix1, i01 = iy1 * CW + ix0, i11 = iy1 * CW + ix1;
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+        bgRf[idx] = cR[i00] * w00 + cR[i10] * w10 + cR[i01] * w01 + cR[i11] * w11;
+        bgGf[idx] = cG[i00] * w00 + cG[i10] * w10 + cG[i01] * w01 + cG[i11] * w11;
+        bgBf[idx] = cB[i00] * w00 + cB[i10] * w10 + cB[i01] * w01 + cB[i11] * w11;
       }
     }
+    iter = 0;
+    phase = 3;
   }
 
-  for (let uy = 0; uy < 256; uy++) {
-    for (let vx = 0; vx < 256; vx++) {
-      const si = uy * 256 + vx, di = (uy + 256) * W + (vx + 256);
-      bgRf[di] = srcR[si]; bgGf[di] = srcG[si]; bgBf[di] = srcB[si];
+  function stepFine(count) {
+    const end = Math.min(36, iter + count);
+    for (; iter < end; iter++) {
+      for (let wy = 192; wy < 576; wy++) {
+        const uy = wy - 256, inY = (uy >= 0 && uy < 256);
+        const row = wy * W;
+        for (let wx = 192; wx < 576; wx++) {
+          const vx = wx - 256;
+          if (inY && vx >= 0 && vx < 256) continue;
+          const idx = row + wx;
+          tmpR[idx] = (bgRf[idx - 1] + bgRf[idx + 1] + bgRf[idx - W] + bgRf[idx + W]) * 0.25;
+          tmpG[idx] = (bgGf[idx - 1] + bgGf[idx + 1] + bgGf[idx - W] + bgGf[idx + W]) * 0.25;
+          tmpB[idx] = (bgBf[idx - 1] + bgBf[idx + 1] + bgBf[idx - W] + bgBf[idx + W]) * 0.25;
+        }
+      }
+      for (let wy = 192; wy < 576; wy++) {
+        const off = wy * W + 192;
+        if (wy >= 256 && wy < 512) {
+          bgRf.set(tmpR.subarray(off, off + 64), off);
+          bgRf.set(tmpR.subarray(off + 320, off + 384), off + 320);
+          bgGf.set(tmpG.subarray(off, off + 64), off);
+          bgGf.set(tmpG.subarray(off + 320, off + 384), off + 320);
+          bgBf.set(tmpB.subarray(off, off + 64), off);
+          bgBf.set(tmpB.subarray(off + 320, off + 384), off + 320);
+        } else {
+          bgRf.set(tmpR.subarray(off, off + 384), off);
+          bgGf.set(tmpG.subarray(off, off + 384), off);
+          bgBf.set(tmpB.subarray(off, off + 384), off);
+        }
+      }
     }
-  }
-
-  // Precompute coarse nebula field on a 4× downsampled grid (192×192 instead of 768×768)
-  // — feature wavelength is ≥16 px so bilinear interpolation matches full-res fbmNoise identically at 1/16th CPU!
-  const NW = (W >> 2) + 2;
-  const nebGrid = new Float32Array(NW * NW);
-  for (let ny = 0; ny < NW; ny++) {
-    const sy = ((ny << 2) + 80) * 0.015;
-    for (let nx = 0; nx < NW; nx++) {
-      nebGrid[ny * NW + nx] = (fbmNoise(((nx << 2) + 120) * 0.015, sy) - 0.5) * 3.0;
-    }
-  }
-
-  for (let wy = 0; wy < W; wy++) {
-    const uy = wy - 256;
-    const ny0 = wy >> 2, nfy = (wy & 3) * 0.25, n1y = 1 - nfy;
-    const nRow0 = ny0 * NW, nRow1 = nRow0 + NW;
-    const cyDist = uy < 0 ? -uy : (uy > 255 ? uy - 255 : 0);
-    for (let wx = 0; wx < W; wx++) {
-      const vx = wx - 256;
-      if (vx >= 0 && vx < 256 && uy >= 0 && uy < 256) continue;
-      const cxDist = vx < 0 ? -vx : (vx > 255 ? vx - 255 : 0);
-      const dist = Math.sqrt(cxDist * cxDist + cyDist * cyDist);
-      const env = dist < 28.0 ? dist / 28.0 : 1.0;
-      const nx0 = wx >> 2, nfx = (wx & 3) * 0.25;
-      const nebVal = ((nebGrid[nRow0 + nx0] * (1 - nfx) + nebGrid[nRow0 + nx0 + 1] * nfx) * n1y +
-        (nebGrid[nRow1 + nx0] * (1 - nfx) + nebGrid[nRow1 + nx0 + 1] * nfx) * nfy) * env;
-      const grainEnv = dist < 8.0 ? dist * 0.0625 : 0.5;
-      let n = (Math.imul(wx, 374761393) + Math.imul(wy, 668265263)) | 0;
-      n = Math.imul(n ^ (n >>> 13), 1274126177);
-      const grain = ((((n ^ (n >>> 16)) >>> 0) / 4294967296) - 0.5) * grainEnv;
-      const idx = wy * W + wx;
-      const rV = bgRf[idx] + nebVal * 0.75 + grain;
-      const gV = bgGf[idx] + nebVal * 0.45 + grain;
-      const bV = bgBf[idx] + nebVal * 1.15 + grain;
-      bgRf[idx] = rV < 0 ? 0 : (rV > 15 ? 15 : rV);
-      bgGf[idx] = gV < 0 ? 0 : (gV > 15 ? 15 : gV);
-      bgBf[idx] = bV < 0 ? 0 : (bV > 15 ? 15 : bV);
+    if (iter >= 36) {
+      tmpR = null; tmpG = null; tmpB = null;
+      for (let uy = 0; uy < 256; uy++) {
+        for (let vx = 0; vx < 256; vx++) {
+          const si = uy * 256 + vx, di = (uy + 256) * W + (vx + 256);
+          bgRf[di] = srcR[si]; bgGf[di] = srcG[si]; bgBf[di] = srcB[si];
+        }
+      }
+      phase = 4;
     }
   }
 
@@ -971,16 +1001,6 @@ function buildSingleSkullWideTex(raw) {
       x = nx; y = ny;
     }
   }
-  addLightning(255, 76 + 256, Math.PI + 0.12, 13, 5.2, 4.5, 5.8, 6.2, 101);
-  addLightning(255, 16 + 256, Math.PI - 0.3, 24, 6.5, 3.8, 3.2, 6.0, 202);
-  addLightning(255, 155 + 256, Math.PI + 0.08, 24, 6.5, 4.2, 2.8, 5.5, 303);
-  addLightning(512, 90 + 256, 0.05, 17, 5.5, 6.8, 1.4, 1.4, 404);
-  addLightning(512, 22 + 256, -0.25, 24, 6.5, 4.0, 4.0, 5.8, 505);
-  addLightning(512, 165 + 256, 0.08, 24, 6.5, 4.5, 3.0, 5.8, 606);
-  addLightning(256 + 175, 255, -Math.PI * 0.5, 8, 4.2, 4.0, 5.2, 5.6, 707);
-  addLightning(256 + 65, 255, -Math.PI * 0.65, 20, 6.5, 3.8, 3.0, 6.0, 808);
-  addLightning(256 + 18, 512, Math.PI * 0.72, 18, 6.5, 5.5, 2.2, 1.0, 909);
-  addLightning(256 + 225, 512, Math.PI * 0.28, 18, 6.5, 3.2, 3.0, 6.2, 919);
 
   function paintTendril(pts, rStart, rEnd, taperTip) {
     const maxR = Math.max(rStart, rEnd);
@@ -1016,7 +1036,6 @@ function buildSingleSkullWideTex(raw) {
     const maxHitR2 = (maxR + 3.0) * (maxR + 3.0);
     for (let wy = y0; wy <= y1; wy++) {
       const uy = wy - 256;
-      const wOff = wy * W;
       for (let wx = x0; wx <= x1; wx++) {
         const vx = wx - 256;
         if (vx >= 0 && vx < 256 && uy >= 0 && uy < 256) continue;
@@ -1069,34 +1088,127 @@ function buildSingleSkullWideTex(raw) {
       }
     }
   }
-  paintTendril(sampleHermitePts([256 + 139.8, 256 + 0.5], [34, -105], [256 + 213.0, 256 + 0.5], [45, 105], 48), 4.1, 4.6, false);
-  paintTendril(sampleHermitePts([256 - 0.5, 256 + 45.0], [-115, -32], [256 - 92, 256 + 68], [-25, 120], 48).concat(
-    sampleHermitePts([256 - 92, 256 + 68], [25, 120], [256 - 0.5, 256 + 102.5], [115, 45], 48)), 4.8, 3.0, false);
-  paintTendril(sampleHermitePts([256 - 0.5, 256 + 209.5], [-145, 75], [256 - 135, 256 + 188], [-60, -90], 60), 5.2, 4.0, true);
-  paintTendril(sampleHermitePts([256 + 255.5, 256 + 49.5], [140, -65], [256 + 365, 256 + 92], [-5, 135], 50).concat(
-    sampleHermitePts([256 + 365, 256 + 92], [-5, 135], [256 + 255.5, 256 + 134.0], [-145, -18], 50)), 4.6, 3.2, false);
-  paintTendril(sampleHermitePts([256 + 255.0, 256 + 211.5], [125, 95], [256 + 375, 256 + 225], [60, -85], 60), 6.2, 4.2, true);
 
-  const extR = new Uint8Array(N), extG = new Uint8Array(N), extB = new Uint8Array(N);
-  for (let i = 0; i < N; i++) {
-    extR[i] = Math.max(0, Math.min(15, Math.round(bgRf[i])));
-    extG[i] = Math.max(0, Math.min(15, Math.round(bgGf[i])));
-    extB[i] = Math.max(0, Math.min(15, Math.round(bgBf[i])));
+  function stepNebulaBand() {
+    const NW = (W >> 2) + 2;
+    if (nebBand === 0) {
+      nebGrid = new Float32Array(NW * NW);
+      for (let ny = 0; ny < NW; ny++) {
+        const sy = ((ny << 2) + 80) * 0.015;
+        for (let nx = 0; nx < NW; nx++) {
+          nebGrid[ny * NW + nx] = (fbmNoise(((nx << 2) + 120) * 0.015, sy) - 0.5) * 3.0;
+        }
+      }
+    }
+    const y0 = nebBand * 256;
+    const y1 = Math.min(W, y0 + 256);
+    for (let wy = y0; wy < y1; wy++) {
+      const uy = wy - 256;
+      const ny0 = wy >> 2, nfy = (wy & 3) * 0.25, n1y = 1 - nfy;
+      const nRow0 = ny0 * NW, nRow1 = nRow0 + NW;
+      const cyDist = uy < 0 ? -uy : (uy > 255 ? uy - 255 : 0);
+      for (let wx = 0; wx < W; wx++) {
+        const vx = wx - 256;
+        if (vx >= 0 && vx < 256 && uy >= 0 && uy < 256) continue;
+        const cxDist = vx < 0 ? -vx : (vx > 255 ? vx - 255 : 0);
+        const dist = Math.sqrt(cxDist * cxDist + cyDist * cyDist);
+        const env = dist < 28.0 ? dist / 28.0 : 1.0;
+        const nx0 = wx >> 2, nfx = (wx & 3) * 0.25;
+        const nebVal = ((nebGrid[nRow0 + nx0] * (1 - nfx) + nebGrid[nRow0 + nx0 + 1] * nfx) * n1y +
+          (nebGrid[nRow1 + nx0] * (1 - nfx) + nebGrid[nRow1 + nx0 + 1] * nfx) * nfy) * env;
+        const grainEnv = dist < 8.0 ? dist * 0.0625 : 0.5;
+        let n = (Math.imul(wx, 374761393) + Math.imul(wy, 668265263)) | 0;
+        n = Math.imul(n ^ (n >>> 13), 1274126177);
+        const grain = ((((n ^ (n >>> 16)) >>> 0) / 4294967296) - 0.5) * grainEnv;
+        const idx = wy * W + wx;
+        const rV = bgRf[idx] + nebVal * 0.75 + grain;
+        const gV = bgGf[idx] + nebVal * 0.45 + grain;
+        const bV = bgBf[idx] + nebVal * 1.15 + grain;
+        bgRf[idx] = rV < 0 ? 0 : (rV > 15 ? 15 : rV);
+        bgGf[idx] = gV < 0 ? 0 : (gV > 15 ? 15 : gV);
+        bgBf[idx] = bV < 0 ? 0 : (bV > 15 ? 15 : bV);
+      }
+    }
+    nebBand++;
+    if (nebBand < 3) return;
+    nebGrid = null;
+    addLightning(255, 76 + 256, Math.PI + 0.12, 13, 5.2, 4.5, 5.8, 6.2, 101);
+    addLightning(255, 16 + 256, Math.PI - 0.3, 24, 6.5, 3.8, 3.2, 6.0, 202);
+    addLightning(255, 155 + 256, Math.PI + 0.08, 24, 6.5, 4.2, 2.8, 5.5, 303);
+    addLightning(512, 90 + 256, 0.05, 17, 5.5, 6.8, 1.4, 1.4, 404);
+    addLightning(512, 22 + 256, -0.25, 24, 6.5, 4.0, 4.0, 5.8, 505);
+    addLightning(512, 165 + 256, 0.08, 24, 6.5, 4.5, 3.0, 5.8, 606);
+    addLightning(256 + 175, 255, -Math.PI * 0.5, 8, 4.2, 4.0, 5.2, 5.6, 707);
+    addLightning(256 + 65, 255, -Math.PI * 0.65, 20, 6.5, 3.8, 3.0, 6.0, 808);
+    addLightning(256 + 18, 512, Math.PI * 0.72, 18, 6.5, 5.5, 2.2, 1.0, 909);
+    addLightning(256 + 225, 512, Math.PI * 0.28, 18, 6.5, 3.2, 3.0, 6.2, 919);
+
+    tendrilJobs = [
+      [sampleHermitePts([256 + 139.8, 256 + 0.5], [34, -105], [256 + 213.0, 256 + 0.5], [45, 105], 48), 4.1, 4.6, false],
+      [sampleHermitePts([256 - 0.5, 256 + 45.0], [-115, -32], [256 - 92, 256 + 68], [-25, 120], 48).concat(
+        sampleHermitePts([256 - 92, 256 + 68], [25, 120], [256 - 0.5, 256 + 102.5], [115, 45], 48)), 4.8, 3.0, false],
+      [sampleHermitePts([256 - 0.5, 256 + 209.5], [-145, 75], [256 - 135, 256 + 188], [-60, -90], 60), 5.2, 4.0, true],
+      [sampleHermitePts([256 + 255.5, 256 + 49.5], [140, -65], [256 + 365, 256 + 92], [-5, 135], 50).concat(
+        sampleHermitePts([256 + 365, 256 + 92], [-5, 135], [256 + 255.5, 256 + 134.0], [-145, -18], 50)), 4.6, 3.2, false],
+      [sampleHermitePts([256 + 255.0, 256 + 211.5], [125, 95], [256 + 375, 256 + 225], [60, -85], 60), 6.2, 4.2, true],
+    ];
+    tendrilIdx = 0;
+    phase = 5;
   }
-  for (let uy = 192; uy <= 198; uy++) {
-    const wy = uy + 256;
-    extR[wy * W + 511] = extR[wy * W + 512];
-    extG[wy * W + 511] = extG[wy * W + 512];
-    extB[wy * W + 511] = extB[wy * W + 512];
-    extR[wy * W + 510] = (extR[wy * W + 510] + extR[wy * W + 512] + 1) >> 1;
-    extG[wy * W + 510] = (extG[wy * W + 510] + extG[wy * W + 512] + 1) >> 1;
-    extB[wy * W + 510] = (extB[wy * W + 510] + extB[wy * W + 512] + 1) >> 1;
+
+  function finishQuantize() {
+    extR = new Uint8Array(N); extG = new Uint8Array(N); extB = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      let r = (bgRf[i] + 0.5) | 0; if (r < 0) r = 0; else if (r > 15) r = 15;
+      let g = (bgGf[i] + 0.5) | 0; if (g < 0) g = 0; else if (g > 15) g = 15;
+      let b = (bgBf[i] + 0.5) | 0; if (b < 0) b = 0; else if (b > 15) b = 15;
+      extR[i] = r;
+      extG[i] = g;
+      extB[i] = b;
+    }
+    for (let uy = 192; uy <= 198; uy++) {
+      const wy = uy + 256;
+      extR[wy * W + 511] = extR[wy * W + 512];
+      extG[wy * W + 511] = extG[wy * W + 512];
+      extB[wy * W + 511] = extB[wy * W + 512];
+      extR[wy * W + 510] = (extR[wy * W + 510] + extR[wy * W + 512] + 1) >> 1;
+      extG[wy * W + 510] = (extG[wy * W + 510] + extG[wy * W + 512] + 1) >> 1;
+      extB[wy * W + 510] = (extB[wy * W + 510] + extB[wy * W + 512] + 1) >> 1;
+    }
+    for (let uy = 192; uy <= 194; uy++) {
+      const wy = uy + 256;
+      extR[wy * W + 256] = extR[wy * W + 255];
+      extG[wy * W + 256] = extG[wy * W + 255];
+      extB[wy * W + 256] = extB[wy * W + 255];
+    }
+    phase = 6;
   }
-  for (let uy = 192; uy <= 194; uy++) {
-    const wy = uy + 256;
-    extR[wy * W + 256] = extR[wy * W + 255];
-    extG[wy * W + 256] = extG[wy * W + 255];
-    extB[wy * W + 256] = extB[wy * W + 255];
-  }
-  return [extR, extG, extB];
+
+  return {
+    step: function () {
+      if (phase === 0) { initCoarse(); return false; }
+      if (phase === 1) { stepCoarse(8); return false; }
+      if (phase === 2) { upsampleFine(); return false; }
+      if (phase === 3) { stepFine(1); return false; }
+      if (phase === 4) { stepNebulaBand(); return false; }
+      if (phase === 5) {
+        if (tendrilIdx < tendrilJobs.length) {
+          const j = tendrilJobs[tendrilIdx++];
+          paintTendril(j[0], j[1], j[2], j[3]);
+          return false;
+        }
+        finishQuantize();
+        return true;
+      }
+      return true;
+    },
+    result: function () { return [extR, extG, extB]; },
+  };
+}
+
+/** Synthesizes the single-skull 768×768 AGA extended canvas using multigrid Laplace + continuous tendrils & lightning. */
+function buildSingleSkullWideTex(raw) {
+  const b = createSingleSkullWideBuilder(raw);
+  while (!b.step()) {}
+  return b.result();
 }

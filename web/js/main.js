@@ -1288,26 +1288,28 @@ export function bootNexus7Demo(options) {
       // Start wake-lock / TV hardware-pipeline MP4 synchronously inside user gesture
       requestWakeLock();
 
-      // Pre-warm lazy widescreen LUTs/textures & Part 1 JIT in spaced slices during the 5s start pause
-      // so zero stage transitions (especially Part 09 768×768 synth) ever stall TV/browser playback.
-      var warmStep = 0;
-      function scheduleNextWarmup() {
-        setTimeout(function () {
-          if (started) return;
-          if (warmStep < 4) {
-            if (widescreen && typeof engine.prepareWideStep === 'function') {
-              engine.prepareWideStep(warmStep);
-            }
-            warmStep++;
-            scheduleNextWarmup();
-          } else {
-            // Warm Part 01 renderer JIT offscreen without touching the black screen
-            var scratchFb = new Uint32Array(renderW * renderH);
-            engine.render(scratchFb, renderW, renderH, 0);
+      function startBackgroundWideWarmup() {
+        var warmStep = 1;
+        function tickWarm() {
+          if (!started) return;
+          if (engine.paused) {
+            setTimeout(tickWarm, 500);
+            return;
           }
-        }, warmStep === 0 ? 150 : 250);
+          if (widescreen && typeof engine.prepareWideStep === 'function') {
+            var done = engine.prepareWideStep(warmStep);
+            if (done) {
+              if (warmStep === 0) return;
+              warmStep = warmStep < 3 ? (warmStep + 1) : 0;
+            }
+          } else {
+            return;
+          }
+          setTimeout(tickWarm, 250);
+        }
+        // Wait 15s into playback so TV audio, Worker prefill, & Part 01 opening run with zero contention
+        setTimeout(tickWarm, 15000);
       }
-      scheduleNextWarmup();
 
       audioInitPromise.then(function () {
         requestWakeLock();
@@ -1324,6 +1326,7 @@ export function bootNexus7Demo(options) {
           updateHardwareSprite(0);
           if (hudVisible) updateHud();
           if (!rafId) rafId = _raf(renderLoop);
+          startBackgroundWideWarmup();
         }, waitMs);
       }, function (err) {
         starting = false;

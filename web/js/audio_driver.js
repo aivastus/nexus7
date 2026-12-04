@@ -273,13 +273,14 @@ export class WebAudioDriver {
     this._clearScheduledBuffers();
     this._resetClockPll();
 
-    // Pre-roll 1 tiny 5-VBL chunk synchronously in tap gesture to lock iOS/TV hardware audio,
+    // Pre-roll two 10-VBL chunks (0.40 s) synchronously in tap gesture to lock iOS/TV hardware audio,
     // and stream all remaining 10-VBL chunks off-thread from our Blob Worker!
     this.paused = false;
     var firstDelay = Math.max(0.05, delaySec || 0);
     this._nextChunkTime = this.ctx.currentTime + firstDelay;
-    this._scheduleSingleSyncChunk(10);
-    this._initModWorker(pos, row, 10);
+    this._scheduleSingleSyncChunk(CHUNK_VBLS);
+    this._scheduleSingleSyncChunk(CHUNK_VBLS);
+    this._initModWorker(pos, row, CHUNK_VBLS * 2);
     this._pumpBufferQueue();
 
     if (this._schedTimer) clearInterval(this._schedTimer);

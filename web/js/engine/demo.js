@@ -454,34 +454,38 @@ export class DemoEngine {
   }
 
   /**
-   * Incrementally pre-warms lazy widescreen lookup/texture buffers in 4 small slices
-   * during the startup pause so stage transitions (notably Part 09 768×768 synth) never
-   * stall the main thread during playback.
-   * @param {number} stepIdx - `0..3`
+   * Incrementally pre-warms lazy widescreen lookup/texture buffers in tiny non-blocking slices
+   * so stage transitions (notably Part 09 768×768 synth) never stall TV/browser playback.
+   * Returns `true` when the requested step is complete.
+   * @param {number} stepIdx - `0` (Part 09 time-sliced texture), `1`, `2`, `3`
+   * @returns {boolean}
    */
   prepareWideStep(stepIdx) {
     const loW = this.wideLoW;
-    if (loW <= 320) return;
+    if (loW <= 320) return true;
     const padLo = (loW - 320) >>> 1;
     switch (stepIdx) {
       case 0:
+        if (!this.part9.stepWideTexBuild()) return false;
         this.part9._ensureWideBuffers(loW);
-        break;
+        return true;
       case 1:
         this.part11._ensureWideRoomBg(loW, padLo);
         getWideBg(this.part11.bg11b, 'part11b', loW);
-        break;
+        return true;
       case 2:
         this.part14._ensureWideBuffers(loW);
         this.part13._ensureWideBuffers(loW);
-        break;
+        return true;
       case 3:
         this.part8._ensureWideBg(loW);
         this.part6._ensureMaskWide(loW, padLo);
         this.part12._ensureWideBuffers(loW);
         getWideBg(this.part4.bgPixels, 'part04', loW);
         this.part2._ensureWideCols(loW >>> 2);
-        break;
+        return true;
+      default:
+        return true;
     }
   }
 
