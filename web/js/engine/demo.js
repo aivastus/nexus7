@@ -473,10 +473,10 @@ export class DemoEngine {
     this.part12.suppressSprite = !!enabled;
   }
 
-  /** Enables browser presentation polish (9-scanline Voxel logo margin for iPad status bar + edge-to-edge 4:3 Motion Blur). */
+  /** Enables browser presentation polish (5-scanline Voxel logo margin for iPad status bar + edge-to-edge 4:3 Motion Blur). */
   setWebDisplayEnhancements(enabled) {
     const on = !!enabled;
-    this.part2.logoTopY = on ? 9 : 0;
+    this.part2.logoTopY = on ? 5 : 0;
     this.part9.fullWidth43 = on;
   }
 
