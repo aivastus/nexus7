@@ -89,6 +89,33 @@ body.n7-hide-cursor * {
   backface-visibility: hidden;
 }
 
+#nexus7-part1-sprites {
+  position: absolute;
+  left: 0;
+  top: 23.4375%;
+  width: 100%;
+  height: 53.125%;
+  display: none;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.nexus7-p1-glyph {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 4.545455%;
+  height: 27.941176%;
+  display: none;
+  pointer-events: none;
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
 #nexus7-canvas {
   width: 100%;
   height: 100%;

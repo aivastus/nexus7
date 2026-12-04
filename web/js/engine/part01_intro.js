@@ -167,6 +167,20 @@ export class Part01Intro {
     }
 
     this.wordLetters = [];
+    this.suppressText = false;
+    this._glyphSpritePix = null;
+    this._sprPosX = new Float64Array(12);
+    this._sprPosY = new Float64Array(12);
+    this._sprObj = {
+      wordIdx: 0,
+      count: 0,
+      opacity: 0,
+      moving: false,
+      letters: null,
+      posX: this._sprPosX,
+      posY: this._sprPosY,
+      glyphs: null,
+    };
     this._sampleW = 0;
     this._sampleSx = null;
     this._initCreditsScatter();
@@ -334,7 +348,7 @@ export class Part01Intro {
       }
     }
 
-    if (this.wordTick <= 0x80) {
+    if (this.wordTick <= 0x80 && !this.suppressText) {
       this._clearDirtyOverlay();
       const t = this.wordTick;
       const letters = this.wordLetters[this.wordIdx];
@@ -381,24 +395,26 @@ export class Part01Intro {
     }
   }
 
+  _textAlphaAt(wt) {
+    if (wt <= 0) return 0;
+    if (wt <= 0x80) return this.fadeCurve[wt];
+    if (wt < 0xF2) return 128;
+    const drop = (wt - 0xF2) * 2;
+    const rem = drop < 128 ? 128 - drop : 0;
+    return this.fadeCurve[rem < 128 ? rem : 128];
+  }
+
   _updatePalettes() {
     const bgAlpha = this.fadeCurve[this.vblTick < 128 ? this.vblTick : 128];
     const pal = this.palette64;
     for (let bg = 0; bg < 16; bg++) {
       pal[bg] = blendRgbToAbgr(0x000000, this.bgTarget[bg], bgAlpha);
     }
+    if (this.suppressText) return;
 
     let textAlpha = 0;
     if (this.vblTick >= 0x190 && !this.creditsDone) {
-      if (this.wordTick <= 0x80) {
-        textAlpha = this.fadeCurve[this.wordTick];
-      } else if (this.wordTick < 0xF2) {
-        textAlpha = 128;
-      } else {
-        const drop = (this.wordTick - 0xF2) * 2;
-        const rem = drop < 128 ? 128 - drop : 0;
-        textAlpha = this.fadeCurve[rem < 128 ? rem : 128];
-      }
+      textAlpha = this._textAlphaAt(this.wordTick);
     }
 
     for (let fgI = 0; fgI < 3; fgI++) {
@@ -408,6 +424,91 @@ export class Part01Intro {
         pal[base + bg] = blendAbgrToRgb(pal[bg], fgCol, textAlpha);
       }
     }
+  }
+
+  /** Builds & caches 39 pre-colored `32×38` ABGR32 glyph bitmaps for GPU sprite rendering. */
+  getGlyphSpritePixels() {
+    if (this._glyphSpritePix) return this._glyphSpritePix;
+    const c1 = this.fgTarget[0];
+    const c2 = this.fgTarget[1];
+    const c3 = this.fgTarget[2];
+    const colPal = new Uint32Array([
+      0,
+      packAbgr((c1 >>> 16) & 0xFF, (c1 >>> 8) & 0xFF, c1 & 0xFF),
+      packAbgr((c2 >>> 16) & 0xFF, (c2 >>> 8) & 0xFF, c2 & 0xFF),
+      packAbgr((c3 >>> 16) & 0xFF, (c3 >>> 8) & 0xFF, c3 & 0xFF),
+    ]);
+    const p0Arr = this.glyphP0;
+    const p1Arr = this.glyphP1;
+    const out = new Array(39);
+    for (let gi = 0; gi < 39; gi++) {
+      const pix = new Uint32Array(32 * FONT_H);
+      const gBase = gi * FONT_H;
+      for (let gy = 0; gy < FONT_H; gy++) {
+        const p0 = p0Arr[gBase + gy];
+        const p1 = p1Arr[gBase + gy];
+        if ((p0 | p1) === 0) continue;
+        const rowOff = gy * 32;
+        for (let gx = 0; gx < 32; gx++) {
+          const sh = 31 - gx;
+          const v = ((p0 >>> sh) & 1) | (((p1 >>> sh) & 1) << 1);
+          if (v !== 0) pix[rowOff + gx] = colPal[v];
+        }
+      }
+      out[gi] = pix;
+    }
+    this._glyphSpritePix = out;
+    return out;
+  }
+
+  /** Returns active background cache key `(bgAlpha << 4) | slot` for skipping duplicate uploads. */
+  getBgStateKey() {
+    const slot = (this.vblTick >>> 1) & 15;
+    const bgAlpha = this.fadeCurve[this.vblTick < 128 ? this.vblTick : 128];
+    return (bgAlpha << 4) | slot;
+  }
+
+  /**
+   * Returns 60/120 Hz interpolated letter sprites & group opacity for GPU overlay,
+   * or `null` when credits are inactive.
+   * @param {number} [alpha=0]
+   */
+  getTextSprites(alpha = 0) {
+    if (this.vblTick < 0x190 || this.creditsDone || this.wordTick === 0) return null;
+    const wt = this.wordTick;
+    const prevWt = wt <= 1 ? 0 : wt - 1;
+    const a0 = this._textAlphaAt(prevWt);
+    const a1 = this._textAlphaAt(wt);
+    const opacity = (a0 + (a1 - a0) * alpha) / 128;
+    if (opacity <= 0.001) return null;
+
+    const letters = this.wordLetters[this.wordIdx];
+    const count = letters.length;
+    const pxArr = this._sprPosX;
+    const pyArr = this._sprPosY;
+    const moving = wt <= 0x80;
+    if (moving) {
+      const tSmooth = prevWt + alpha;
+      for (let i = 0; i < count; i++) {
+        const la = letters[i];
+        pxArr[i] = la.startX + ((la.targetX - la.startX) * tSmooth) / 128;
+        pyArr[i] = la.startY + ((la.targetY - la.startY) * tSmooth) / 128;
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const la = letters[i];
+        pxArr[i] = la.targetX;
+        pyArr[i] = la.targetY;
+      }
+    }
+    const obj = this._sprObj;
+    obj.wordIdx = this.wordIdx;
+    obj.count = count;
+    obj.opacity = opacity > 1 ? 1 : opacity;
+    obj.moving = moving;
+    obj.letters = letters;
+    obj.glyphs = this.getGlyphSpritePixels();
+    return obj;
   }
 
   _unpackSlot(slot) {
@@ -494,13 +595,17 @@ export class Part01Intro {
       return false;
     }
     if (scratchFb) {
+      const prevSuppress = this.suppressText;
+      this.suppressText = false;
       this.vblTick = 0x190;
       for (let i = 0; i < 6; i++) {
         this._stepCredits();
         this._updatePalettes();
         this.render(scratchFb, width, height);
       }
+      this.suppressText = prevSuppress;
     }
+    this.getGlyphSpritePixels();
     this.reset();
     return true;
   }
@@ -540,7 +645,9 @@ export class Part01Intro {
     const resampBuf = this._getResampledSlot(slot, dstW);
     const pal = this.palette64;
     const overlay = this.textOverlay;
-    const hasText = this.textDirtyMinY <= this.textDirtyMaxY && this.textDirtyMinX <= this.textDirtyMaxX;
+    const hasText = !this.suppressText &&
+      this.textDirtyMinY <= this.textDirtyMaxY &&
+      this.textDirtyMinX <= this.textDirtyMaxX;
     const txtMinY = this.textDirtyMinY;
     const txtMaxY = this.textDirtyMaxY;
     const sampleSx = this._sampleSx;

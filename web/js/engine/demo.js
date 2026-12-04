@@ -427,7 +427,9 @@ export class DemoEngine {
   }
 
   /** Enables/disables GPU hardware-sprite separation for HIRES labels in LoRes mode. */
+  /** Enables GPU hardware sprite overlay mode for Part 01, Part 09, and Part 12. */
   setHardwareSpriteMode(enabled) {
+    this.part1.suppressText = !!enabled;
     this.part9.suppressSprite = !!enabled;
     this.part12.suppressSprite = !!enabled;
   }
@@ -515,6 +517,9 @@ export class DemoEngine {
   /** Returns true when the current stage has continuous 60/120 Hz sub-VBL motion. */
   isInterpolatedStage() {
     switch (this.prevStage) {
+      case ActiveStage.PART1_INTRO:
+        return this.part1.suppressText && this.part1.vblTick >= 0x190 && !this.part1.creditsDone &&
+          (this.part1.wordTick <= 0x80 || this.part1.wordTick >= 0xF2);
       case ActiveStage.PART2_VOXEL:
         return this.part2.hasPrevVoxel && !this.part2.flashWhite;
       case ActiveStage.PART4_SPHERE:
@@ -570,6 +575,12 @@ export class DemoEngine {
   getHardwareSprite(alpha = 0) {
     if (this.prevStage === ActiveStage.PART9_WARPER) return this.part9.getHardwareSprite(alpha);
     if (this.prevStage === ActiveStage.PART12_PLASMA) return this.part12.getHardwareSprite(alpha);
+    return null;
+  }
+
+  /** Returns active Part 01 GPU glyph sprite descriptor for hardware text compositing. */
+  getPart1Sprites(alpha = 0) {
+    if (this.prevStage === ActiveStage.PART1_INTRO) return this.part1.getTextSprites(alpha);
     return null;
   }
 }

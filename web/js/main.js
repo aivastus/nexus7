@@ -85,6 +85,12 @@ var INLINE_FALLBACK_CSS = [
   '  display: none; pointer-events: none; z-index: 5; image-rendering: -webkit-optimize-contrast;',
   '  image-rendering: crisp-edges; image-rendering: pixelated;',
   '  -webkit-backface-visibility: hidden; backface-visibility: hidden; }',
+  '#nexus7-part1-sprites { position: absolute; left: 0; top: 23.4375%; width: 100%; height: 53.125%;',
+  '  display: none; overflow: hidden; pointer-events: none; z-index: 5; }',
+  '.nexus7-p1-glyph { position: absolute; left: 0; top: 0; width: 4.545455%; height: 27.941176%;',
+  '  display: none; pointer-events: none; image-rendering: -webkit-optimize-contrast;',
+  '  image-rendering: crisp-edges; image-rendering: pixelated;',
+  '  -webkit-backface-visibility: hidden; backface-visibility: hidden; }',
   '#nexus7-canvas { width: 100%; height: 100%; display: block; background: #000;',
   '  image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges;',
   '  image-rendering: pixelated; }',
@@ -393,6 +399,44 @@ export function bootNexus7Demo(options) {
   var sprLastStageW = 0;
   var hwSpriteActive = false;
 
+  // Part 01 opening-credits GPU hardware-sprite layer (up to 12 32×38 glyphs inside 704×136 strip)
+  var P1_MAX_GLYPHS = 12;
+  var p1Wrap = stage ? document.getElementById('nexus7-part1-sprites') : null;
+  if (!p1Wrap && stage) {
+    p1Wrap = document.createElement('div');
+    p1Wrap.id = 'nexus7-part1-sprites';
+    stage.appendChild(p1Wrap);
+  }
+  var p1GlyphEls = [];
+  var p1GlyphCtx = [];
+  var p1GlyphImg = [];
+  var p1GlyphFb = [];
+  if (p1Wrap) {
+    for (var pg = 0; pg < P1_MAX_GLYPHS; pg++) {
+      var gc = document.createElement('canvas');
+      gc.className = 'nexus7-p1-glyph';
+      gc.width = 32;
+      gc.height = 38;
+      var gctx = gc.getContext('2d');
+      var gimg = gctx ? gctx.createImageData(32, 38) : null;
+      p1Wrap.appendChild(gc);
+      p1GlyphEls.push(gc);
+      p1GlyphCtx.push(gctx);
+      p1GlyphImg.push(gimg);
+      p1GlyphFb.push(gimg ? new Uint32Array(gimg.data.buffer) : null);
+    }
+  }
+  var p1LoadedWord = -1;
+  var p1Showing = false;
+  var p1LastCount = 0;
+  var p1LastOpacity = '';
+  var p1LastOpacityNum = 1;
+  var p1LastSw = 0;
+  var p1LastSh = 0;
+  var p1NeedReposition = false;
+  var p1LastBgKey = -1;
+  var p1LastBgW = 0;
+
   function setRenderWidth(newW, newBackingW) {
     var wantBacking = newBackingW || newW;
     if (gl) {
@@ -644,6 +688,28 @@ export function bootNexus7Demo(options) {
             (128 * iosMirrorCanvas.width) / baseW,
             (32 * iosMirrorCanvas.height) / CANVAS_H
           );
+        }
+        if (hwSpriteActive && p1Showing && p1LastCount > 0 && typeof engine.getPart1Sprites === 'function') {
+          var msp1 = engine.getPart1Sprites(0);
+          if (msp1) {
+            var mw = iosMirrorCanvas.width;
+            var mh = iosMirrorCanvas.height;
+            var mBandY = (60 * mh) / 256;
+            var mBandH = (136 * mh) / 256;
+            var mPrevAlpha = iosMirrorCtx.globalAlpha;
+            iosMirrorCtx.globalAlpha = msp1.opacity;
+            for (var mi = 0; mi < msp1.count; mi++) {
+              if (!p1GlyphEls[mi]) continue;
+              iosMirrorCtx.drawImage(
+                p1GlyphEls[mi],
+                (msp1.posX[mi] * mw) / 704,
+                mBandY + (msp1.posY[mi] * mBandH) / 136,
+                (32 * mw) / 704,
+                (38 * mBandH) / 136
+              );
+            }
+            iosMirrorCtx.globalAlpha = mPrevAlpha;
+          }
         }
       }
     }
@@ -1073,6 +1139,8 @@ export function bootNexus7Demo(options) {
         applyAspectMode(false, undefined, undefined, engine.isHiresStage());
       }
       if (started) {
+        p1LastBgKey = -1;
+        p1NeedReposition = true;
         engine.render(fb32, renderW, renderH);
         presentFrame();
         updateHardwareSprite(0);
@@ -1085,6 +1153,8 @@ export function bootNexus7Demo(options) {
 
     function jumpToStageId(id) {
       vblQueue.length = 0;
+      p1LastBgKey = -1;
+      p1LoadedWord = -1;
       var target = engine.jumpToStage(id);
       if (started) audio.seek(target.pos, target.row);
       syncStageWakePolicy(true);
@@ -1217,11 +1287,13 @@ export function bootNexus7Demo(options) {
       vblQueue.length = 0;
 
       var interp = engine.isInterpolatedStage();
+      var part1Gpu = hwSpriteActive && engine.prevStage === 'part1_intro' &&
+        engine.part1 && engine.part1.suppressText;
       var spriteSmooth = hwSpriteActive &&
-        (engine.prevStage === 'part9_warper' || engine.prevStage === 'part12_plasma');
+        (engine.prevStage === 'part9_warper' || engine.prevStage === 'part12_plasma' || part1Gpu);
       var rawAlpha = typeof audio.getVblAlpha === 'function' ? audio.getVblAlpha() : 0;
 
-      if (steps === 0 && !interp) {
+      if (steps === 0 && (!interp || part1Gpu)) {
         presentExistingFrame();
         if (spriteSmooth) {
           updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
@@ -1231,6 +1303,20 @@ export function bootNexus7Demo(options) {
 
       syncRenderWidthForStage();
       var alpha = interp ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0;
+
+      if (part1Gpu && gl && glReady && glTexW === renderW) {
+        var curP1Key = engine.part1.getBgStateKey();
+        if (curP1Key === p1LastBgKey && renderW === p1LastBgW) {
+          presentExistingFrame();
+          updateHardwareSprite(spriteSmooth ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
+          if (hudVisible && steps > 0) updateHud();
+          return;
+        }
+        p1LastBgKey = curP1Key;
+        p1LastBgW = renderW;
+      } else {
+        p1LastBgKey = -1;
+      }
 
       var r0 = nowMs();
       engine.render(fb32, renderW, renderH, alpha);
@@ -1259,7 +1345,64 @@ export function bootNexus7Demo(options) {
       if (hudVisible && steps > 0) updateHud();
     }
 
+    function updatePart1Sprites(alpha) {
+      if (!p1Wrap) return;
+      var sp1 = (hwSpriteActive && typeof engine.getPart1Sprites === 'function')
+        ? engine.getPart1Sprites(alpha || 0)
+        : null;
+      if (!sp1) {
+        if (p1Showing) {
+          p1Wrap.style.display = 'none';
+          p1Showing = false;
+          p1LastOpacity = '';
+        }
+        return;
+      }
+      var sw1 = stage ? stage.clientWidth : (widescreen ? wideHiresW : CANVAS_W);
+      var sh1 = stage ? stage.clientHeight : ((sw1 * 9) / 16);
+      var clipH = (sh1 * 136) / 256;
+      if (sp1.wordIdx !== p1LoadedWord) {
+        p1LoadedWord = sp1.wordIdx;
+        p1NeedReposition = true;
+        var gLen = sp1.count;
+        for (var gi = 0; gi < P1_MAX_GLYPHS; gi++) {
+          if (gi < gLen) {
+            if (p1GlyphCtx[gi] && p1GlyphImg[gi] && p1GlyphFb[gi]) {
+              p1GlyphFb[gi].set(sp1.glyphs[sp1.letters[gi].glyphIdx]);
+              p1GlyphCtx[gi].putImageData(p1GlyphImg[gi], 0, 0);
+            }
+            p1GlyphEls[gi].style.display = 'block';
+          } else if (gi < p1LastCount) {
+            p1GlyphEls[gi].style.display = 'none';
+          }
+        }
+        p1LastCount = gLen;
+      }
+      if (!p1Showing) {
+        p1Wrap.style.display = 'block';
+        p1Showing = true;
+      }
+      var opStr = sp1.opacity >= 0.996 ? '1' : sp1.opacity.toFixed(3);
+      if (opStr !== p1LastOpacity) {
+        p1LastOpacity = opStr;
+        p1Wrap.style.opacity = opStr;
+      }
+      if (sp1.moving || p1NeedReposition || sw1 !== p1LastSw || sh1 !== p1LastSh) {
+        p1LastSw = sw1;
+        p1LastSh = sh1;
+        p1NeedReposition = false;
+        for (var li = 0; li < sp1.count; li++) {
+          var lx = ((sp1.posX[li] * sw1) / 704).toFixed(2);
+          var ly = ((sp1.posY[li] * clipH) / 136).toFixed(2);
+          var gtf = 'translate3d(' + lx + 'px,' + ly + 'px,0)';
+          p1GlyphEls[li].style.webkitTransform = gtf;
+          p1GlyphEls[li].style.transform = gtf;
+        }
+      }
+    }
+
     function updateHardwareSprite(alpha) {
+      updatePart1Sprites(alpha);
       if (!hwSpriteActive || !sprCanvas || !sprFb32) return;
       var sp = engine.getHardwareSprite(alpha || 0);
       if (!sp) {
