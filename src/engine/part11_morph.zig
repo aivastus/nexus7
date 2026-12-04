@@ -227,6 +227,7 @@ pub const Part11Morph = struct {
     sphere_droll: i32 = 0, // `$e46`
     sphere_y_off: u32 = 0,
     sphere_y_per: u32 = 112,
+    sphere_dropped_off: bool = false,
     sphere_spin_idx: usize = 0,
 
     // Exact 104x104 Q8.8 (u, v) sphere UV table from `10d @ 0xd518..0xf758` + 90-deg rotated texture (`0x0692`)
@@ -350,6 +351,7 @@ pub const Part11Morph = struct {
         self.sphere_droll = 0;
         self.sphere_y_off = 0;
         self.sphere_y_per = 112;
+        self.sphere_dropped_off = false;
         self.sphere_spin_idx = 0;
         self.pend_roll = 0;
         self.pend_su = 0;
@@ -1042,22 +1044,31 @@ pub const Part11Morph = struct {
             }
         }
         var cy_off_raw: i32 = (y_sq >> 2) - 32;
-        if (cy_off_raw == 0xA4) {
-            // Exact 18-entry 3-word floor-impact spin table from `10d @ 0x0e4c`: (du, dv, d_roll)
-            const SPIN_TBL = [_][3]i32{
-                .{ 5, -3, 0 },   .{ 5, -6, 1 },  .{ 5, -6, 1 },  .{ 10, 3, 1 },
-                .{ 10, 3, 1 },   .{ 10, 3, 1 },  .{ 8, 6, -1 },  .{ 8, 6, -1 },
-                .{ -4, 2, -1 },  .{ -5, -3, 1 }, .{ 5, -5, 1 },  .{ 5, -9, -1 },
-                .{ 3, 4, -1 },   .{ -3, 4, 0 },  .{ -8, -6, -1 }, .{ -6, 4, 1 },
-                .{ 5, 11, -1 },  .{ 6, -7, 1 },
-            };
-            const sp = SPIN_TBL[self.sphere_spin_idx % SPIN_TBL.len];
-            self.sphere_du = sp[0];
-            self.sphere_dv = sp[1];
-            self.sphere_droll = sp[2];
-            self.sphere_spin_idx += 1;
+        if (self.sphere_dropped_off) {
+            cy_off_raw = 0x102;
+        } else {
+            if (cy_off_raw == 0xA4) {
+                // Exact 18-entry 3-word floor-impact spin table from `10d @ 0x0e4c`: (du, dv, d_roll)
+                const SPIN_TBL = [_][3]i32{
+                    .{ 5, -3, 0 },   .{ 5, -6, 1 },  .{ 5, -6, 1 },  .{ 10, 3, 1 },
+                    .{ 10, 3, 1 },   .{ 10, 3, 1 },  .{ 8, 6, -1 },  .{ 8, 6, -1 },
+                    .{ -4, 2, -1 },  .{ -5, -3, 1 }, .{ 5, -5, 1 },  .{ 5, -9, -1 },
+                    .{ 3, 4, -1 },   .{ -3, 4, 0 },  .{ -8, -6, -1 }, .{ -6, 4, 1 },
+                    .{ 5, 11, -1 },  .{ 6, -7, 1 },
+                };
+                const sp = SPIN_TBL[self.sphere_spin_idx % SPIN_TBL.len];
+                self.sphere_du = sp[0];
+                self.sphere_dv = sp[1];
+                self.sphere_droll = sp[2];
+                self.sphere_spin_idx += 1;
+            }
+            if (cy_off_raw >= 0x102) {
+                cy_off_raw = 0x102;
+                if (d5 >= 0x428 and self.sphere_y_per == 112) {
+                    self.sphere_dropped_off = true;
+                }
+            }
         }
-        if (cy_off_raw > 0x102) cy_off_raw = 0x102;
 
         // Exact `10d @ 0x009a..0x01d0` VBL IRQ updates (run every 50 Hz VBL):
         const roll_vbl: i32 = self.sphere_roll & 0x7F;
