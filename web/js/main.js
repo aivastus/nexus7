@@ -1592,7 +1592,7 @@ export function bootNexus7Demo(options) {
       return true;
     }
 
-    function renderLoop() {
+    function renderLoop(rafTs) {
       rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
 
@@ -1656,8 +1656,8 @@ export function bootNexus7Demo(options) {
         }
       }
 
-      // Flush hardware-clock-locked VBLs via PLL-smoothed AudioContext clock
-      audio.pollVbls();
+      // Flush hardware-clock-locked VBLs via PLL-smoothed AudioContext clock synced to rAF VSync
+      audio.pollVbls(rafTs);
 
       if (vblQueue.length > 32) {
         vblQueue.splice(0, vblQueue.length - 8);

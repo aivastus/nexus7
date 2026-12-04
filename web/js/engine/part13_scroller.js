@@ -72,14 +72,15 @@ function charToGlyph(ch) {
   return -1;
 }
 
-function cloneContours(srcContours, numContours) {
+function cloneContours(srcContours, numContours, useFloat) {
   const out = new Array(numContours);
+  const Ctor = useFloat ? Float64Array : Int32Array;
   for (let i = 0; i < numContours; i++) {
     const c = srcContours[i];
     out[i] = {
-      z: new Int32Array(c.z),
-      x: new Int32Array(c.x),
-      y: new Int32Array(c.y),
+      z: new Ctor(c.z),
+      x: new Ctor(c.x),
+      y: new Ctor(c.y),
       count: c.count,
     };
   }
@@ -218,6 +219,10 @@ export class Part13Scroller {
     this.wideDirty = true;
     this.glActive = false;
     this.prevFrameIdx = 2;
+    this._stepVelX = this.velX;
+    this._stepVelY = this.velY;
+    this._stepVelZ = this.velZ;
+    this._stepSpeed = 1;
     this.glWallVerts = new Float32Array(2048 * 6 * 4);
     this.glFanVerts = new Float32Array(2048 * 4);
     this.glFanStarts = new Int32Array(256);
@@ -365,7 +370,7 @@ export class Part13Scroller {
     this.prevFrameIdx = 2;
     this.slots = [];
     for (let si = 0; si < MAX_SLOTS; si++) {
-      this.slots.push({ contours: [], numContours: 0, timer: 0 });
+      this.slots.push({ contours: [], numContours: 0, timer: 0, spawnedNext: false });
     }
     this.head = 0;
     this.tail = 1;
@@ -373,6 +378,10 @@ export class Part13Scroller {
     this.slots[0].timer = 1;
     this.textPos = 0;
     this.finished = false;
+    this._stepVelX = this.velX;
+    this._stepVelY = this.velY;
+    this._stepVelZ = this.velZ;
+    this._stepSpeed = 1;
     this.mask.fill(0);
     this.fb96.fill(0);
     if (this.wideMask) this.wideMask.fill(0);
@@ -486,11 +495,22 @@ export class Part13Scroller {
     this.prevFrameIdx = this.frameIdx;
     this.frameIdx = (this.frameIdx + 1) & (NUM_FRAMES - 1);
 
-    // 2. Step all active 3D characters & spawn/retire
+    // 2. Step all active 3D characters & spawn/retire (width-compensated scroll speed in widescreen
+    //    so longer diagonal travel finishes clearing the screen cleanly before Flying 3D Triangle)
     const activeWideW = this.wideLoW > 320 ? this.wideLoW : (this.wideEnabled ? 424 : 0);
-    const extraHalf = activeWideW > 320 ? ((activeWideW - 320) >>> 1) : 0;
-    const spawnBack = extraHalf > 0 ? Math.ceil(extraHalf * 0.36) : 0;
-    const retireTimer = extraHalf > 0 ? -(65 + spawnBack + Math.ceil(extraHalf * 0.28)) : -65;
+    const extraHalf = activeWideW > 320 ? (activeWideW - 320) * 0.5 : 0;
+    const spawnBackDist = extraHalf > 0 ? Math.ceil(extraHalf * 0.25 + extraHalf * extraHalf * 0.00055) : 0;
+    const leftExtraDist = extraHalf > 0 ? Math.ceil(extraHalf * 0.14) : 0;
+    const speedScale = extraHalf > 0 ? ((1618 + spawnBackDist + leftExtraDist) / 1630) : 1.0;
+    const vx = this.velX * speedScale;
+    const vy = this.velY * speedScale;
+    const vz = this.velZ * speedScale;
+    this._stepVelX = vx;
+    this._stepVelY = vy;
+    this._stepVelZ = vz;
+    this._stepSpeed = speedScale;
+
+    const retireTimer = extraHalf > 0 ? -(65 + spawnBackDist + leftExtraDist) : -65;
 
     let slotIdx = this.head;
     while (slotIdx !== this.tail) {
@@ -498,51 +518,59 @@ export class Part13Scroller {
       for (let ci = 0; ci < slot.numContours; ci++) {
         const c = slot.contours[ci];
         for (let pi = 0; pi < c.count; pi++) {
-          c.z[pi] += this.velZ;
-          c.x[pi] += this.velX;
-          c.y[pi] += this.velY;
+          c.z[pi] += vz;
+          c.x[pi] += vx;
+          c.y[pi] += vy;
         }
       }
 
-      slot.timer--;
-      if (slot.timer === 0) {
-        const nextSlot = this.tail;
-        if (this.textPos < this.scrolltext.length) {
-          const ch = this.scrolltext[this.textPos++];
-          const gi = charToGlyph(ch);
-          if (gi >= 0) {
-            const g = this.glyphs[gi];
-            const contours = cloneContours(g.contours, g.numContours);
-            if (spawnBack > 0) {
-              const bx = this.velX * spawnBack;
-              const by = this.velY * spawnBack;
-              const bz = this.velZ * spawnBack;
-              for (let ci = 0; ci < g.numContours; ci++) {
-                const c = contours[ci];
-                for (let pi = 0; pi < c.count; pi++) {
-                  c.x[pi] -= bx;
-                  c.y[pi] -= by;
-                  c.z[pi] -= bz;
+      slot.timer -= speedScale;
+      if (slot.timer <= 0 && !slot.spawnedNext) {
+        const carryFrac = -slot.timer;
+        slot.spawnedNext = true;
+        {
+          const nextSlot = this.tail;
+          if (this.textPos < this.scrolltext.length) {
+            const ch = this.scrolltext[this.textPos++];
+            const gi = charToGlyph(ch);
+            if (gi >= 0) {
+              const g = this.glyphs[gi];
+              const contours = cloneContours(g.contours, g.numContours, speedScale > 1.0);
+              const shiftDist = spawnBackDist - carryFrac;
+              if (shiftDist !== 0) {
+                const bx = this.velX * shiftDist;
+                const by = this.velY * shiftDist;
+                const bz = this.velZ * shiftDist;
+                for (let ci = 0; ci < g.numContours; ci++) {
+                  const c = contours[ci];
+                  for (let pi = 0; pi < c.count; pi++) {
+                    c.x[pi] -= bx;
+                    c.y[pi] -= by;
+                    c.z[pi] -= bz;
+                  }
                 }
               }
+              this.slots[nextSlot] = {
+                contours: contours,
+                numContours: g.numContours,
+                timer: g.widthVbls - carryFrac,
+                spawnedNext: false,
+              };
+            } else {
+              this.slots[nextSlot] = { contours: [], numContours: 0, timer: 11 - carryFrac, spawnedNext: false };
             }
-            this.slots[nextSlot] = {
-              contours: contours,
-              numContours: g.numContours,
-              timer: g.widthVbls,
-            };
           } else {
-            this.slots[nextSlot] = { contours: [], numContours: 0, timer: 11 };
+            this.finished = true;
+            this.textPos = 0;
+            // Clean black trailing breath after "liar!" exits off left before restarting loop
+            const gapTicks = activeWideW > 320 ? Math.round((100 + spawnBackDist + leftExtraDist) * speedScale) : 11;
+            this.slots[nextSlot] = { contours: [], numContours: 0, timer: gapTicks - carryFrac, spawnedNext: false };
           }
-        } else {
-          this.finished = true;
-          this.textPos = 0;
-          this.slots[nextSlot] = { contours: [], numContours: 0, timer: 11 };
+          this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
         }
-        this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
       }
 
-      if (slot.timer <= retireTimer) {
+      if (slot.timer <= retireTimer && slot.spawnedNext) {
         this.head = (this.head + 1) & (MAX_SLOTS - 1);
       }
 
@@ -589,9 +617,9 @@ export class Part13Scroller {
     }
 
     const back = a > 0 ? (1 - a) : 0;
-    const ox = this.velX * back;
-    const oy = this.velY * back;
-    const oz = this.velZ * back;
+    const ox = this._stepVelX * back;
+    const oy = this._stepVelY * back;
+    const oz = this._stepVelZ * back;
     const halfW = loW * 0.5;
 
     const sxArr = this._glSx;
@@ -674,9 +702,9 @@ export class Part13Scroller {
     const fxOff = this.wFxOff;
     const fyOff = this.wFyOff;
     const back = (alpha > 0 && alpha < 1 && this.vbl > 4) ? (1 - alpha) : 0;
-    const ox = back > 0 ? Math.round(this.velX * back) : 0;
-    const oy = back > 0 ? Math.round(this.velY * back) : 0;
-    const oz = back > 0 ? Math.round(this.velZ * back) : 0;
+    const ox = back > 0 ? Math.round(this._stepVelX * back) : 0;
+    const oy = back > 0 ? Math.round(this._stepVelY * back) : 0;
+    const oz = back > 0 ? Math.round(this._stepVelZ * back) : 0;
     const mask = this.wideMask;
     mask.fill(0);
     const sx = this.sxScratch;
@@ -734,9 +762,9 @@ export class Part13Scroller {
     this.dirty = false;
     // 3. Project & XOR-fill all active 3D contours onto 352×96 bitplane 5
     const back = (alpha > 0 && alpha < 1 && this.vbl > 4) ? (1 - alpha) : 0;
-    const ox = back > 0 ? Math.round(this.velX * back) : 0;
-    const oy = back > 0 ? Math.round(this.velY * back) : 0;
-    const oz = back > 0 ? Math.round(this.velZ * back) : 0;
+    const ox = back > 0 ? Math.round(this._stepVelX * back) : 0;
+    const oy = back > 0 ? Math.round(this._stepVelY * back) : 0;
+    const oz = back > 0 ? Math.round(this._stepVelZ * back) : 0;
     this.mask.fill(0);
     const sx = this.sxScratch;
     const sy = this.syScratch;

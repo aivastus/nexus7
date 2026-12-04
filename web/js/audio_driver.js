@@ -194,22 +194,22 @@ export class WebAudioDriver {
           if (self._wNextTickMs === 0) {
             self._wPllSmoothMs = pNow;
             self._wPllLastPerfMs = pNow;
-            self._wNextTickMs = pNow + 14.0;
+            self._wNextTickMs = pNow + 28.0;
           }
           for (var i = 0; i < list.length; i++) {
             self._wVblTimeline.push({ timeMs: self._wNextTickMs, sw: list[i] });
             self._wNextTickMs += 20.0;
           }
-          var targetEnd = pNow + 14.0 + list.length * 20.0;
-          var drift = (pNow + 14.0) - (self._wNextTickMs - list.length * 20.0);
+          var drift = (pNow + 28.0) - (self._wNextTickMs - 20.0);
           if (drift > 90 || drift < -90) {
             // Re-anchor cleanly only after major tab suspension / OS audio reset
-            var base = pNow + 14.0;
+            var base = pNow + 28.0;
             var rem = self._wVblTimeline.length;
+            var firstMs = base - (rem > 0 ? (rem - 1) * 20.0 : 0);
             for (var k = 0; k < rem; k++) {
-              self._wVblTimeline[k].timeMs = base + k * 20.0;
+              self._wVblTimeline[k].timeMs = firstMs + k * 20.0;
             }
-            self._wNextTickMs = base + rem * 20.0;
+            self._wNextTickMs = firstMs + rem * 20.0;
             self._wPllSmoothMs = pNow;
           } else {
             self._wNextTickMs += drift * 0.02;
@@ -414,21 +414,27 @@ export class WebAudioDriver {
    * phase-locked to `AudioContext.currentTime`), eliminating sawtooth ALSA quantum jitter on
    * Smart TVs (e.g. 42.67 ms steps at 60 Hz) while staying sample-locked across the full demo.
    */
-  pollVbls() {
+  pollVbls(frameNowMs) {
     if (!this.ctx || this.paused) return;
+    var realNow = perfNowMs();
+    // Lock frame intervals to the hardware compositor VSync timestamp (`rafTs`) when on the
+    // `performance.now()` timebase, eliminating rAF JS wakeup jitter for glassy sub-VBL panning.
+    var pNow = (typeof frameNowMs === 'number' && frameNowMs > 0 && Math.abs(realNow - frameNowMs) < 120)
+      ? frameNowMs
+      : realNow;
     if (this.mode === 'worklet') {
       if (this._wPllSmoothMs === 0) return;
-      var wpNow = perfNowMs();
+      var wpNow = pNow < this._wPllLastPerfMs ? this._wPllLastPerfMs : pNow;
       var wDtMs = wpNow - this._wPllLastPerfMs;
       if (wDtMs < 0) wDtMs = 0;
       else if (wDtMs > 100) wDtMs = 100;
       this._wPllLastPerfMs = wpNow;
       var wSmooth = this._wPllSmoothMs + wDtMs;
       var lead = this._wNextTickMs - wSmooth;
-      if (lead > 48) {
-        wSmooth += Math.min(1.5, (lead - 24) * 0.05);
-      } else if (lead < 2 && this._wVblTimeline.length === 0) {
-        wSmooth = Math.max(this._wPllSmoothMs, this._wNextTickMs - 2);
+      if (lead > 64) {
+        wSmooth += Math.min(0.6, (lead - 44) * 0.03);
+      } else if (lead < 4 && this._wVblTimeline.length === 0) {
+        wSmooth = Math.max(this._wPllSmoothMs, this._wNextTickMs - 4);
       }
       this._wPllSmoothMs = wSmooth;
 
@@ -450,7 +456,7 @@ export class WebAudioDriver {
     }
     if (this.mode !== 'buffer') return;
     var rawNow = this.ctx.currentTime;
-    var pNow = perfNowMs();
+    if (pNow < this._pllLastPerfMs) pNow = this._pllLastPerfMs;
     var stepped = rawNow !== this._lastRawCtxTime;
     if (stepped) {
       this._lastRawCtxTime = rawNow;
