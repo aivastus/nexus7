@@ -502,6 +502,11 @@ export class DemoEngine {
     this.part4.warmup();
   }
 
+  /** Pre-warms one slice (`0..16`) of Part 01 Opening Credits during the pre-playback hold. */
+  warmupPart1Slice(sliceIdx, width, height, scratchFb) {
+    return this.part1.warmupSlice(sliceIdx, width, height, scratchFb);
+  }
+
   /** Secretly updates the End Screen footer year in Roman numerals without interrupting playback. */
   setEndScreenEasterEggYear(year) {
     this.part14.setEasterEggYear(year);

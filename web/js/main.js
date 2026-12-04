@@ -1318,8 +1318,9 @@ export function bootNexus7Demo(options) {
       requestWakeLock();
 
       var wideWarmStarted = false;
-      function startBackgroundWideWarmup() {
+      function launchPart09WideWorker(allowMainFallback) {
         if (wideWarmStarted || !widescreen || typeof engine.prepareWideStep !== 'function') return;
+        if (engine.part9 && engine.part9.wideBaseR) { wideWarmStarted = true; return; }
         wideWarmStarted = true;
 
         function startSlicedFallback() {
@@ -1335,43 +1336,117 @@ export function bootNexus7Demo(options) {
           setTimeout(tickWarm, 500);
         }
 
-        // Wait 12s into playback (past TV opening audio prefill & first Part 01 frames), then
-        // synthesize Part 09's 768×768 texture off-thread in a Worker (0 ms main-thread jank!).
-        setTimeout(function () {
-          if (!started || !widescreen || (engine.part9 && engine.part9.wideBaseR)) return;
-          if (typeof Worker === 'function' && typeof Blob === 'function' &&
-              typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' &&
-              engine.part9 && engine.part9.texRaw) {
-            try {
-              var code = buildPart09WideWorkerCode();
-              var blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-              var worker = new Worker(blobUrl);
-              worker.onmessage = function (ev) {
-                var d = ev.data;
-                if (d && d.rBuf && d.gBuf && d.bBuf && engine.part9) {
-                  engine.part9.setWideTexBuffers(d.rBuf, d.gBuf, d.bBuf);
-                }
-                try { URL.revokeObjectURL(blobUrl); } catch (_) {}
-                worker.terminate();
-              };
-              worker.onerror = function () {
-                try { URL.revokeObjectURL(blobUrl); } catch (_) {}
-                worker.terminate();
-                startSlicedFallback();
-              };
-              var copyBuf = new Uint8Array(engine.part9.texRaw).buffer;
-              worker.postMessage(copyBuf, [copyBuf]);
-              return;
-            } catch (_) {}
+        if (typeof Worker === 'function' && typeof Blob === 'function' &&
+            typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' &&
+            engine.part9 && engine.part9.texRaw) {
+          try {
+            var code = buildPart09WideWorkerCode();
+            var blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+            var worker = new Worker(blobUrl);
+            worker.onmessage = function (ev) {
+              var d = ev.data;
+              if (d && d.rBuf && d.gBuf && d.bBuf && engine.part9) {
+                engine.part9.setWideTexBuffers(d.rBuf, d.gBuf, d.bBuf);
+              }
+              try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+              worker.terminate();
+            };
+            worker.onerror = function () {
+              try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+              worker.terminate();
+              if (allowMainFallback) startSlicedFallback();
+            };
+            var copyBuf = new Uint8Array(engine.part9.texRaw).buffer;
+            worker.postMessage(copyBuf, [copyBuf]);
+            return;
+          } catch (_) {}
+        }
+        if (allowMainFallback) startSlicedFallback();
+      }
+
+      var p1WarmDone = false;
+      var p1WarmSlice = 0;
+      var warmScratchFb = null;
+      var warmScratchW = 0;
+
+      function runNextPart1WarmSlice() {
+        syncRenderWidthForStage();
+        if (!warmScratchFb || warmScratchW !== renderW) {
+          warmScratchW = renderW;
+          warmScratchFb = new Uint32Array(renderW * renderH);
+        }
+        var done = engine.warmupPart1Slice(p1WarmSlice, renderW, renderH, warmScratchFb);
+        p1WarmSlice++;
+        if (done || p1WarmSlice > 16) p1WarmDone = true;
+      }
+
+      function schedulePrePlaybackWarmups() {
+        var firstDelay = Math.max(50, 450 - (nowMs() - t0));
+        function tickP1() {
+          if (started || p1WarmDone) {
+            if (!started) scheduleHeavyWaitWarmups();
+            return;
           }
-          startSlicedFallback();
+          if ((nowMs() - t0) >= START_PAUSE_MS - 180) return;
+          runNextPart1WarmSlice();
+          if (p1WarmDone) {
+            scheduleHeavyWaitWarmups();
+          } else {
+            setTimeout(tickP1, 50);
+          }
+        }
+        function scheduleHeavyWaitWarmups() {
+          function ifRoom(minRemainMs, fn) {
+            if (!started && (START_PAUSE_MS - (nowMs() - t0)) > minRemainMs) fn();
+          }
+          setTimeout(function () {
+            ifRoom(600, function () { engine.preparePart4(); });
+          }, 150);
+          if (widescreen && typeof engine.prepareWideStep === 'function') {
+            setTimeout(function () {
+              ifRoom(550, function () { engine.prepareWideStep(1); });
+            }, 450);
+            setTimeout(function () {
+              ifRoom(500, function () { engine.prepareWideStep(2); });
+            }, 750);
+            setTimeout(function () {
+              ifRoom(450, function () { engine.prepareWideStep(3); });
+            }, 1050);
+            setTimeout(function () {
+              if (!started && (START_PAUSE_MS - (nowMs() - t0)) > 350) {
+                launchPart09WideWorker(false);
+              }
+            }, 1350);
+          }
+          // Pre-warm GPU texture upload / compositor path while still holding black screen
+          var gpuWarmDelay = Math.max(50, (START_PAUSE_MS - 350) - (nowMs() - t0));
+          setTimeout(function () {
+            if (!started) {
+              fb32.fill(BLACK_PIXEL);
+              presentFrame();
+            }
+          }, gpuWarmDelay);
+        }
+        setTimeout(tickP1, firstDelay);
+      }
+
+      function startBackgroundWideWarmup() {
+        // Only spawns Part 09 Worker/fallback at +12s if it didn't already run during the 5s wait
+        setTimeout(function () {
+          if (!started) return;
+          launchPart09WideWorker(true);
         }, 12000);
       }
 
       audioInitPromise.then(function () {
         requestWakeLock();
+        schedulePrePlaybackWarmups();
         var waitMs = Math.max(0, START_PAUSE_MS - (nowMs() - t0));
         setTimeout(function () {
+          while (!p1WarmDone && p1WarmSlice <= 16) {
+            runNextPart1WarmSlice();
+          }
+          warmScratchFb = null;
           vblQueue.length = 0;
           if (audio.mode === 'worklet') {
             audio.setPaused(false);

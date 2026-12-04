@@ -148,6 +148,8 @@ export class Part01Intro {
     this.textDirtyMaxX = -1;
     this.palette64 = new Uint32Array(64);
     this.lineRgb = new Uint32Array(SRC_W);
+    this._hasCopyWithin = typeof Uint32Array !== 'undefined' &&
+      typeof Uint32Array.prototype.copyWithin === 'function';
     // 16-frame chunky & dstW-resampled caches populated lazily on first display of each slot.
     this.chunkySlots = new Array(16);
     this.resampSlots = new Array(16);
@@ -470,6 +472,48 @@ export class Part01Intro {
   }
 
   /**
+   * Pre-warms one slice (`0..16`) of the 16-frame vortex cache and JIT loops during
+   * the pre-playback black wait so `vbl = 0..400` runs with zero cold stalls.
+   * Slices `0..15` unpack/resample one frame each; slice `16` JIT-warms both text
+   * and non-text render paths into `scratchFb` then resets back to clean `vbl = 0`.
+   * @param {number} sliceIdx
+   * @param {number} width
+   * @param {number} height
+   * @param {Uint32Array} scratchFb
+   * @returns {boolean} `true` when warmup is complete and `reset()` has run.
+   */
+  warmupSlice(sliceIdx, width, height, scratchFb) {
+    if (sliceIdx === 0) {
+      this.reset();
+    }
+    if (sliceIdx >= 0 && sliceIdx < 16) {
+      const slot = (this.vblTick >>> 1) & 15;
+      this._getResampledSlot(slot, width);
+      this.stepVbl();
+      this.stepVbl();
+      return false;
+    }
+    if (scratchFb) {
+      this.vblTick = 0x190;
+      for (let i = 0; i < 6; i++) {
+        this._stepCredits();
+        this._updatePalettes();
+        this.render(scratchFb, width, height);
+      }
+    }
+    this.reset();
+    return true;
+  }
+
+  /** Synchronously warms all 16 vortex slots and render paths for `width x height`. */
+  warmup(width, height) {
+    const scratchFb = new Uint32Array(width * height);
+    for (let s = 0; s <= 16; s++) {
+      this.warmupSlice(s, width, height, scratchFb);
+    }
+  }
+
+  /**
    * Renders the active 704×136 cinemascope frame into an ABGR32 framebuffer.
    * @param {Uint32Array} outFb
    * @param {number} width
@@ -512,7 +556,11 @@ export class Part01Intro {
 
       // Skip re-decoding the same bitplane scanline when vertical scaling repeats `sy`!
       if (sy === cachedSy) {
-        outFb.set(outFb.subarray(dstBase - width, dstBase), dstBase);
+        if (this._hasCopyWithin) {
+          outFb.copyWithin(dstBase, dstBase - width, dstBase);
+        } else {
+          outFb.set(outFb.subarray(dstBase - width, dstBase), dstBase);
+        }
         continue;
       }
       cachedSy = sy;
