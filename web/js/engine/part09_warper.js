@@ -616,10 +616,10 @@ export class Part09Warper {
       }
 
       // Stamp `"MOTION BLUR"` HIRES sprite cleanly in the bottom-left corner
-      // (`hx = sprHx - 52` in >320 widescreen; original `sprHx` = 84 in 4:3!)
+      // (`hx = sprHx - 52` -> rests at `32`, aligned with `"PLASMA ZOOM"`, whenever edge-to-edge!)
       if (this.sprVisible && !this.suppressSprite) {
         const spr = this.spriteData;
-        const sprHx = this._interpSprHx(alpha) - (isWideMode ? 52 : 0);
+        const sprHx = this._interpSprHx(alpha) - 52;
         if (sprHx < hiresW && sprHx + SPR_W > 0) {
           for (let sy = SPR_Y0; sy < SPR_Y0 + SPR_H; sy++) {
             const sprRow = (sy - SPR_Y0) * SPR_W;
@@ -719,7 +719,7 @@ export class Part09Warper {
   getHardwareSprite(alpha = 0) {
     if (!this.displayOn || !this.sprVisible) return null;
     const baseHx = this._interpSprHx(alpha);
-    const hx = this.wideEnabled ? (baseHx - 52) : baseHx;
+    const hx = (this.wideEnabled || this.fullWidth43) ? (baseHx - 52) : baseHx;
     const maxW = this.wideLoW > 320 ? (this.wideLoW << 1) : (this.wideEnabled ? 848 : 640);
     if (hx >= maxW || hx + SPR_W <= 0) return null;
     return {
