@@ -35,6 +35,10 @@ import { sinQ8, cosQ8, packAbgr, clamp, divTrunc, readU32LE } from './fixed.js';
 
 export const SRC_W = 320;
 export const SRC_H = 256;
+const WIDE_LO_W = 424; // 52 left + 320 center + 52 right (exact PAL 16:9 LoRes)
+const WIDE_HIRES_W = 848;
+const WIDE_PAD_LO = 52;
+const WIDE_DSTRIDE = WIDE_LO_W + 1;
 
 const INIT_CX = 100;
 const INIT_CY = 128;
@@ -78,6 +82,9 @@ export class Part07Beams {
     this.portalMask = new Uint8Array(SRC_W * SRC_H);
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.livePal64 = new Uint32Array(64);
+    this.wingPal4 = new Uint32Array(4); // Wing beam palette (bc=0 pure black -> #FFFFFF on glare; bc=1..3 beam glow)
+    this.wideBeamDelta = null;
+    this.wideCanvas = null;
     this.emittersRot = [];
     for (let ei = 0; ei < 6; ei++) {
       this.emittersRot.push({ x: 0, y: 0, z: 1 });
@@ -194,9 +201,25 @@ export class Part07Beams {
       const b = clamp(255 + divTrunc((cb - 255) * d0, 10), 0, 255);
       live[i] = packAbgr(r, g, b);
     }
+
+    // 16:9 side-wing palette: bc=0 is pure black (`#000000`) when idle and blooms to `#FFFFFF`
+    // in exact lockstep with camera glare `d0`; bc=1..3 match the glowing beam tiers `live[2, 4, 6]`!
+    const w0 = clamp(255 + divTrunc(-255 * d0, 10), 0, 255);
+    this.wingPal4[0] = packAbgr(w0, w0, w0);
+    this.wingPal4[1] = live[2];
+    this.wingPal4[2] = live[4];
+    this.wingPal4[3] = live[6];
   }
 
   render(outFb, width, height) {
+    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
+    // Keeps `part04_bg.bin` respectfully centered in 4:3 while casting all 6 volumetric
+    // searchlight cones and full-screen camera-glare flashes all the way across 16:9!
+    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
+      this._renderWide(outFb, width);
+      return;
+    }
+
     // Note: `beamDelta` and `portalMask` are cleared on-the-fly during Step 3!
     const cxB = this.drawCx;
     const cyB = this.drawCy;
@@ -436,6 +459,230 @@ export class Part07Beams {
       const dRow = y * dStride;
       beamDelta[dRow + ix0]++;
       beamDelta[dRow + ix1 + 1]--;
+    }
+  }
+
+  _fillBeamTriW(beamDelta, dStride, maxW, x0, y0, x1, y1, x2, y2) {
+    let t;
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+
+    const totalH = y2 - y0;
+    if (totalH < 0.5) return;
+
+    const iyStart = Math.max(0, Math.ceil(y0));
+    const iyEnd = Math.min(SRC_H - 1, Math.floor(y2));
+    if (iyStart > iyEnd) return;
+
+    for (let y = iyStart; y <= iyEnd; y++) {
+      const xa = x0 + (x2 - x0) * ((y - y0) / totalH);
+      let xb;
+      if (y < y1 && (y1 - y0) >= 0.5) {
+        xb = x0 + (x1 - x0) * ((y - y0) / (y1 - y0));
+      } else if ((y2 - y1) >= 0.5) {
+        xb = x1 + (x2 - x1) * ((y - y1) / (y2 - y1));
+      } else {
+        xb = x1;
+      }
+      const ix0 = Math.max(0, Math.ceil(xa < xb ? xa : xb));
+      const ix1 = Math.min(maxW - 1, Math.floor(xa > xb ? xa : xb));
+      if (ix0 > ix1) continue;
+
+      const dRow = y * dStride;
+      beamDelta[dRow + ix0]++;
+      beamDelta[dRow + ix1 + 1]--;
+    }
+  }
+
+  _renderWide(outFb, width) {
+    if (!this.wideBeamDelta) {
+      this.wideBeamDelta = new Int8Array(SRC_H * WIDE_DSTRIDE);
+      this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+    }
+    const wDelta = this.wideBeamDelta;
+    const cxB = this.drawCx;
+    const cyB = this.drawCy;
+    const scB = this.drawScale;
+    const sphR = (160 * scB) >> 8;
+    const sphR2 = sphR * sphR;
+
+    // 1. Cast all 6 volumetric searchlight cones across full 424-wide 16:9 canvas
+    for (let i = 0; i < 6; i++) {
+      const e = this.emittersRot[i];
+      const dxF = (e.x * scB) >> 8;
+      const dyF = (e.y * scB) >> 8;
+      const lenXy = Math.sqrt(dxF * dxF + dyF * dyF);
+      if (lenXy < 2.0) continue;
+
+      const px = cxB + dxF;
+      const py = cyB + dyF;
+      const rPortal = (180.0 * scB) / (e.z + 800);
+
+      const ux = dxF / lenXy;
+      const uy = dyF / lenXy;
+      const tx = -uy * rPortal;
+      const ty = ux * rPortal;
+
+      const bx0 = px + tx, by0 = py + ty;
+      const bx1 = px - tx, by1 = py - ty;
+
+      const q0x = bx0 + dxF, q0y = by0 + dyF;
+      const q1x = bx1 + dxF, q1y = by1 + dyF;
+      const flare = 138.0 / 128.0;
+      const q0xW = q1x + (q0x - q1x) * flare;
+      const q0yW = q1y + (q0y - q1y) * flare;
+      const q1xW = q0x + (q1x - q0x) * flare;
+      const q1yW = q0y + (q1y - q0y) * flare;
+
+      const r0x = q0xW - bx0, r0y = q0yW - by0;
+      const r0Len = Math.max(1.0, Math.sqrt(r0x * r0x + r0y * r0y));
+      const r1x = q1xW - bx1, r1y = q1yW - by1;
+      const r1Len = Math.max(1.0, Math.sqrt(r1x * r1x + r1y * r1y));
+
+      const farDist = 560.0;
+      const fx0 = bx0 + (r0x / r0Len) * farDist;
+      const fy0 = by0 + (r0y / r0Len) * farDist;
+      const fx1 = bx1 + (r1x / r1Len) * farDist;
+      const fy1 = by1 + (r1y / r1Len) * farDist;
+
+      this._fillBeamTriW(wDelta, WIDE_DSTRIDE, WIDE_LO_W, bx0 + WIDE_PAD_LO, by0, bx1 + WIDE_PAD_LO, by1, fx1 + WIDE_PAD_LO, fy1);
+      this._fillBeamTriW(wDelta, WIDE_DSTRIDE, WIDE_LO_W, bx0 + WIDE_PAD_LO, by0, fx1 + WIDE_PAD_LO, fy1, fx0 + WIDE_PAD_LO, fy0);
+    }
+
+    // 2. Front-facing glowing portal ellipses (always inside centered 320×256 sphere area)
+    const portalMask = this.portalMask;
+    for (let i = 0; i < 6; i++) {
+      const e = this.emittersRot[i];
+      if (e.z >= 0) continue;
+      const dxF = (e.x * scB) >> 8;
+      const dyF = (e.y * scB) >> 8;
+      const px = cxB + dxF;
+      const py = cyB + dyF;
+      const rMaj = (180.0 * scB) / (e.z + 800);
+      const cosTilt = Math.max(0.12, -e.z / 150.0);
+      const rMin = rMaj * cosTilt;
+
+      const lenXy = Math.sqrt(dxF * dxF + dyF * dyF);
+      const ux = lenXy > 0.001 ? dxF / lenXy : 1.0;
+      const uy = lenXy > 0.001 ? dyF / lenXy : 0.0;
+
+      const bound = Math.ceil(rMaj) + 1;
+      const ix0 = Math.max(0, Math.floor(px) - bound);
+      const ix1 = Math.min(SRC_W - 1, Math.ceil(px) + bound);
+      const iy0 = Math.max(0, Math.floor(py) - bound);
+      const iy1 = Math.min(SRC_H - 1, Math.ceil(py) + bound);
+
+      const invMaj2 = 1.0 / (rMaj * rMaj);
+      const invMin2 = 1.0 / (rMin * rMin);
+      const qA = ux * ux * invMin2 + uy * uy * invMaj2;
+      const qBk = 2.0 * ux * uy * (invMin2 - invMaj2);
+      const qCk = uy * uy * invMin2 + ux * ux * invMaj2;
+      const inv2A = 0.5 / qA;
+
+      for (let y = iy0; y <= iy1; y++) {
+        const ry = y - py;
+        const qB = qBk * ry;
+        const qC = qCk * ry * ry - 1.0;
+        const disc = qB * qB - 4.0 * qA * qC;
+        if (disc < 0) continue;
+        const sd = Math.sqrt(disc);
+        let x0 = Math.ceil(px + (-qB - sd) * inv2A);
+        let x1 = Math.floor(px + (-qB + sd) * inv2A);
+        if (x0 < ix0) x0 = ix0;
+        if (x1 > ix1) x1 = ix1;
+        while (x0 > ix0) {
+          const rx = (x0 - 1) - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) x0--; else break;
+        }
+        while (x0 <= x1) {
+          const rx = x0 - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) break; else x0++;
+        }
+        while (x1 < ix1) {
+          const rx = (x1 + 1) - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) x1++; else break;
+        }
+        while (x1 >= x0) {
+          const rx = x1 - px;
+          const al = rx * ux + ry * uy;
+          const pe = -rx * uy + ry * ux;
+          if (al * al * invMin2 + pe * pe * invMaj2 <= 1.0) break; else x1--;
+        }
+        if (x0 <= x1) {
+          const rowBase = y * SRC_W;
+          portalMask.fill(1, rowBase + x0, rowBase + x1 + 1);
+        }
+      }
+    }
+
+    // 3. Compose full 424×256 (or direct 848×256 HIRES) + clear `wDelta` & `portalMask` on the fly
+    const bgShifted = this.bgShifted;
+    const pal64 = this.livePal64;
+    const wPal = this.wingPal4;
+    const hires = width === WIDE_HIRES_W;
+
+    for (let y = 0; y < SRC_H; y++) {
+      const dy = y - cyB;
+      const rem = sphR2 - dy * dy;
+      const rowBase = y * SRC_W;
+      const dRow = y * WIDE_DSTRIDE;
+      const dstBase = y * width;
+      let bc = 0;
+
+      // Left wing (`wx = 0..51`): pure black (blooming white on glare) + extended searchlight beams!
+      for (let wx = 0; wx < WIDE_PAD_LO; wx++) {
+        const d = wDelta[dRow + wx];
+        if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+        const c = wPal[bc < 3 ? bc : 3];
+        if (hires) {
+          const o = dstBase + (wx << 1);
+          outFb[o] = c; outFb[o + 1] = c;
+        } else {
+          outFb[dstBase + wx] = c;
+        }
+      }
+
+      // Center 320px (`wx = 52..371`, `x = 0..319`): 100% bit-exact original Amiga composition!
+      const half = rem >= 0 ? Math.floor(Math.sqrt(rem)) : -1;
+      const sx0 = rem >= 0 ? (cxB - half > 0 ? cxB - half : 0) : 320;
+      const sx1 = rem >= 0 ? (cxB + half < SRC_W - 1 ? cxB + half : SRC_W - 1) : -1;
+      for (let x = 0; x < SRC_W; x++) {
+        const wx = WIDE_PAD_LO + x;
+        const d = wDelta[dRow + wx];
+        if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+        const idx = rowBase + x;
+        const p = portalMask[idx];
+        if (p !== 0) portalMask[idx] = 0;
+        const sphBit = (x >= sx0 && x <= sx1) ? 8 : 0;
+        const c = pal64[bgShifted[idx] | sphBit | ((bc < 3 ? bc : 3) << 1) | p];
+        if (hires) {
+          const o = dstBase + (wx << 1);
+          outFb[o] = c; outFb[o + 1] = c;
+        } else {
+          outFb[dstBase + wx] = c;
+        }
+      }
+
+      // Right wing (`wx = 372..423`): pure black (blooming white on glare) + extended searchlight beams!
+      for (let wx = WIDE_PAD_LO + SRC_W; wx < WIDE_LO_W; wx++) {
+        const d = wDelta[dRow + wx];
+        if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+        const c = wPal[bc < 3 ? bc : 3];
+        if (hires) {
+          const o = dstBase + (wx << 1);
+          outFb[o] = c; outFb[o + 1] = c;
+        } else {
+          outFb[dstBase + wx] = c;
+        }
+      }
+      wDelta[dRow + WIDE_LO_W] = 0;
     }
   }
 }

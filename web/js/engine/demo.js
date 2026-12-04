@@ -322,6 +322,14 @@ export class DemoEngine {
       this.part3.render(outFb, width, height);
       return;
     }
+    if (this.prevStage === ActiveStage.PART6_CRACK) {
+      this.part6.render(outFb, width, height);
+      return;
+    }
+    if (this.prevStage === ActiveStage.PART7_BEAMS) {
+      this.part7.render(outFb, width, height);
+      return;
+    }
     if (this.prevStage === ActiveStage.PART9_WARPER) {
       this.part9.render(outFb, width, height);
       return;
@@ -400,6 +408,7 @@ export class DemoEngine {
   /** Enables/disables stateful 16:9 widescreen buffers (Part 9 ring + Part 12 fractal). */
   setWidescreenHint(enabled) {
     const on = !!enabled;
+    this.part6.wideEnabled = on;
     this.part9.wideEnabled = on;
     this.part12.wideEnabled = on;
   }
