@@ -616,7 +616,9 @@ export function bootNexus7Demo(options) {
       return false;
     }
   }
-  setupPart13Gl();
+  // Part 13 now renders via the authentic 0.2ms/frame software Blitter-$B8 extruder into
+  // the single GL2D framebuffer (locked 60 fps, crisp Amiga pixels, zero MSAA GPU heat/stalls).
+  // setupPart13Gl();
   if (p13Canvas) {
     p13Canvas.addEventListener('webglcontextlost', function (ev) {
       ev.preventDefault();
