@@ -483,6 +483,13 @@ export function bootNexus7Demo(options) {
     var tvWakeActive = false;
     var webOsBridge = null;
     var tvWakeHttpUrl = options.wakeVideoUrl || (SCRIPT_DIR ? (SCRIPT_DIR + 'wake.mp4') : 'wake.mp4');
+    var prevLoopStage = '';
+    var endWakeDisabled = false;
+    var endScreensaverTriggered = false;
+    var endStageEnteredMs = 0;
+    var endPrevRafMs = 0;
+    var endThrottledFrames = 0;
+    var endLastUserActivityMs = nowMs();
 
     /**
      * LG OLED webOS 5.0 (`Linux; NetCast; U; Chrome/79`) Screensaver Bypass
@@ -520,9 +527,12 @@ export function bootNexus7Demo(options) {
           try {
             var parsed = JSON.parse(msg);
             if (parsed && parsed.state === 'Active') {
+              if (endWakeDisabled) {
+                activateEndYearEasterEgg();
+              }
               b.call(
                 'luna://com.webos.service.tvpower/power/responseScreenSaverRequest',
-                JSON.stringify({ clientName: 'nexus7', ack: false, timestamp: parsed.timestamp })
+                JSON.stringify({ clientName: 'nexus7', ack: !!endWakeDisabled, timestamp: parsed.timestamp })
               );
             }
           } catch (_) {}
@@ -652,7 +662,54 @@ export function bootNexus7Demo(options) {
       }
     }
 
+    function releaseWakeLock() {
+      if (wakeLock && typeof wakeLock.release === 'function') {
+        try {
+          var rp = wakeLock.release();
+          if (rp && typeof rp.catch === 'function') rp.catch(function () {});
+        } catch (_) {}
+      }
+      wakeLock = null;
+    }
+
+    function activateEndYearEasterEgg() {
+      if (!endWakeDisabled || endScreensaverTriggered) return;
+      if (engine.prevStage !== 'part14_end') return;
+      endScreensaverTriggered = true;
+      var yr = (typeof Date !== 'undefined') ? new Date().getFullYear() : 2026;
+      engine.setEndScreenEasterEggYear(yr);
+      engine.render(fb32, renderW, renderH);
+      presentFrame();
+    }
+
+    function syncStageWakePolicy(forceStageReset) {
+      var st = engine.prevStage;
+      if (!forceStageReset && st === prevLoopStage) return;
+      prevLoopStage = st;
+      if (st === 'part14_end') {
+        // End screen reached: release screensaver preventors so the TV OLED screensaver
+        // can start normally (and silently trigger the Roman-year easter egg!).
+        endWakeDisabled = true;
+        endScreensaverTriggered = false;
+        endStageEnteredMs = nowMs();
+        endPrevRafMs = endStageEnteredMs;
+        endThrottledFrames = 0;
+        releaseWakeLock();
+        setTvWakePaused(true);
+        teardownTvWakeVideo();
+      } else {
+        var wasDisabled = endWakeDisabled;
+        endWakeDisabled = false;
+        endScreensaverTriggered = false;
+        endThrottledFrames = 0;
+        if (wasDisabled && (starting || started) && !engine.paused) {
+          requestWakeLock();
+        }
+      }
+    }
+
     function requestWakeLock() {
+      if (endWakeDisabled) return;
       if (typeof navigator !== 'undefined' && navigator.wakeLock) {
         try {
           navigator.wakeLock.request('screen').then(function (wl) {
@@ -670,8 +727,24 @@ export function bootNexus7Demo(options) {
     }
 
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && (starting || started) && !engine.paused) {
+      if (document.visibilityState === 'hidden') {
+        if (endWakeDisabled && !endScreensaverTriggered && (nowMs() - endStageEnteredMs) >= 4000) {
+          activateEndYearEasterEgg();
+        }
+      } else if (document.visibilityState === 'visible' && (starting || started) && !engine.paused && !endWakeDisabled) {
         requestWakeLock();
+      }
+    });
+
+    window.addEventListener('blur', function () {
+      var tNow = nowMs();
+      if (
+        endWakeDisabled &&
+        !endScreensaverTriggered &&
+        (tNow - endStageEnteredMs) >= 12000 &&
+        (tNow - endLastUserActivityMs) >= 12000
+      ) {
+        activateEndYearEasterEgg();
       }
     });
 
@@ -694,9 +767,11 @@ export function bootNexus7Demo(options) {
     }
 
     window.addEventListener('mousemove', function () {
+      endLastUserActivityMs = nowMs();
       if (starting || started) showCursorBriefly();
     });
     window.addEventListener('mousedown', function () {
+      endLastUserActivityMs = nowMs();
       if ((starting || started) && !hudVisible) hideCursorNow();
     });
 
@@ -764,6 +839,7 @@ export function bootNexus7Demo(options) {
       vblQueue.length = 0;
       var target = engine.jumpToStage(id);
       if (started) audio.seek(target.pos, target.row);
+      syncStageWakePolicy(true);
       engine.render(fb32, renderW, renderH);
       presentFrame();
       updateHud();
@@ -779,7 +855,7 @@ export function bootNexus7Demo(options) {
       if (!started) return;
       engine.paused = !engine.paused;
       audio.setPaused(engine.paused);
-      setTvWakePaused(engine.paused);
+      setTvWakePaused(engine.paused || endWakeDisabled);
       if (engine.paused) vblQueue.length = 0;
       updateHud();
     }
@@ -817,6 +893,26 @@ export function bootNexus7Demo(options) {
     function renderLoop() {
       rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
+
+      syncStageWakePolicy(false);
+      if (endWakeDisabled && !endScreensaverTriggered) {
+        var rNow = nowMs();
+        var rGap = endPrevRafMs ? (rNow - endPrevRafMs) : 0;
+        endPrevRafMs = rNow;
+        if ((rNow - endStageEnteredMs) >= 8000) {
+          if (rGap >= 700) {
+            endThrottledFrames++;
+            if (endThrottledFrames >= 3 || rGap >= 4000) {
+              activateEndYearEasterEgg();
+            }
+          } else {
+            endThrottledFrames = 0;
+            if ((rNow - Math.max(endStageEnteredMs, endLastUserActivityMs)) >= 135000) {
+              activateEndYearEasterEgg();
+            }
+          }
+        }
+      }
 
       // Flush hardware-clock-locked VBLs when running on AudioBuffer fallback
       audio.pollVbls();
@@ -947,6 +1043,7 @@ export function bootNexus7Demo(options) {
     });
     startBtn.addEventListener('click', function (e) { e.stopPropagation(); startDemo(); });
     document.addEventListener('touchend', function () {
+      endLastUserActivityMs = nowMs();
       if (starting || started) {
         audio.unlock();
       }
@@ -966,6 +1063,7 @@ export function bootNexus7Demo(options) {
     };
 
     window.addEventListener('keydown', function (ev) {
+      endLastUserActivityMs = nowMs();
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       var code = ev.code || '';
       var kc = ev.keyCode || 0;

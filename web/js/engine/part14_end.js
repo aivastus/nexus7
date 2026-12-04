@@ -65,6 +65,27 @@ const SRC_H = 256;
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const ALPHA = 'abcdefghijklmnopqrstuvwxyz.7';
 
+const ROMAN_TABLE = [
+  [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'],
+  [100, 'c'],  [90, 'xc'],  [50, 'l'],  [40, 'xl'],
+  [10, 'x'],   [9, 'ix'],   [5, 'v'],   [4, 'iv'],
+  [1, 'i'],
+];
+
+function toRomanLower(year) {
+  let n = Math.max(1, Math.min(3999, year | 0));
+  let out = '';
+  for (let i = 0; i < ROMAN_TABLE.length; i++) {
+    const val = ROMAN_TABLE[i][0];
+    const sym = ROMAN_TABLE[i][1];
+    while (n >= val) {
+      out += sym;
+      n -= val;
+    }
+  }
+  return out;
+}
+
 /** Exact edge selection table from `15_part @ 0x02b0..0x02df`. */
 const EDGE_TABLE = [
   0, 0, 0, 0, 1, 1, 1, 1, 3, 3, 3, 3,
@@ -397,20 +418,9 @@ export class Part14End {
 
     // 3. Stamp exact HIRES 640×256 sprite text lines
     this.textLayer = new Uint8Array(HIRES_W * SRC_H);
-    this.drawTextLine('nexus 7', 80);
-    this.drawTextLine('andromeda', 128);
-    this.drawTextLine('in mcmxciv', 152);
-    // Track which scanlines actually contain text so `render()` skips textLayer on 211/256 rows!
     this.textRowNonEmpty = new Uint8Array(SRC_H);
-    for (let sy = 0; sy < SRC_H; sy++) {
-      const hOff = sy * HIRES_W;
-      for (let hx = 0; hx < HIRES_W; hx++) {
-        if (this.textLayer[hOff + hx] !== 0) {
-          this.textRowNonEmpty[sy] = 1;
-          break;
-        }
-      }
-    }
+    this.yearLabel = 'in mcmxciv';
+    this.rebuildTextLayer(this.yearLabel);
 
     // Scanline XOR-edge differential buffer (non-destructive on render, cleared 4 bytes/op!)
     this.beamXorEdge = new Uint8Array(SRC_H * BEAM_EDGE_STRIDE);
@@ -517,6 +527,33 @@ export class Part14End {
     this.wideBeamDirty = true;
   }
 
+  /** Rebuilds HIRES sprite typography with the given footer line (e.g. `'in mmxxvi'`). */
+  rebuildTextLayer(footerLine) {
+    this.textLayer.fill(0);
+    this.textRowNonEmpty.fill(0);
+    this.yearLabel = footerLine;
+    this.drawTextLine('nexus 7', 80);
+    this.drawTextLine('andromeda', 128);
+    this.drawTextLine(footerLine, 152);
+    for (let sy = 0; sy < SRC_H; sy++) {
+      const hOff = sy * HIRES_W;
+      for (let hx = 0; hx < HIRES_W; hx++) {
+        if (this.textLayer[hOff + hx] !== 0) {
+          this.textRowNonEmpty[sy] = 1;
+          break;
+        }
+      }
+    }
+  }
+
+  /** Secretly switches `'in mcmxciv'` to `'in <roman year>'` cleanly mid-effect. */
+  setEasterEggYear(year) {
+    const label = 'in ' + toRomanLower(year || 2026);
+    if (this.yearLabel !== label) {
+      this.rebuildTextLayer(label);
+    }
+  }
+
   drawTextLine(line, baseY) {
     let totalW = 0;
     for (let i = 0; i < line.length; i++) {
@@ -559,6 +596,9 @@ export class Part14End {
   reset() {
     this.vbl = 0;
     this.starIdx = 0;
+    if (this.yearLabel !== 'in mcmxciv') {
+      this.rebuildTextLayer('in mcmxciv');
+    }
     this.beams = [];
     for (let bi = 0; bi < 15; bi++) {
       this.beams.push({ life: 0, planeBit: 1, edge: 0, t0: 0, age: 0 });

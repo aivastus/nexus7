@@ -452,6 +452,11 @@ export class DemoEngine {
     this.setWideWidth(enabled ? 424 : 0);
   }
 
+  /** Secretly updates the End Screen footer year in Roman numerals without interrupting playback. */
+  setEndScreenEasterEggYear(year) {
+    this.part14.setEasterEggYear(year);
+  }
+
   /** Returns active HIRES hardware sprite (`"MOTION BLUR"` / `"PLASMA ZOOM"`) for GPU overlay. */
   getHardwareSprite() {
     if (this.prevStage === ActiveStage.PART9_WARPER) return this.part9.getHardwareSprite();
