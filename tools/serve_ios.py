@@ -168,7 +168,7 @@ class IosDebugHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        for prefix in ("/ios", "/ipad", "/ipad5", "/lg", "/tv", "/edge", "/egde"):
+        for prefix in ("/ios", "/ipad", "/ipad5", "/lg", "/tv", "/edge", "/egde", "/fw11", "/firefox"):
             if path == prefix or path.startswith(prefix + "/"):
                 sub = path[len(prefix):].strip("/")
                 part_js = ""
@@ -197,7 +197,7 @@ def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 80
     srv = ThreadingHTTPServer(("0.0.0.0", port), IosDebugHandler)
     print(
-        f"Serving Nexus 7 work/ on http://0.0.0.0:{port} (/ , /ipad , /ipad5 , /ios , /lg , /tv , /edge , /logs , /devices) -> {LOG_DIR}",
+        f"Serving Nexus 7 work/ on http://0.0.0.0:{port} (/ , /ipad , /ipad5 , /ios , /lg , /tv , /edge , /fw11 , /logs , /devices) -> {LOG_DIR}",
         flush=True,
     )
     srv.serve_forever()
