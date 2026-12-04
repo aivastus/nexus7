@@ -127,7 +127,24 @@ export class WebAudioDriver {
       this.ctx = new AudioCtx();
       this.gainNode = this.ctx.createGain ? this.ctx.createGain() : this.ctx.createGainNode();
       this.gainNode.gain.value = this.muted ? 0.0 : 1.0;
-      this.gainNode.connect(this.ctx.destination);
+      if (typeof this.ctx.createBiquadFilter === 'function') {
+        // Authentic Amiga A1200 Paula-style analog output low-pass filter (6.8 kHz Butterworth):
+        // preserves Interphace's hi-hats & synth shimmer while rounding off harsh 1-sample
+        // digital note-retrigger "taps" on crisp iPhone/modern speakers.
+        try {
+          var lpf = this.ctx.createBiquadFilter();
+          lpf.type = 'lowpass';
+          lpf.frequency.value = 6800;
+          lpf.Q.value = 0.707;
+          this.filterNode = lpf;
+          this.gainNode.connect(lpf);
+          lpf.connect(this.ctx.destination);
+        } catch (_) {
+          this.gainNode.connect(this.ctx.destination);
+        }
+      } else {
+        this.gainNode.connect(this.ctx.destination);
+      }
     }
 
     var p = (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function')
