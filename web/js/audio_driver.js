@@ -79,6 +79,12 @@ export class WebAudioDriver {
     this._lastVblAudioTime = 0;
     this.vblAlpha = 0;
     this._wClockMs = 0;
+    this._wVblTimeline = [];
+    this._wNextTickMs = 0;
+    this._wPllSmoothMs = 0;
+    this._wPllLastPerfMs = 0;
+    this._wLastVblMs = 0;
+    this._wAlpha = 0;
   }
 
   /**
@@ -185,16 +191,28 @@ export class WebAudioDriver {
         if (msg && msg.type === 'vbls' && !self.paused) {
           var list = msg.syncWords;
           var pNow = perfNowMs();
-          if (self._wClockMs === 0) {
-            self._wClockMs = pNow;
-          } else {
-            self._wClockMs += list.length * 20.0;
-            var err = pNow - self._wClockMs;
-            if (err > 60 || err < -60) self._wClockMs = pNow;
-            else self._wClockMs += err * 0.15;
+          if (self._wNextTickMs === 0) {
+            self._wPllSmoothMs = pNow;
+            self._wPllLastPerfMs = pNow;
+            self._wNextTickMs = pNow + 14.0;
           }
           for (var i = 0; i < list.length; i++) {
-            self.onVbl(list[i]);
+            self._wVblTimeline.push({ timeMs: self._wNextTickMs, sw: list[i] });
+            self._wNextTickMs += 20.0;
+          }
+          var targetEnd = pNow + 14.0 + list.length * 20.0;
+          var drift = (pNow + 14.0) - (self._wNextTickMs - list.length * 20.0);
+          if (drift > 90 || drift < -90) {
+            // Re-anchor cleanly only after major tab suspension / OS audio reset
+            var base = pNow + 14.0;
+            var rem = self._wVblTimeline.length;
+            for (var k = 0; k < rem; k++) {
+              self._wVblTimeline[k].timeMs = base + k * 20.0;
+            }
+            self._wNextTickMs = base + rem * 20.0;
+            self._wPllSmoothMs = pNow;
+          } else {
+            self._wNextTickMs += drift * 0.02;
           }
         }
       };
@@ -263,6 +281,12 @@ export class WebAudioDriver {
     this._lastVblAudioTime = 0;
     this.vblAlpha = 0;
     this._wClockMs = 0;
+    this._wVblTimeline = [];
+    this._wNextTickMs = 0;
+    this._wPllSmoothMs = 0;
+    this._wPllLastPerfMs = 0;
+    this._wLastVblMs = 0;
+    this._wAlpha = 0;
   }
 
   _initBufferScheduler(pos, row, delaySec) {
@@ -391,7 +415,40 @@ export class WebAudioDriver {
    * Smart TVs (e.g. 42.67 ms steps at 60 Hz) while staying sample-locked across the full demo.
    */
   pollVbls() {
-    if (this.mode !== 'buffer' || !this.ctx || this.paused) return;
+    if (!this.ctx || this.paused) return;
+    if (this.mode === 'worklet') {
+      if (this._wPllSmoothMs === 0) return;
+      var wpNow = perfNowMs();
+      var wDtMs = wpNow - this._wPllLastPerfMs;
+      if (wDtMs < 0) wDtMs = 0;
+      else if (wDtMs > 100) wDtMs = 100;
+      this._wPllLastPerfMs = wpNow;
+      var wSmooth = this._wPllSmoothMs + wDtMs;
+      var lead = this._wNextTickMs - wSmooth;
+      if (lead > 48) {
+        wSmooth += Math.min(1.5, (lead - 24) * 0.05);
+      } else if (lead < 2 && this._wVblTimeline.length === 0) {
+        wSmooth = Math.max(this._wPllSmoothMs, this._wNextTickMs - 2);
+      }
+      this._wPllSmoothMs = wSmooth;
+
+      var wtl = this._wVblTimeline;
+      var wFlushed = 0;
+      while (wFlushed < wtl.length && wtl[wFlushed].timeMs <= wSmooth) {
+        this._wLastVblMs = wtl[wFlushed].timeMs;
+        this.onVbl(wtl[wFlushed].sw);
+        wFlushed++;
+      }
+      if (wFlushed > 0) wtl.splice(0, wFlushed);
+      if (this._wLastVblMs > 0) {
+        var wa = (wSmooth - this._wLastVblMs) / 20.0;
+        this._wAlpha = wa < 0 ? 0 : (wa > 0.999 ? 0.999 : wa);
+      } else {
+        this._wAlpha = 0;
+      }
+      return;
+    }
+    if (this.mode !== 'buffer') return;
     var rawNow = this.ctx.currentTime;
     var pNow = perfNowMs();
     var stepped = rawNow !== this._lastRawCtxTime;
@@ -462,9 +519,8 @@ export class WebAudioDriver {
   getVblAlpha() {
     if (this.paused) return 0;
     if (this.mode === 'buffer') return this.vblAlpha;
-    if (this.mode === 'worklet' && this._wClockMs > 0) {
-      var wa = (perfNowMs() - this._wClockMs) / 20.0;
-      return wa < 0 ? 0 : (wa > 0.999 ? 0.999 : wa);
+    if (this.mode === 'worklet') {
+      return this._wAlpha;
     }
     return 0;
   }
@@ -473,6 +529,11 @@ export class WebAudioDriver {
     if (row === undefined) row = 0;
     if (this.workletNode) {
       this._wClockMs = 0;
+      this._wVblTimeline.length = 0;
+      this._wNextTickMs = 0;
+      this._wPllSmoothMs = 0;
+      this._wLastVblMs = 0;
+      this._wAlpha = 0;
       this.workletNode.port.postMessage({ type: 'seek', pos: pos, row: row });
     } else if (this.fallbackPlayer) {
       this._workerGen++;
@@ -504,6 +565,11 @@ export class WebAudioDriver {
     this.paused = !!paused;
     if (this.workletNode) {
       this._wClockMs = 0;
+      this._wVblTimeline.length = 0;
+      this._wNextTickMs = 0;
+      this._wPllSmoothMs = 0;
+      this._wLastVblMs = 0;
+      this._wAlpha = 0;
       this.workletNode.port.postMessage({ type: 'pause', paused: this.paused });
     } else if (this.fallbackPlayer && this.ctx) {
       if (!this.paused) {
