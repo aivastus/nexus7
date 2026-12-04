@@ -200,6 +200,33 @@ def _find_matching_delim(code: str, open_pos: int, open_ch: str, close_ch: str) 
     raise RuntimeError(f"Unmatched {open_ch} at offset {open_pos}")
 
 
+def _lower_default_params(params: str, mbody: str) -> tuple[str, str]:
+    """Converts ES6 `(a, b = expr)` into ES5 `(a, b) { if (b === undefined) b = expr;`."""
+    inner = params[1:-1]
+    if "=" not in inner:
+        return params, mbody
+    raw_items = [p.strip() for p in inner.split(",")]
+    clean_params: list[str] = []
+    init_stmts: list[str] = []
+    for item in raw_items:
+        if not item:
+            continue
+        if "=" in item:
+            name, default_expr = item.split("=", 1)
+            name = name.strip()
+            default_expr = default_expr.strip()
+            clean_params.append(name)
+            init_stmts.append(f"if ({name} === undefined) {name} = {default_expr};")
+        else:
+            clean_params.append(item)
+    if not init_stmts:
+        return params, mbody
+    new_params = "(" + ", ".join(clean_params) + ")"
+    inject = " " + " ".join(init_stmts)
+    new_body = "{" + inject + mbody[1:]
+    return new_params, new_body
+
+
 def lower_es6_classes_to_es5(code: str) -> str:
     """
     Lowers flat ES6 `class Name { constructor(...) {...} method(...) {...} }`
@@ -275,6 +302,7 @@ def lower_es6_classes_to_es5(code: str) -> str:
                     raise RuntimeError(f"Expected '{{' for method {cls_name}.{mname}")
                 b_close = _find_matching_delim(code, b_open, "{", "}")
                 mbody = code[b_open : b_close + 1]
+                params, mbody = _lower_default_params(params, mbody)
 
                 # Strip 2-space class indentation from leading comments
                 lead_clean = re.sub(r"\n  ", "\n", leading)

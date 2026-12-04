@@ -699,9 +699,14 @@ export function bootNexus7Demo(options) {
     selectEl.appendChild(opt);
   }
 
+  var _n7Log = (_G && typeof _G.__n7Log === 'function') ? _G.__n7Log : function () {};
+  var _n7Err = (_G && typeof _G.__n7Err === 'function') ? _G.__n7Err : function () {};
+  _n7Log('boot-start');
   var baseUrl = options.assetsBaseUrl || '../assets/';
   return loadAllAssets(baseUrl).then(function (assets) {
+    _n7Log('assets-ok');
     var engine = new DemoEngine(assets);
+    _n7Log('engine-ok');
     if (gl && sprCanvas && sprFb32) {
       hwSpriteActive = true;
       engine.setHardwareSpriteMode(true);
@@ -722,6 +727,7 @@ export function bootNexus7Demo(options) {
     });
 
     startBtn.disabled = false;
+    _n7Log('start-enabled gl=' + (glReady ? 1 : 0) + ' p13gl=' + (p13GlReady ? 1 : 0));
 
     var reqFsFn = root.requestFullscreen || root.webkitRequestFullscreen || null;
     var isStandalonePwa = (typeof navigator !== 'undefined' && navigator.standalone === true) ||
@@ -2196,6 +2202,10 @@ export function bootNexus7Demo(options) {
     });
 
     return { engine: engine, audio: audio, jumpToStageId: jumpToStageId };
+  }, function (err) {
+    var msg = (err && err.stack) ? String(err.stack) : String(err && err.message ? err.message : err);
+    _n7Err('boot-fail: ' + msg);
+    if (typeof console !== 'undefined' && console.error) console.error('[Nexus7] Boot failed:', err);
   });
 }
 
