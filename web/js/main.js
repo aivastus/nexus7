@@ -1642,7 +1642,7 @@ export function bootNexus7Demo(options) {
       var dTxt = dbgFps + 'fps ' + (rMs >= 0 ? rMs.toFixed(1) : '0.0') + 'ms | ' +
         formatSyncWord(engine.lastSyncWord) + ' | ' + (audio.mode || 'init') +
         ' | ' + rPath + ' ' + renderW + 'x' + renderH +
-        (widescreen ? (' W:' + wideLoW) : ' 4:3');
+        (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3');
       if (dbgLastErr) dTxt += '\nERR: ' + dbgLastErr;
       debugEl.textContent = dTxt;
     }
