@@ -65,7 +65,7 @@ var INLINE_FALLBACK_CSS = [
   '  -webkit-tap-highlight-color: transparent; }',
   'body.n7-hide-cursor, body.n7-hide-cursor * { cursor: none !important; }',
   '#nexus7-root { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%;',
-  '  width: 100dvw; height: 100dvh; display: -webkit-flex; display: flex;',
+  '  display: -webkit-flex; display: flex;',
   '  -webkit-align-items: center; align-items: center; -webkit-justify-content: center;',
   '  justify-content: center; background: #000; user-select: none; -webkit-user-select: none;',
   '  touch-action: manipulation; }',
@@ -194,25 +194,43 @@ export function bootNexus7Demo(options) {
     CSS.supports('width', 'min(1px, 2px)');
   var hasCssDvh = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' &&
     CSS.supports('height', '100dvh');
+  function getRootViewportSize() {
+    var rw = (root && root.clientWidth) ? root.clientWidth : 0;
+    var rh = (root && root.clientHeight) ? root.clientHeight : 0;
+    if (!rw || !rh) {
+      rw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
+      rh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
+    }
+    return { w: rw, h: rh };
+  }
   function fitLegacyStage() {
-    if (hasCssMin || !stage) return;
-    var vw = window.innerWidth || document.documentElement.clientWidth;
-    var vh = window.innerHeight || document.documentElement.clientHeight;
+    if (!stage) return;
+    var vp = getRootViewportSize();
+    var vw = vp.w;
+    var vh = vp.h;
+    var tvWake = stage.classList.contains('n7-tv-wake');
+    if (tvWake) { vw = Math.max(1, vw - 2); vh = Math.max(1, vh - 2); }
     var ar = widescreen ? wideAr : (4 / 3);
     var w = Math.min(vw, vh * ar);
     var h = Math.min(vh, vw / ar);
-    stage.style.width = Math.floor(w) + 'px';
-    stage.style.height = Math.floor(h) + 'px';
+    if (!tvWake && widescreen && Math.abs(w - vw) < 2 && Math.abs(h - vh) < 2) {
+      stage.style.width = '100%';
+      stage.style.height = '100%';
+    } else {
+      stage.style.width = Math.floor(w) + 'px';
+      stage.style.height = Math.floor(h) + 'px';
+    }
   }
   function updateStageGeometry() {
     if (!stage) return;
     if (!widescreen) {
       stage.style.width = '';
       stage.style.height = '';
-      fitLegacyStage();
+      if (!hasCssMin) fitLegacyStage();
       return;
     }
-    if (!hasCssMin) {
+    var vp = getRootViewportSize();
+    if (!hasCssMin || (vp.w > 0 && vp.h > 0)) {
       fitLegacyStage();
       return;
     }
@@ -484,14 +502,17 @@ export function bootNexus7Demo(options) {
     //   - 16:9 LG OLED / TV (`1.78`) -> `848`
     //   - 19.5:9 iPhone 15 Pro Max (`2.17`) -> `1040` (`1040×480` fills full screen!)
     //   - 21:9 Ultrawide (`2.37`) -> `1136`
+    var iosVideo = null;
     function computeDisplayWideSpec() {
-      var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
-      var vh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
+      var vp = getRootViewportSize();
+      var vw = vp.w;
+      var vh = vp.h;
       var scrW = (typeof window.screen !== 'undefined' && window.screen.width) ? window.screen.width : vw;
       var scrH = (typeof window.screen !== 'undefined' && window.screen.height) ? window.screen.height : vh;
       var scrLong = Math.max(scrW, scrH);
       var scrShort = Math.min(scrW, scrH);
-      var ar = (hasIosVideoFs || isTouchDevice)
+      var inVideoFs = !!(iosVideo && iosVideo.webkitDisplayingFullscreen);
+      var ar = inVideoFs
         ? (scrShort > 0 ? (scrLong / scrShort) : 0)
         : (vh > 0 ? (vw / vh) : 0);
       if (ar < 1.42) return null;
@@ -514,7 +535,19 @@ export function bootNexus7Demo(options) {
     function syncAutoWidescreenOnResize() {
       var spec = computeDisplayWideSpec();
       if (!spec) {
-        if (widescreen) updateStageGeometry();
+        if (widescreen) {
+          applyAspectMode(false, undefined, undefined, engine.isHiresStage());
+          engine.setWideWidth(0);
+          if (started) {
+            syncRenderWidthForStage();
+            engine.render(fb32, renderW, renderH);
+            presentFrame();
+            updateHardwareSprite(0);
+          }
+          if (hudVisible) updateHud();
+        } else {
+          updateStageGeometry();
+        }
         return;
       }
       if (!widescreen && userToggledAspect) return;
@@ -522,6 +555,7 @@ export function bootNexus7Demo(options) {
         engine.setWideWidth(spec.hiresW >>> 1);
         applyAspectMode(true, spec.hiresW, spec.ar, engine.isHiresStage());
         if (started) {
+          syncRenderWidthForStage();
           engine.render(fb32, renderW, renderH);
           presentFrame();
           updateHardwareSprite(0);
@@ -532,13 +566,21 @@ export function bootNexus7Demo(options) {
       }
     }
     window.addEventListener('resize', syncAutoWidescreenOnResize);
-    window.addEventListener('orientationchange', syncAutoWidescreenOnResize);
+    window.addEventListener('orientationchange', function () {
+      syncAutoWidescreenOnResize();
+      setTimeout(syncAutoWidescreenOnResize, 150);
+      setTimeout(syncAutoWidescreenOnResize, 400);
+    });
+    window.addEventListener('fullscreenchange', syncAutoWidescreenOnResize);
+    window.addEventListener('webkitfullscreenchange', syncAutoWidescreenOnResize);
+    if (typeof window.visualViewport !== 'undefined' && window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncAutoWidescreenOnResize);
+    }
 
     // iPhone Safari does not expose `Element.requestFullscreen()` on `<div>`/`<canvas>`,
     // only `HTMLVideoElement.webkitEnterFullscreen()`. Pre-arm a muted offscreen mirror
     // canvas (`wideHiresW × 480` matching physical screen aspect, e.g. `1040×480` for 19.5:9
     // iPhone 15 Pro Max, or `640×480` in 4:3) + `<video>` stream when available.
-    var iosVideo = null;
     if (hasIosVideoFs) {
       try {
         var mirrorW = widescreen ? wideHiresW : CANVAS_W;
@@ -558,6 +600,8 @@ export function bootNexus7Demo(options) {
         iosVideo.setAttribute('webkit-playsinline', '');
         iosVideo.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;top:0;';
         iosVideo.srcObject = iosMirrorCanvas.captureStream(50);
+        iosVideo.addEventListener('webkitbeginfullscreen', syncAutoWidescreenOnResize);
+        iosVideo.addEventListener('webkitendfullscreen', syncAutoWidescreenOnResize);
         document.body.appendChild(iosVideo);
         var playP = iosVideo.play();
         if (playP && typeof playP.catch === 'function') playP.catch(function () {});

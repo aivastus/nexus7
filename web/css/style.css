@@ -26,8 +26,6 @@ body.n7-hide-cursor * {
   left: 0;
   width: 100%;
   height: 100%;
-  width: 100dvw;
-  height: 100dvh;
   display: -webkit-flex;
   display: flex;
   -webkit-align-items: center;
