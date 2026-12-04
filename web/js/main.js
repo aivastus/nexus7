@@ -1677,8 +1677,8 @@ export function bootNexus7Demo(options) {
       var dpr = (!tvMode && !iosMode && !lowResMode)
         ? Math.min(2, rawDpr)
         : (sw >= 960 ? 1 : Math.min(1.5, rawDpr));
-      var maxGlW = (!tvMode && !iosMode && !lowResMode) ? 3840 : 1920;
-      var maxGlH = (!tvMode && !iosMode && !lowResMode) ? 2400 : 1080;
+      var maxGlW = (!tvMode && !iosMode && !lowResMode) ? 2560 : 1920;
+      var maxGlH = (!tvMode && !iosMode && !lowResMode) ? 1600 : 1080;
       var wantW = Math.min(maxGlW, Math.max(wideHiresW || 640, Math.round(sw * dpr)));
       var wantH = Math.min(maxGlH, Math.max(256, Math.round(sh * dpr)));
       if (p13Canvas.width !== wantW || p13Canvas.height !== wantH) {
