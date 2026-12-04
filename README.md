@@ -1,6 +1,6 @@
 # Nexus 7 — Native Reverse-Engineered Zig Port
 
-A faithful, clean-room native **Zig** reverse-engineering of Andromeda's classic 1994 Amiga AGA demo ***Nexus 7*** (music by Interphace), built directly from data extracted from the original Amiga executable (`nexus7.exe`) with zero invented artwork or procedural placeholders.
+A faithful, clean-room native **Zig** reverse-engineering of Andromeda's classic 1994 Amiga AGA demo ***Nexus 7*** (music by Interphace), built directly from data extracted from the original Amiga executable (`nexus7.exe`). The core 4:3 native Zig engine (and 4:3 browser mode) uses zero invented artwork or procedural placeholders; the browser port also offers an optional widescreen mode that seamlessly extends the side margins using palette-matched procedural and AI-outpainted wings.
 
 Targets:
 - **macOS (`aarch64-macos` / `x86_64-macos`)** via SDL3 (`1024×768` window + 44.1 kHz stereo Paula ProTracker audio)
@@ -99,14 +99,14 @@ On the iPad 2 running NetBSD (`wscons` 32-bit framebuffer on `/dev/ttyE0`):
 
 ## Pure-JS Browser Port (`web/` → Single-File Bundle)
 
-A zero-dependency, pixel-exact (`0` differing pixels across all 18 stages vs Native Zig) browser port lives in `web/js/` and bundles into a single self-contained ES5 file with all 56 gzip-9 assets embedded at the top:
+A zero-dependency browser port lives in `web/js/` (pixel-exact `0` differing pixels across all 18 stages vs Native Zig in 4:3 mode, plus optional `16:10`/`16:9`/`19.5:9`/`21:9` widescreen mode with seamless extended side wings) and bundles into a single self-contained ES5 file with all 56 gzip-9 assets embedded at the top:
 
 ```bash
 python3 tools/build_web_bundle.py     # Emits work/nexus7-demo.js + work/nexus7-demo.html
 node tools/verify_web_parity.mjs      # Verifies 18/18 stages: Modular ES == Bundle == iOS 7.1.2 ES5 Sandbox == Native Zig
 ```
 
-Verified on real hardware across **Desktop**, **iPhone 15 Pro Max** (4:3 `captureStream` fullscreen), **LG CX 65" OLED TV** (webOS 5.0 Chrome 79 — zero sound drops via 2.5 s lookahead audio scheduler + 55-second fresh `uMediaServer` HTTP(S) MP4 pulse defeating the 2-minute OLED screensaver), **2011 iPad 2** (non-jailbroken iOS 7.1.2 Safari — pure ES5 + `25.6–45.7 fps` across all 18 stages), and big-endian PowerPC Canvas2D pixel packing. See [docs/WEB_PORT_HARDWARE_NOTES.md](docs/WEB_PORT_HARDWARE_NOTES.md) for the complete engineering breakdown.
+Verified on real hardware across **Desktop** (macOS, Windows 11 Edge & Firefox at locked 60 fps), **iPhone** (landscape `19.5:9` + 4:3 `captureStream` fullscreen), **iPad 5** (iPadOS 16.7 Home Screen PWA, locked 60 fps), **LG CX 65" OLED TV** (webOS 5.0 Chrome 79 — zero sound drops via lookahead audio scheduler + 55-second fresh `uMediaServer` HTTP(S) MP4 pulse defeating the 2-minute OLED screensaver), **2011 iPad 2** (non-jailbroken iOS 7.1.2 Safari — pure ES5 + `25.6–45.7 fps` across all 18 stages), and big-endian PowerPC Canvas2D pixel packing. See [docs/WEB_PORT_HARDWARE_NOTES.md](docs/WEB_PORT_HARDWARE_NOTES.md) for the complete engineering breakdown.
 
 ## Credits & License
 
