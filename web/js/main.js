@@ -1080,6 +1080,8 @@ export function bootNexus7Demo(options) {
     var endLastUserActivityWallMs = Date.now();
     var endWatchTimer = 0;
     var endLastWatchWallMs = 0;
+    var endYearBlackUntilMs = 0;
+    var endYearRevealTimer = 0;
 
     /**
      * LG OLED webOS 5.0 (`Linux; NetCast; U; Chrome/79`) Screensaver Bypass
@@ -1272,16 +1274,36 @@ export function bootNexus7Demo(options) {
       }
     }
 
+    function clearEndYearGlitch() {
+      endYearBlackUntilMs = 0;
+      if (endYearRevealTimer) {
+        clearTimeout(endYearRevealTimer);
+        endYearRevealTimer = 0;
+      }
+    }
+
     function activateEndYearEasterEgg(reason) {
       if (!endWakeDisabled || endYearActivated) return;
       if (engine.prevStage !== 'part14_end') return;
       endYearActivated = true;
       stopEndWatchTimer();
+      clearEndYearGlitch();
       var yr = (typeof Date !== 'undefined') ? new Date().getFullYear() : 2026;
       if (yr < 1995) yr = 2026;
       engine.setEndScreenEasterEggYear(yr);
-      engine.render(fb32, renderW, renderH);
+      // Draw a 300ms pure-black "glitch" while audio keeps playing seamlessly,
+      // so the viewer never sees the Roman numerals flip in place.
+      endYearBlackUntilMs = nowMs() + 300;
+      fb32.fill(BLACK_PIXEL);
       presentFrame();
+      endYearRevealTimer = setTimeout(function () {
+        endYearRevealTimer = 0;
+        endYearBlackUntilMs = 0;
+        if (engine.prevStage === 'part14_end') {
+          engine.render(fb32, renderW, renderH);
+          presentFrame();
+        }
+      }, 300);
       _n7Tel('EASTEREGG', 'year=' + yr + ' reason=' + reason +
         ' elapsed=' + Math.round((Date.now() - endStageEnteredWallMs) / 1000) + 's');
     }
@@ -1295,6 +1317,7 @@ export function bootNexus7Demo(options) {
         // screen-off can trigger naturally, switching the Roman year strictly one-way once detected.
         endWakeDisabled = true;
         endYearActivated = false;
+        clearEndYearGlitch();
         endStageEnteredWallMs = Date.now();
         endLastWatchWallMs = endStageEnteredWallMs;
         endPrevRafMs = nowMs();
@@ -1324,6 +1347,7 @@ export function bootNexus7Demo(options) {
         endYearActivated = false;
         endThrottledFrames = 0;
         stopEndWatchTimer();
+        clearEndYearGlitch();
         if (wasDisabled && (starting || started) && !engine.paused) {
           requestWakeLock();
         }
@@ -1938,7 +1962,19 @@ export function bootNexus7Demo(options) {
         hidePart13Gl();
       }
 
-      if (steps === 0 && (!interp || part1Gpu || part11Gpu)) {
+      var forceEndReveal = false;
+      if (endYearBlackUntilMs) {
+        if (nowMs() < endYearBlackUntilMs) {
+          fb32.fill(BLACK_PIXEL);
+          presentFrame();
+          tickDebugHud(0, false, steps, droppedVbls, rafGap);
+          return;
+        }
+        clearEndYearGlitch();
+        forceEndReveal = true;
+      }
+
+      if (!forceEndReveal && steps === 0 && (!interp || part1Gpu || part11Gpu)) {
         presentExistingFrame();
         if (spriteSmooth) {
           updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
