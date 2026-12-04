@@ -1405,6 +1405,9 @@ export function bootNexus7Demo(options) {
     });
 
     window.addEventListener('blur', function () {
+      if (isIosDevice() && typeof audio.setBackgroundFade === 'function') {
+        audio.setBackgroundFade(true);
+      }
       var tNow = Date.now();
       if (
         endWakeDisabled &&
@@ -1413,6 +1416,12 @@ export function bootNexus7Demo(options) {
         (tNow - endLastUserActivityWallMs) >= 12000
       ) {
         activateEndYearEasterEgg('blur');
+      }
+    });
+
+    window.addEventListener('focus', function () {
+      if (isIosDevice() && typeof audio.setBackgroundFade === 'function') {
+        audio.setBackgroundFade(false);
       }
     });
 
