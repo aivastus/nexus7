@@ -528,8 +528,9 @@ export class Part11Morph {
     const m = this.camMat;
     const cxScr = 165 + padLo + sc.dxOff;
     const cyScr = 128 + 32 + sc.dyOff;
+    const self = this;
 
-    const projectRawVert = (rawX, rawY, rawZ, tx, ty, tz) => {
+    function projectRawVert(rawX, rawY, rawZ, tx, ty, tz) {
       const x0 = ((rawX * 0x164) >> 8) + tx;
       const y0 = ((rawY * 0x164) >> 8) + 0x46 + ty;
       const z0 = ((rawZ * 0x164) >> 8) + tz;
@@ -542,9 +543,9 @@ export class Part11Morph {
         sx: cxScr + divTrunc(xr * sc.focal, denom),
         sy: cyScr + divTrunc(yr * sc.focal, denom),
       };
-    };
+    }
 
-    const renderMeshWithExt = (isMeshB) => {
+    function renderMeshWithExt(isMeshB) {
       const voff = isMeshB ? sc.meshBV : sc.meshAV;
       const foff = isMeshB ? sc.meshBF : sc.meshAF;
       if (voff < 0 || foff < 0) return;
@@ -583,7 +584,7 @@ export class Part11Morph {
       }
 
       // Append outer 50-unit 3D checkerboard extension tiles seamlessly across any aspect ratio!
-      const pushExtQuad = (p0, p1, p2, p3, isDark) => {
+      function pushExtQuad(p0, p1, p2, p3, isDark) {
         const v0 = projectRawVert(p0[0], p0[1], p0[2], tx, ty, tz);
         const v1 = projectRawVert(p1[0], p1[1], p1[2], tx, ty, tz);
         const v2 = projectRawVert(p2[0], p2[1], p2[2], tx, ty, tz);
@@ -593,10 +594,10 @@ export class Part11Morph {
           z: (v0.zr + v1.zr + v2.zr + v3.zr) >> 2,
           chk: isDark ? 0 : 4,
         });
-      };
+      }
 
       if (!isMeshB) {
-        if (this.sceneIdx === 0) {
+        if (self.sceneIdx === 0) {
           // Scene 1 Floor (`y = 0`, original `x in [-325..325], z in [-125..225]`)
           // Exact parity: ix = (x+325)/50, iz = (z+125)/50 -> chk=1 iff ((ix+iz)&1)!
           for (let z = -375; z < 225; z += 50) {
@@ -630,7 +631,7 @@ export class Part11Morph {
             }
           }
         }
-      } else if (this.sceneIdx === 1) {
+      } else if (self.sceneIdx === 1) {
         // Scene 2 Foreground Bench: extend right side (`x = 555..1105`) seamlessly off-screen right!
         for (let x = 555; x < 1105; x += 50) {
           const ix = Math.round((x - 505) / 50);
@@ -645,7 +646,7 @@ export class Part11Morph {
             pushExtQuad([x, -200, z], [x, -200, z + 50], [x + 50, -200, z + 50], [x + 50, -200, z], parity === 0);
           }
         }
-      } else if (this.sceneIdx === 2) {
+      } else if (self.sceneIdx === 2) {
         // Scene 3 Tall Left Block (`x = 236..836`, camera rotated 192 deg -> projects off left edge!)
         for (let x = 236; x < 836; x += 50) {
           const ix = Math.round((x - 186) / 50);
@@ -692,10 +693,10 @@ export class Part11Morph {
         r2 = (v3.xr * v3.xr + v3.yr * v3.yr + v3.zr * v3.zr) >> 14;
         const c3 = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
 
-        this._drawGouraudTriBuf(dst, loW, SRC_H, v0.sx, v0.sy, c0, v1.sx, v1.sy, c1, v2.sx, v2.sy, c2);
-        this._drawGouraudTriBuf(dst, loW, SRC_H, v0.sx, v0.sy, c0, v2.sx, v2.sy, c2, v3.sx, v3.sy, c3);
+        self._drawGouraudTriBuf(dst, loW, SRC_H, v0.sx, v0.sy, c0, v1.sx, v1.sy, c1, v2.sx, v2.sy, c2);
+        self._drawGouraudTriBuf(dst, loW, SRC_H, v0.sx, v0.sy, c0, v2.sx, v2.sy, c2, v3.sx, v3.sy, c3);
       }
-    };
+    }
 
     renderMeshWithExt(false);
     if (sc.meshBV >= 0 && sc.meshBF >= 0) {
