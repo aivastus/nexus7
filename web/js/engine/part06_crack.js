@@ -40,6 +40,7 @@ export const SRC_W = 320;
 export const SRC_H = 256;
 const BUF_W = 336;
 const BUF_X_OFF = 16;
+const MAX_ROW_EDGES = 64;
 
 const CRACK_PTS = [
   [160, 0], [190, 32], [158, 64], [147, 96], [166, 128],
@@ -164,6 +165,16 @@ export class Part06Crack {
     this.wideEdgeBits = null;
     this.wideBeamMask = null;
     this.wideBgPixels = null;
+    this.wideBgSlots = null;
+    this.rowEdgeCount = new Uint8Array(SRC_H);
+    this.rowEdgeXor = new Uint8Array(SRC_H);
+    this.rowEdgeX = new Int16Array(SRC_H * MAX_ROW_EDGES);
+    this.rowEdgeBit = new Uint8Array(SRC_H * MAX_ROW_EDGES);
+    this.miniCol0 = new Uint32Array(8);
+    this.miniCol1 = new Uint32Array(8);
+    this.miniCol2 = new Uint32Array(8);
+    this.miniMid = new Uint32Array(8);
+    this.lastMaskAlpha = -1;
     this.prng = new Uint16Array(4);
     this.beams = [];
     for (let bi = 0; bi < 18; bi++) {
@@ -203,26 +214,32 @@ export class Part06Crack {
     this.snapCount = 0;
     this.maskDirty43 = false;
     this.maskDirtyWide = false;
+    this.lastMaskAlpha = -1;
     this.edgeBits.fill(0);
     this.beamMask.fill(0);
-    if (this.wideEdgeBits) this.wideEdgeBits.fill(0);
-    if (this.wideBeamMask) this.wideBeamMask.fill(0);
+    this.rowEdgeCount.fill(0);
+    this.rowEdgeXor.fill(0);
     this.canvas.fill(packAbgr(0, 0, 0));
     this._updatePalette();
   }
 
   _ensureWideBufs(loW, hires = false) {
     const maskW = hires ? (loW << 1) : loW;
-    if (this.wideBufLoW === loW && this.wideMaskW === maskW && this.wideEdgeBits) return;
+    if (this.wideBufLoW === loW && this.wideMaskW === maskW && this.wideBgSlots) return;
     this.wideBufLoW = loW;
     this.wideMaskW = maskW;
-    const xOff = hires ? (BUF_X_OFF << 1) : BUF_X_OFF;
-    this.wideEdgeBits = new Uint8Array(SRC_H * (maskW + xOff));
-    this.wideBeamMask = new Uint8Array(maskW * SRC_H);
-    this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
+    const wideBg = getWideBg(this.bgPixels, 'part04', loW);
+    this.wideBgPixels = wideBg;
+    const slots = new Uint8Array(loW * SRC_H);
+    const slotLut = BG_SLOT_LUT;
+    for (let i = 0; i < loW * SRC_H; i++) {
+      slots[i] = slotLut[wideBg[i]];
+    }
+    this.wideBgSlots = slots;
+    this.maskDirtyWide = true;
   }
 
-  _plotWideXorEdge(plane, wideBufW, x0In, y0In, x1In, y1In) {
+  _plotWideXorEdge(plane, xOff, wideBufW, x0In, y0In, x1In, y1In) {
     const wideMaxX = wideBufW - 1;
     let x0 = clamp(x0In, 0, wideMaxX);
     let y0 = clamp(y0In, 0, SRC_H - 1);
@@ -236,25 +253,48 @@ export class Part06Crack {
     if (dy <= 0) return;
 
     const bit = 1 << plane;
-    const buf = this.wideEdgeBits;
+    const cntArr = this.rowEdgeCount;
+    const xorArr = this.rowEdgeXor;
+    const exArr = this.rowEdgeX;
+    const ebArr = this.rowEdgeBit;
     const stepFp = divTrunc((x1 - x0) << 16, dy);
     let xFp = x0 << 16;
     for (let y = y0; y < y1; y++) {
       xFp = (xFp + stepFp) | 0;
-      const xi = clamp(xFp >> 16, 0, wideMaxX);
-      buf[y * wideBufW + xi] ^= bit;
+      const col = clamp(xFp >> 16, 0, wideMaxX) - xOff;
+      if (col > 0) {
+        const c = cntArr[y];
+        if (c < MAX_ROW_EDGES) {
+          const base = y * MAX_ROW_EDGES + c;
+          exArr[base] = col;
+          ebArr[base] = bit;
+          cntArr[y] = c + 1;
+          xorArr[y] ^= bit;
+        }
+      }
     }
   }
 
-  _plotWideRightBorderEdge(plane, wideBufW, y0In, y1In) {
+  _plotWideRightBorderEdge(plane, xOff, wideBufW, y0In, y1In) {
     let y0 = clamp(y0In, 0, SRC_H - 1);
     let y1 = clamp(y1In, 0, SRC_H - 1);
     if (y0 > y1) { const t = y0; y0 = y1; y1 = t; }
+    const col = (wideBufW - 1) - xOff;
+    if (col <= 0) return;
     const bit = 1 << plane;
-    const buf = this.wideEdgeBits;
-    const wideMaxX = wideBufW - 1;
+    const cntArr = this.rowEdgeCount;
+    const xorArr = this.rowEdgeXor;
+    const exArr = this.rowEdgeX;
+    const ebArr = this.rowEdgeBit;
     for (let y = y0; y < y1; y++) {
-      buf[y * wideBufW + wideMaxX] ^= bit;
+      const c = cntArr[y];
+      if (c < MAX_ROW_EDGES) {
+        const base = y * MAX_ROW_EDGES + c;
+        exArr[base] = col;
+        ebArr[base] = bit;
+        cntArr[y] = c + 1;
+        xorArr[y] ^= bit;
+      }
     }
   }
 
@@ -433,7 +473,15 @@ export class Part06Crack {
     const ox = (hires ? 320 : 160) + padX;
     const oy = 128;
 
-    if (alpha > 0 && alpha < 1 && this.hasPrevCrack) {
+    const useInterp = alpha > 0 && alpha < 1 && this.hasPrevCrack;
+    if (!useInterp && !this.maskDirtyWide && this.lastMaskAlpha === 0) {
+      return;
+    }
+
+    this.rowEdgeCount.fill(0);
+    this.rowEdgeXor.fill(0);
+
+    if (useInterp) {
       const beams = this.beams;
       for (let i = 0; i < 18; i++) {
         const bm = beams[i];
@@ -456,17 +504,18 @@ export class Part06Crack {
         this._castRayToWide(wpLoX, pLoY, ox, oy, wideMaxX);
         const wqLoX = rayQx, wqLoY = rayQy;
 
-        this._plotWideXorEdge(pl, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
-        this._plotWideXorEdge(pl, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
-        this._plotWideXorEdge(pl, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
+        this._plotWideXorEdge(pl, xOff, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
+        this._plotWideXorEdge(pl, xOff, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
+        this._plotWideXorEdge(pl, xOff, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
         if (wqLoX === wideMaxX || wqHiX === wideMaxX) {
-          this._plotWideRightBorderEdge(pl, wideBufW, wqLoY, wqHiY);
+          this._plotWideRightBorderEdge(pl, xOff, wideBufW, wqLoY, wqHiY);
         }
       }
       this.maskDirtyWide = true;
+      this.lastMaskAlpha = alpha;
     } else {
-      if (!this.maskDirtyWide) return;
       this.maskDirtyWide = false;
+      this.lastMaskAlpha = 0;
       const sc = this.snapCount;
       const snapPlane = this.snapPlane;
       const snapPLoX = this.snapPLoX;
@@ -485,31 +534,34 @@ export class Part06Crack {
         this._castRayToWide(wpLoX, pLoY, ox, oy, wideMaxX);
         const wqLoX = rayQx, wqLoY = rayQy;
 
-        this._plotWideXorEdge(pl, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
-        this._plotWideXorEdge(pl, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
-        this._plotWideXorEdge(pl, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
+        this._plotWideXorEdge(pl, xOff, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
+        this._plotWideXorEdge(pl, xOff, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
+        this._plotWideXorEdge(pl, xOff, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
         if (wqLoX === wideMaxX || wqHiX === wideMaxX) {
-          this._plotWideRightBorderEdge(pl, wideBufW, wqLoY, wqHiY);
+          this._plotWideRightBorderEdge(pl, xOff, wideBufW, wqLoY, wqHiY);
         }
       }
     }
 
-    const wMask = this.wideBeamMask;
-    const wBuf = this.wideEdgeBits;
+    // Sort each row's sparse edge crossings ascending by X (0..maskW-1)
+    const cntArr = this.rowEdgeCount;
+    const exArr = this.rowEdgeX;
+    const ebArr = this.rowEdgeBit;
     for (let y = 0; y < SRC_H; y++) {
-      const eBase = y * wideBufW;
-      const mBase = y * maskW;
-      let fill = 0;
-      for (let x = wideBufW - 1; x >= xOff; x--) {
-        const e = wBuf[eBase + x];
-        wMask[mBase + (x - xOff)] = fill;
-        if (e !== 0) {
-          fill ^= e;
-          wBuf[eBase + x] = 0;
+      const n = cntArr[y];
+      if (n <= 1) continue;
+      const base = y * MAX_ROW_EDGES;
+      for (let i = 1; i < n; i++) {
+        const kx = exArr[base + i];
+        const kb = ebArr[base + i];
+        let j = i - 1;
+        while (j >= 0 && exArr[base + j] > kx) {
+          exArr[base + j + 1] = exArr[base + j];
+          ebArr[base + j + 1] = ebArr[base + j];
+          j--;
         }
-      }
-      for (let x = xOff - 1; x >= 0; x--) {
-        if (wBuf[eBase + x] !== 0) wBuf[eBase + x] = 0;
+        exArr[base + j + 1] = kx;
+        ebArr[base + j + 1] = kb;
       }
     }
   }
@@ -614,8 +666,22 @@ export class Part06Crack {
       this.wideEnabled = true;
       this.wideLoW = loW;
       this._buildMaskWide(loW, padLo, wt.hires, a);
-      const wBg = this.wideBgPixels;
-      const wMask = this.wideBeamMask;
+      const wSlots = this.wideBgSlots;
+      const cntArr = this.rowEdgeCount;
+      const xorArr = this.rowEdgeXor;
+      const exArr = this.rowEdgeX;
+      const ebArr = this.rowEdgeBit;
+      const mCol0 = this.miniCol0;
+      const mCol1 = this.miniCol1;
+      const mCol2 = this.miniCol2;
+      const mMid = this.miniMid;
+      for (let m = 0; m < 8; m++) {
+        const baseOff = ((m & 6) << 2) + (m & 1) * 3;
+        mCol0[m] = pal[baseOff];
+        mCol1[m] = pal[baseOff + 1];
+        mCol2[m] = pal[baseOff + 2];
+        mMid[m] = pal[((m & 6) << 2) + 6 + (m & 1)];
+      }
 
       if (!wt.hires) {
         const sep = Math.round(curProg * 0.125);
@@ -628,33 +694,56 @@ export class Part06Crack {
           const leftEnd = leftEdge < 0 ? 0 : (leftEdge > loW ? loW : leftEdge);
           const midEnd = rightEdge + 1 < leftEnd ? leftEnd : (rightEdge + 1 > loW ? loW : rightEdge + 1);
           const leftSolidEnd = sep > 0 ? Math.min(leftEnd, loW - sep) : leftEnd;
-
-          let wx = 0;
-          for (; wx < leftSolidEnd; wx++) {
-            const bm = wMask[wRowBase + wx];
-            outFb[wRowBase + wx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[wRowBase + wx + sep]]];
-          }
-          for (; wx < leftEnd; wx++) {
-            const bm = wMask[wRowBase + wx];
-            outFb[wRowBase + wx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
-          }
-          for (; wx < midEnd; wx++) {
-            const bm = wMask[wRowBase + wx];
-            outFb[wRowBase + wx] = pal[((bm & 6) << 2) + 6 + (bm & 1)];
-          }
           const rightBgStart = Math.max(midEnd, sep);
-          for (; wx < rightBgStart && wx < loW; wx++) {
-            const bm = wMask[wRowBase + wx];
-            outFb[wRowBase + wx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
-          }
-          for (; wx < loW; wx++) {
-            const bm = wMask[wRowBase + wx];
-            outFb[wRowBase + wx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[wRowBase + wx - sep]]];
+
+          const nEdge = cntArr[y];
+          const eBase = y * MAX_ROW_EDGES;
+          let bm = xorArr[y];
+          let ei = 0;
+          let wx = 0;
+          while (wx < loW) {
+            const nextEdge = ei < nEdge ? exArr[eBase + ei] : loW;
+            const segEnd = nextEdge < loW ? nextEdge : loW;
+            if (wx < segEnd) {
+              const c0 = mCol0[bm], c1 = mCol1[bm], c2 = mCol2[bm], mc = mMid[bm];
+              let x = wx;
+              if (x < leftSolidEnd) {
+                const end0 = segEnd < leftSolidEnd ? segEnd : leftSolidEnd;
+                for (; x < end0; x++) {
+                  const s = wSlots[wRowBase + x + sep];
+                  outFb[wRowBase + x] = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                }
+              }
+              if (x < leftEnd && x < segEnd) {
+                const end1 = segEnd < leftEnd ? segEnd : leftEnd;
+                outFb.fill(c1, wRowBase + x, wRowBase + end1);
+                x = end1;
+              }
+              if (x < midEnd && x < segEnd) {
+                const end2 = segEnd < midEnd ? segEnd : midEnd;
+                outFb.fill(mc, wRowBase + x, wRowBase + end2);
+                x = end2;
+              }
+              if (x < rightBgStart && x < segEnd) {
+                const end3 = segEnd < rightBgStart ? segEnd : rightBgStart;
+                outFb.fill(c1, wRowBase + x, wRowBase + end3);
+                x = end3;
+              }
+              if (x < segEnd) {
+                for (; x < segEnd; x++) {
+                  const s = wSlots[wRowBase + x - sep];
+                  outFb[wRowBase + x] = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                }
+              }
+            }
+            wx = segEnd;
+            while (ei < nEdge && exArr[eBase + ei] === wx) {
+              bm ^= ebArr[eBase + ei++];
+            }
           }
         }
       } else {
-        // Native HIRES widescreen (`hiW = loW * 2`): 0.5 LoRes-px precision on crack edges,
-        // sliding halves (`sepHi`), and sub-VBL volumetric light beams at 60/120 Hz!
+        // Native HIRES widescreen (`hiW = loW * 2`): sparse scanline beam spans + 2px-paired wBgSlots
         const hiW = loW << 1;
         const padHi = padLo << 1;
         const sepHi = Math.round(curProg * 0.25);
@@ -669,28 +758,79 @@ export class Part06Crack {
           const leftEnd = leftEdge < 0 ? 0 : (leftEdge > hiW ? hiW : leftEdge);
           const midEnd = rightEdge + 2 < leftEnd ? leftEnd : (rightEdge + 2 > hiW ? hiW : rightEdge + 2);
           const leftSolidEnd = sepHi > 0 ? Math.min(leftEnd, hiW - sepHi) : leftEnd;
-
-          let hx = 0;
-          for (; hx < leftSolidEnd; hx++) {
-            const bm = wMask[rowBase + hx];
-            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[bgRowBase + ((hx + sepHi) >>> 1)]]];
-          }
-          for (; hx < leftEnd; hx++) {
-            const bm = wMask[rowBase + hx];
-            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
-          }
-          for (; hx < midEnd; hx++) {
-            const bm = wMask[rowBase + hx];
-            outFb[rowBase + hx] = pal[((bm & 6) << 2) + 6 + (bm & 1)];
-          }
           const rightBgStart = Math.max(midEnd, sepHi > sepMax ? sepMax : sepHi);
-          for (; hx < rightBgStart && hx < hiW; hx++) {
-            const bm = wMask[rowBase + hx];
-            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
-          }
-          for (; hx < hiW; hx++) {
-            const bm = wMask[rowBase + hx];
-            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[bgRowBase + ((hx - sepHi) >>> 1)]]];
+
+          const nEdge = cntArr[y];
+          const eBase = y * MAX_ROW_EDGES;
+          let bm = xorArr[y];
+          let ei = 0;
+          let hx = 0;
+          while (hx < hiW) {
+            const nextEdge = ei < nEdge ? exArr[eBase + ei] : hiW;
+            const segEnd = nextEdge < hiW ? nextEdge : hiW;
+            if (hx < segEnd) {
+              const c0 = mCol0[bm], c1 = mCol1[bm], c2 = mCol2[bm], mc = mMid[bm];
+              let x = hx;
+              if (x < leftSolidEnd) {
+                const end0 = segEnd < leftSolidEnd ? segEnd : leftSolidEnd;
+                if (((x + sepHi) & 1) !== 0 && x < end0) {
+                  const s = wSlots[bgRowBase + ((x + sepHi) >>> 1)];
+                  outFb[rowBase + x] = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                  x++;
+                }
+                const end0Pair = end0 - 1;
+                let bi = bgRowBase + ((x + sepHi) >>> 1);
+                for (; x < end0Pair; x += 2, bi++) {
+                  const s = wSlots[bi];
+                  const col = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                  outFb[rowBase + x] = col;
+                  outFb[rowBase + x + 1] = col;
+                }
+                if (x < end0) {
+                  const s = wSlots[bi];
+                  outFb[rowBase + x] = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                  x++;
+                }
+              }
+              if (x < leftEnd && x < segEnd) {
+                const end1 = segEnd < leftEnd ? segEnd : leftEnd;
+                outFb.fill(c1, rowBase + x, rowBase + end1);
+                x = end1;
+              }
+              if (x < midEnd && x < segEnd) {
+                const end2 = segEnd < midEnd ? segEnd : midEnd;
+                outFb.fill(mc, rowBase + x, rowBase + end2);
+                x = end2;
+              }
+              if (x < rightBgStart && x < segEnd) {
+                const end3 = segEnd < rightBgStart ? segEnd : rightBgStart;
+                outFb.fill(c1, rowBase + x, rowBase + end3);
+                x = end3;
+              }
+              if (x < segEnd) {
+                if (((x - sepHi) & 1) !== 0 && x < segEnd) {
+                  const s = wSlots[bgRowBase + ((x - sepHi) >>> 1)];
+                  outFb[rowBase + x] = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                  x++;
+                }
+                const end4Pair = segEnd - 1;
+                let bi = bgRowBase + ((x - sepHi) >>> 1);
+                for (; x < end4Pair; x += 2, bi++) {
+                  const s = wSlots[bi];
+                  const col = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                  outFb[rowBase + x] = col;
+                  outFb[rowBase + x + 1] = col;
+                }
+                if (x < segEnd) {
+                  const s = wSlots[bi];
+                  outFb[rowBase + x] = s === 0 ? c0 : (s === 1 ? c1 : c2);
+                }
+              }
+            }
+            hx = segEnd;
+            while (ei < nEdge && exArr[eBase + ei] === hx) {
+              bm ^= ebArr[eBase + ei++];
+            }
           }
         }
       }

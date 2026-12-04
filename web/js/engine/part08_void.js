@@ -404,7 +404,8 @@ export class Part08Void {
     const sx = x0 < x1 ? 1 : -1;
     const sy = y0 < y1 ? 1 : -1;
     let err = dx + dy;
-    for (let steps = 0; steps < 640; steps++) {
+    const maxSteps = fbW + SRC_H;
+    for (let steps = 0; steps < maxSteps; steps++) {
       if (x0 >= 0 && x0 < fbW && y0 >= 0 && y0 < SRC_H) {
         fb[y0 * fbW + x0] |= shade;
       }
@@ -413,6 +414,37 @@ export class Part08Void {
       if (e2 >= dy) { err += dy; x0 += sx; }
       if (e2 <= dx) { err += dx; y0 += sy; }
     }
+  }
+
+  /** Liang-Barsky clips segment `(x0, y0)-(x1, y1)` against `[0..fbW-1] x [0..SRC_H-1]` and rasterizes. */
+  _clipDrawBoltW(fb, fbW, x0, y0, x1, y1, shade) {
+    const maxX = fbW - 1;
+    const maxY = SRC_H - 1;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    let t0 = 0;
+    let t1 = 1;
+    const p = [-dx, dx, -dy, dy];
+    const q = [x0, maxX - x0, y0, maxY - y0];
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) {
+        if (q[i] < 0) return;
+      } else {
+        const r = q[i] / p[i];
+        if (p[i] < 0) {
+          if (r > t1) return;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    const cx0 = Math.round(x0 + t0 * dx);
+    const cy0 = Math.round(y0 + t0 * dy);
+    const cx1 = Math.round(x0 + t1 * dx);
+    const cy1 = Math.round(y0 + t1 * dy);
+    this._drawBoltLineW(fb, fbW, cx0, cy0, cx1, cy1, shade);
   }
 
   _drawBoltLine(x0, y0, x1, y1, shade) {
@@ -597,6 +629,12 @@ export class Part08Void {
     }
 
     this.pbBoltsFb.fill(0);
+    const isWide = this.wideLoW > SRC_W;
+    const clipW = isWide ? this.wideLoW : SRC_W;
+    const halfW = clipW >>> 1;
+    const maxClipX = isWide ? clipW : 316;
+    const maxClipY = isWide ? SRC_H : 255;
+
     for (let bi = 0; bi < NUM_BOLTS; bi++) {
       const b = this.bolts[bi];
       let idx = b.head;
@@ -611,20 +649,22 @@ export class Part08Void {
         const xB = b.px[idx], yB = b.py[idx];
 
         if (z <= 11) { hitClip = true; break; }
-        const sx0 = 160 + divTrunc(xA << 6, z);
+        const sx0 = halfW + divTrunc(xA << 6, z);
         const sy0 = 128 + divTrunc(yA << 6, z);
         z -= 11;
         if (z <= 0) { hitClip = true; break; }
-        const sx1 = 160 + divTrunc(xB << 6, z);
+        const sx1 = halfW + divTrunc(xB << 6, z);
         const sy1 = 128 + divTrunc(yB << 6, z);
 
-        if (sx0 < 0 || sx0 >= 316 || sx1 < 0 || sx1 >= 316 ||
-            sy0 < 0 || sy0 >= 256 || sy1 < 0 || sy1 >= 255) {
+        if (sx0 < 0 || sx0 >= maxClipX || sx1 < 0 || sx1 >= maxClipX ||
+            sy0 < 0 || sy0 >= maxClipY || sy1 < 0 || sy1 >= maxClipY) {
           hitClip = true;
           break;
         }
-        segCol++;
-        this._drawBoltLine(sx0, sy0, sx1, sy1, segCol < 7 ? segCol : 7);
+        if (!isWide) {
+          segCol++;
+          this._drawBoltLine(sx0, sy0, sx1, sy1, segCol < 7 ? segCol : 7);
+        }
       }
 
       if (hitClip && !this.pbHidden) {
@@ -650,7 +690,7 @@ export class Part08Void {
 
   render(outFb, width, height, alpha = 0) {
     if (this.inPhaseB) {
-      this._renderPhaseB(outFb, width, height);
+      this._renderPhaseB(outFb, width, height, alpha);
       return;
     }
 
@@ -791,11 +831,12 @@ export class Part08Void {
     }
   }
 
-  _renderPhaseB(outFb, width, height) {
+  _renderPhaseB(outFb, width, height, alpha = 0) {
     const revealYMax = (this.pbHidden || this.pbRevealedLines === 0)
       ? 0
       : 56 + this.pbRevealedLines * 24;
     const textLayer = this.pbTextLayer;
+    const a = (alpha > 0 && alpha < 1 && !this.pbHidden) ? alpha : 0;
 
     // Native arbitrary-aspect widescreen for Phase B ("Use Your Perception"):
     // Renders all 11 3D zooming lightning bolts across the entire wide screen with centered HIRES text!
@@ -814,26 +855,29 @@ export class Part08Void {
         const b = this.bolts[bi];
         let idx = b.head;
         const stopIdx = (b.head + 7) & 7;
-        // Reconstruct live bolt projection from current state (`b.z` was decremented by 3 at end of step)
-        let z = b.z + 3;
+        // Sub-VBL 60/120 Hz forward expansion between VBL `b.z + 3` and `b.z`
+        let z = b.z + 3 - 3 * a;
         let segCol = 0;
         while (idx !== stopIdx) {
           const xA = b.px[idx], yA = b.py[idx];
           idx = (idx + 1) & 7;
           const xB = b.px[idx], yB = b.py[idx];
-          if (z <= 11) break;
-          const sx0 = halfW + divTrunc(xA << 6, z);
-          const sy0 = 128 + divTrunc(yA << 6, z);
+          if (z <= 11.5) break;
+          const sx0 = halfW + (xA * 64) / z;
+          const sy0 = 128 + (yA * 64) / z;
           z -= 11;
-          if (z <= 0) break;
-          const sx1 = halfW + divTrunc(xB << 6, z);
-          const sy1 = 128 + divTrunc(yB << 6, z);
-          if (sx0 < 0 || sx0 >= loW || sx1 < 0 || sx1 >= loW ||
-              sy0 < 0 || sy0 >= SRC_H || sy1 < 0 || sy1 >= SRC_H) {
+          if (z <= 1.0) break;
+          const sx1 = halfW + (xB * 64) / z;
+          const sy1 = 128 + (yB * 64) / z;
+          segCol++;
+          const shade = segCol < 7 ? segCol : 7;
+          if (sx0 >= 0 && sx0 < loW && sx1 >= 0 && sx1 < loW &&
+              sy0 >= 0 && sy0 < SRC_H && sy1 >= 0 && sy1 < SRC_H) {
+            this._drawBoltLineW(wBolts, loW, Math.round(sx0), Math.round(sy0), Math.round(sx1), Math.round(sy1), shade);
+          } else {
+            this._clipDrawBoltW(wBolts, loW, sx0, sy0, sx1, sy1, shade);
             break;
           }
-          segCol++;
-          this._drawBoltLineW(wBolts, loW, sx0, sy0, sx1, sy1, segCol < 7 ? segCol : 7);
         }
       }
 
