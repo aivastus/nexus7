@@ -304,7 +304,7 @@ export function bootNexus7Demo(options) {
         'void main() {' +
         '  gl_FragColor = texture2D(u_tex, v_uv);' +
         '}';
-      function compileShader(type, src) {
+      var compileShader = function (type, src) {
         var sh = gl.createShader(type);
         gl.shaderSource(sh, src);
         gl.compileShader(sh);
@@ -313,7 +313,7 @@ export function bootNexus7Demo(options) {
           return null;
         }
         return sh;
-      }
+      };
       var vs = compileShader(gl.VERTEX_SHADER, vsSrc);
       var fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
       if (!vs || !fs) return false;
@@ -568,13 +568,13 @@ export function bootNexus7Demo(options) {
         '  vec3 col1 = (u_waveAlpha > 0.001) ? sampleChromeFast(rc, u_frame1) : col0;\n' +
         '  gl_FragColor = vec4(mix(col0, col1, u_waveAlpha), 1.0);\n' +
         '}';
-      function comp13(type, src) {
+      var comp13 = function (type, src) {
         var s = gl13.createShader(type);
         gl13.shaderSource(s, src);
         gl13.compileShader(s);
         if (!gl13.getShaderParameter(s, gl13.COMPILE_STATUS)) { gl13.deleteShader(s); return null; }
         return s;
-      }
+      };
       var vs13 = comp13(gl13.VERTEX_SHADER, vsSrc);
       var fs13 = comp13(gl13.FRAGMENT_SHADER, fsSrc);
       if (!vs13 || !fs13) return false;
