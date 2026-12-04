@@ -1,24 +1,24 @@
 /**
  * ============================================================================
- * Nexus 7 — 16:9 Widescreen 2-Bit Nebula Wing Extensions (`52px` L + `52px` R)
+ * Nexus 7 — Arbitrary-Aspect Widescreen 2-Bit Nebula Wing Extensions
  * ============================================================================
  *
  * Extends Andromeda's two 3-color (2-bit) Deluxe Paint stippled nebula backdrops
- * from 4:3 (`320×256`) to native PAL 16:9 LoRes (`424×256` = `52 + 320 + 52`):
- *   - `'part04'`  -> shared by Parts 4, 5, 6, and 7 (Golden Sphere, Gouraud Pulse,
- *                    Jagged Crack Shutter, and Volumetric Beams / Disco Ball).
- *   - `'part11b'` -> Part 11B (Celtic Swirl Phong Sphere).
+ * beyond 4:3 (`320×256`):
+ *   - `'part04'`  -> `52px` L + `52px` R AI-outpainted wings (`424×256` native 16:9),
+ *                    shared by Parts 4, 5, 6, and 7.
+ *   - `'part11b'` -> `124px` L + `124px` R AI + Deluxe Paint log-spiral wings
+ *                    (`568×256` native 21:9, covering 16:10, 16:9, 19.5:9 iPhone,
+ *                    and 21:9 with zero mirror symmetry!), used by Part 11B Celtic Ball.
  *
  * The center `320×256` pixels are ALWAYS copied verbatim from the original 1994
- * Amiga bitmaps at runtime — only the new `52px` left and `52px` right wings are
- * stored here as 2-bit-packed Amiga color indices (`1..3`), so every live Copper
- * palette fade, negative strobe, crack split, and bitplane remap works natively!
+ * Amiga bitmaps at runtime — only the new wings are stored as 2-bit-packed Amiga
+ * palette indices (`1..3`), so every live Copper palette fade, negative strobe,
+ * crack split, and bitplane remap works natively!
  */
 
 const SRC_W = 320;
 const SRC_H = 256;
-const WING_W = 52;
-const WIDE_W = 424;
 
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LUT = new Uint8Array(128);
@@ -142,103 +142,231 @@ const PART04_WINGS_B64 = (
   'qqqq6///qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqrv//8='
 );
 
-const PART11B_WINGS_B64 = (
-  'VVVVVVVVVVVVVVVVVVVVVVVVVa1WuaqqqqpVVVVVVVVVVVVVVVVVVVVVVVVVqVapqqqqqlVVVVVVVVVVVVVVVlVVVVVVVVWl' +
-  'VqWqqqqqVVVVVVVVVVVVVVVWVVVVVVVVVZVWv6qqqqpVVVVVVVVVVVVVVVVVVVVVVVVVVVWqqqmqqlVVVVVVVVVVVVVVVVVV' +
-  'VVVVVX1VVapqraqqVVVVVVVVVVVVVVVVVVVVVVVVrVVVqqqtqqpVVVVVVVVVVVVVVVVVVVVVVVWVVVWpqq+qqlVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVWpqqqqVVVVVVVVVVVVVVVVVVVVVVVVVVVVVaWqqqpVVVVVVVVVVVVVVVVVVVVVVVVVVVX9uqqqqlVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVbmqqqqqVVVVVVVVVVVVVVVVVVVVVVVVVVVVqapqqqpVVVVVVVVVVVVVVVVVVVVVVVVVVVWr' +
-  'qlWpqlVVVVVVVVVVVVVVVVVVVVVVVVVVVauqVauqVVVVVVVVVVVVVVVVVVVVVVVVVVVVpar5qqpVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVaqmqqlVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVlaqqVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWVqqpVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVWqqlVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVauqVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVr6pVVVVV' +
-  'VVVVVVVVVVVVVV1VVVVVVVVVXVWtqlVVVVVVVVVVVVVVVVVVlVVVVVVVVVVtVamqVVVVVVVVVVVVVVVVVVVpVVVVVVVVVWVV' +
-  'qapVVVVVVVVVVVVVVVVVVaVVVVVVVVVVVdWrqlVVVVVVVVVVVVVVVVVVpVVVVVVVVVVV1aqqVVVVVVVVVVVVVVVVVVatVVVV' +
-  'VVVVVVXVqqpVVVVVVVVVVVVVVVVVVm1VVVVVVVVVVVVaqVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWtVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVX6lVVVVVVVVVVVVVVVVVVV9VVVVVVVVVVdVaqVVVVVVVVVVVVVVVVVXVVlVVVVVVVVVV1VqpVVVVVVVV' +
-  'VVVVVVVVVb9qVVdVVVVV9VXVqqlVVVVVVVVVVVVVVVVVq2pVWlVVVVW1VtWqmlVVVVVVVVVZVVVVVVWqWlVVVVVVVZVWValV' +
-  'VVVVVVVVVWlVVVVVVWpVVVVVVVVVVVZVa1VVVVVVVVVVZVVVVVVVVlVVVVVVVVVVVVVbVVVVVVVVVVVVVVVVVVVWVbVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVVVVpVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV1W9VVVVVVVVVVVVV1VVVVVVVVVVVVVVVVVW6' +
-  'qvVXVVVVVVVVVVW1VVVVVVVVVVVVVVVVVWqqpVpVVVVVVVVVVbVVVVVVVVVVVVVVVVVV6mqlWlVVVVVVVVVVrVVVVVVVVVVV' +
-  'VVVVVVWqapVWVVVVVVVV1f+rVVVVVVVVVVVVVVVVVapqVVVVVVVVVVW1qqpVVVVVVVVVVVVVVVVVqqpVVVVVVVVVVZWqalVV' +
-  'VVVVVVVVVVVVVVWqqlpVVVVVVVVVVapqVVVVVVVVVVVVVVVVVaqqWlVVVVVVVVVVqlpVVVVVVVVVVVVVVVVVqqpaVVVVVVVV' +
-  'VVWqVlVVVVVVVVVVVVVVVVWqqmpVVVVVVVVVVaVWVVVVVVVVVVVVVVVVVaqqalVVVVVVVVVVlVZVVVVVVVVVVVVVVVVVqqqq' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWqqqpWVVVVVVVVVVVVVVVVVVVVVVVVVVVVVaqqqlpVVVVVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVqmqrWlVVVVVVVVX1VVVVVVVVVVVVVVVVVVWqaqtaVVVVVVVVVbVWVVVVVVVVVVVVVVVVVapqqlpVVVVVVVVVrVpVVVVV' +
-  'VVVVVVVVVVVVqmmqVpVVVVVVVVWtalVVVVVVVVVVVVVVVVWqqWpVVVZVVVVVVa1qVVVVVVVVVVVVVVVVVaq/VlVVVVVVVVVV' +
-  'qapVVVVVVVVVVVVVVVVVqqpWVVVVVVVVVVWVqlVVVVVVVVVVVVVVVVWqquppVVVVVVVVVVWpVVVVVVVVVVVVVVVVVaqqqmpV' +
-  'VVVVVVVVVbVVVVVVVVVVVVVVVVVVqqqqalVVVVVVVVVVtVVVVVVVVVVVVVVVVVWqqqpqVVVVVVVVVVW1VVVVVVVVVVVVVVVV' +
-  'VaqqalVVVVVVVVVV1atVVVVVVVVVVVVVVVVVqqpaVVVVVVVVVVXVVlVVVVVVVVVVVVVVVVWqqlpV1VtVVVVVVVVWVVVVVVVV' +
-  'VVVVVVVVVaqqWlXVWlVVVVVVVZVVVVVVVVVVVVVVVVVVqqpWVZVqVVVVVVVVpVVVVVVVVVVVVVVVVVWqqlalVmVVVVVVVVWp' +
-  'VVVVVVVVVVVVVVVVVaqqVq1aVVVVVVVVVZVVVVVVVVVVVVVVVVVVqqparVpVVVVVVVVVVVVVVVVVVVVVVVVVVVWqqlpVWlVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVaqqalVZVVVVVVVVWlVVVVVVVVVVVVVVVVVVqqpqVVVVVVVVVdWa/1VVVVVVVVVVVVVVVVWq' +
-  'qqpVVVVVVVVV1ZaqVVVVVVVVVVVVVVVVVaqqqlVVVVVVVVWVVqpVVVVVVVVVVVVVVVVVqqqqVVVVVVVVVZVVqlVVVVVVVVVV' +
-  'VVVVVVWqqqpVdVVVVVVVVVWpVVVVVVVVVVVVVVVVVaqqqqqVVlVVVVVVValVVVVVVVVVVVVVVVVVqqqqqlZVVVVVVVVVqVVV' +
-  'VVVVVVVVVVVVVVWqqqqqVlVVVVVVVVWlVVVVVVVVVVVVVVVVVaqqqqpWVVVVVVVVVa1VVVVVVVVVVVVVVVVVqqqaqlZWVVVV' +
-  'VVVVpVVVVVVVVVVVVVVVVVWqqlpV1lpVVVVVVVWlVVVVVVVVVVVVVVVVVaqqVlWVWlVVVVVVVZVVVVVVVVVVVVVVVVVVqqpV' +
-  'VVVaVVVVVVVVpVVVVVVVVVVVVVVVVVWqqlVVVVVVVVVVVVWtVVVVVVVVVVVVVVVVVaqqtVZVVVVVVVVVX5VVVVVVVVVVVVVV' +
-  'VVVVqqqqWlVVVVVVVVVqVVVVVVVVVVVVVVVVVVWqqqpqVVVVVVVVVWVVVVVVVVVVVVVVVVVVVaqqqqpVVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVqqqqWlVVVVVVVVVVVVVVVVVVVVVVVVVVVVWqqqpZVVVVVVVVVVVVVVVVVVVVVVVVVVVVVaqqqmpVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVqqqqWlVVVVVVVVVVVVVVVVVVVVVVVVVVVVWqqqpWVVVVVVVVVVVVVVVVVVVVVVVVVVVVVaqqqlZV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVVVVqqqqVdVXVVVVVVVV1VVVVVVVVVVVVVVVVVWqqqpWVVpVVVVVVX29VVVVVVVVVVVVVVVV' +
-  'Vaqqql5VWVVVVVVVaatVVVVVVVVVVVVVVVVVqqqqWlVVVVVVVVWrqlVVVVVVVVVVVVVVVVVqqapqVVVVVVVV1ZaqVVVVVVVV' +
-  'VVVVVVVVVaqqqmpVVVVVVfVVlapVVVVVVVVVVVVVVVVVqqqqVlVVVVVV9VZVqlVVVVVVVVVVVVVVVVWqqqpWVVVVVVWVVVWq' +
-  'VVVVVVVVVVVVVVVVVaqqqlZ1VVVVVVVVVatVVVVVVVVVVVVVVVVVqqqqVqVVVVVVVVVVqlVVVVVVVVVVVVVVVVWqqqpalVVV' +
-  'VVVVVa2pVVVVVVVVVVVVVVVVVaqqlVZVVVVVVVXVr6pVVVVVVVVVVVVVVVVVqqqqVlVVVVVVVZWqqlVVVVVVVVVVVVVVVVWq' +
-  'qmpVVVVVVVVVbZWmVVVVVVVVVVVVVVVVVaqqVlVVVVVVVVVZlapVVVVVVVVVVVVVVVVVqqpVVVVVVVVVVVVVqlVVVVVVVVVV' +
-  'VVVVVVWqqlVVVVVVVVVVVVWqVVVVVVVVVVVVVVVVVaWqWlVVVVVVVVVVVapVVVVVVVVVVVVVVVVVlapqVVVVVVVVVVVVqVVV' +
-  'VVVVVVVVVVVVVVWVqqpVVVVVVVVVX1WrVVVVVVVVVVVVVVVVVVWpqlVVVVVVVVVr1apVVVVVaVVVVVVVVVVV1aWqVVVVVVVV' +
-  '1WpWqlVVVZVqVVVVVVVVVVVVpqpVVVVVVVWVqlapVVVVlWpVVVVVVVVVVVWvqlZVVVVVVZWqVqlVVVVVWlVVVVVVVVVV1Z9a' +
-  'VVVVVVVVVar6qlVVVVVVVVVVVVVVVVX1WlZVVVVVVVVVqaqqVVVVVVVVVVVVVVVVVbZWVVVVVVVVVVWlqqpVVVVVVVVVVVVV' +
-  'VVVVqlVVVVVVVVVVVbWqqlVVVVVVVVVVVVVVVVVWVVVVVVVVVVVVtaqqVVVVVVVVVVVVVVVVVVZVVVVVVVVVVVW1qqpVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVa2qqlVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVq6qqVVVVVVVVVVVVVVVVVVVVVVVVVVVV/dWr' +
-  'qqpVVVVVVVVVVVVVVVVVVVVVVVVVVVWtVuqqqlVVVVVVVVVVVVVVVVVWVVVVVVVVVaWq6qqqVVVVVVVVVVVVVVVVVVZVVVVV' +
-  'VVVfpaq1qqpVVVVVVVVVVVVVVVVVWlVVVVVV1Vql6r6qqlVVVVVVVVVVVVVVVVVqVVVVVVVVVqXqqqqqVVVVVVVVVVVVVVVV' +
-  'VWlVVVVVVVVV1aqqqqpVVVVVVVVVVVVVVVVVVVVVVVVVVVXVr6qqqlVVVVVVVVVVVVVVVVVVVVVVVVVVVZWrqqqqVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVv6qqqqpVVVVVVVVVVVVVVVVVVVVVVVVVVb+qqqqqqlVVVVVVVVVVVVVVVVVVVVVVVVXVq6qqqqqq' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVZWqqqqqqqpVVVVVVVWlVlVVVVVVVVVVVVVVlaqqqqqqqlVVVVVVVaVWVVVVVVVVVVVVVVW9' +
-  'qqqqqqqqVVVVVVVVpVZVVVVVVVVVVVVV9WqqqqqqqqpVVVVVVVWlVVVVVVVVVVVVVVW1aqmqqqqqqlVVVVVVVVZVVVVVVVVV' +
-  'VVVVVa2qqqqqqqqqVVVVVVVVVlVVVVVVVVVVVVVVqaqWqqqqqqpVVVVVVVVVVVVVVVVVVVVVVVVVqlWqqqqqqlVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVWp1aqqqqqqVVVVVVVVVVVVVVVVVVVVVVVVVaW/qqqqqqpVVVVVVVVVVVVVVVVVVVVVVVVVpaqqqqqqqlVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVWlqqqqqqqqVVVVVVVVVVVVVVVVVVVVVVVVVaWqqqqqqqpVVVVVVVVVVVVVVVVVVVVVdVVVraqq' +
-  'qqqqqlVVVVVVVVVVVVVVVVVVVVWpVVWrqqqqqqqqVVVVVVVVVVVVVVVVVVVVVala1aqqqqqqqqpVVVVVVVVVVVVVVVVVVVVX' +
-  'qVr7qqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWlVamqqqqqqqqqVVVVVVVVVVVVVVVVVVZVVZVVqqqqqqqqqqpVVVVVVVVVVVVV' +
-  'VVVVVVVVVZWqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVW1VlaqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVlVX1qqqqqqqqqqpVVVVV' +
-  'VVVVVVVVVVVVVVWVVrWqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVVVr6qqqqqqqqqaVVVVVVVVVVVVVVVVVVZVW1Wqqqqqqqqq' +
-  'qupVVVVVVVVVVVVVVVVVVtVrlaqqqqqqqqqqqlVVVVVVVVVVVVVVVVVa9VqVqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVqlWpWq' +
-  'qqqqqqqqqqpVVVVVVVVVVVVVVVVVaq1alaqqqqqqqqqqqlVVVVVVVVVVVVVVVVWqqmrVqqqqqqqqqqqqVVVVVVVVVVVVVVVV' +
-  'Vaqqar6qqqqqqqqqqqpVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqVVVVVVVV' +
-  'VVVVVVVVVauqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVqmqpqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVWqaqqqqqqqqqqqqqqq' +
-  'VVVVVVVVVVVVVVVVVapqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVWqqqqqqqqq' +
-  'qqqqqqqqVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVWq' +
-  'qqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVa2qqqqqqqqqqqqqqqtVVVVVVVVVVVVVVVVVraqqqqqqqqqqqqpVqlVVVVVVVVVV' +
-  'VVVVVVWtqqqqqqqqqqqqqlWtVVVVVVVVVVVVVVVVVa6qqqqqqqqqqqqmVqlVVVVVVVVVVVVVVVVVqqqqqqqqqqqqaqVWVVVV' +
-  'VVVVVVVVVVVVVVWqqqqqqqqqqqpatbpVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqlaVqlpVVVVVVVVVVVVVVVVVqqqqqqqqqqqq' +
-  'VpWqWlVVVVVVVVVVVVVVVVWqqqqqqqqqqqpVlapaVVVVVVVVVVVVVVVVVaqqqqqqqqqqqlVVqVVVVVVVVVVVVVVVVVVVqqqq' +
-  'qqqqqqqqVlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqpWVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqlpVVVVVVVVVVVVVVVVV' +
-  'VVVVqqqqqqqaq6qqalVVVVVVVVVVVVVVlVpVVVWqqqqqqlaqqmplVVtVVVVVVVVVVVWVVVVVVaqqqqqqlqqqWlVVWVVVVVVV' +
-  'VVVVVZVVVVVVqqqqqqqaqqpWVVVVVVVVVVVVVVVValVVVVWqqqqqqqqqqlVVVdVWVVVVVVVVVVVVVVVVVaqqqqqqqqpVVVVV' +
-  'VVZVVVVVVVVVVVVVVVVVqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVVVVVWqqqqqqqpqVVVVVVVVVVVVVVVVVVVVVVVVVaqqqqqq' +
-  'qmpVVVVVVVVVVVVVVVVVVVVVVVVVqqqqqqqqalVVVVVVVVVVVVVVVVVVVVVVVVWqqqqqqqpaVWtVVVVVVVVVVVVVVVVVVVVV' +
-  'VbqqqqqqqlrValVVVVVVVVVVVVVVVVVVVVVVqqqqqqqqVtWqVVVVVVVVVVVVVVVVVVVVVVWqqmqrqqpWlWpVVVVVVVVVVVVV' +
-  'VVVVVVVVVaqq6qqqqlaVVlVVVVVVVVVVVVVVVVVVVVVVqqqqqqqqVVVVVVVVVVVVVVVVVVVVVVVVVVWqqqqqlqpVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVaqqqlqValVVVVVVVVVVVVVVVVVVVVVVVVVVqqaqVlVaVVVVVVVVVVVVVVVVVVVVVVVVVVVq1apWVVVV' +
-  'vVVVVVVVVVVVVVVVVVVVVVVVVVqVqlZVVVVpVVVVVVVVVVVVVVVVVVVqVVVVWvWq/lVVVVVVVVVVVVVVVVVVVVVVVWtVVVVa' +
-  'r6qqVlVVVVVVVVVVVVVVVVVVVVVVVVVVVVqXaqVaVVVVVVVVVVVVVVVVVVVVVVVVVVVVVlVVVVVVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVVVVWVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVpVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVValXVW1VVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVWqVdVaVVVVVVVVVVVVVVVVVVVVVVVVVVVVVapWtVZVVVVVVVVVVVVVVVVVVVVVVVVVVVVVqlq1VlVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVWqWpVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVapWVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVVlVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVaVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVpVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVWlVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVflVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWpVVVVVVVV' +
-  'VVVVVVVVVf1VVVVVVVVVVVVVValVVVVVVVVVVVVVW1VfqVVVVVVVVVVVVVVVVVVVVVVVVVVVVdVa1WqlVVVVVVVVVVVVVVVV' +
-  'VVVVVVVVVVVVVVmVWqVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVZVWpVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWlVVVVVVVV' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVValVVVVVVVVVVVVVVVVVVVVVVVWVVVVVVVVVq1VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWr' +
-  'VVVVVVVVVVVVVVVVVVVVVVVVVVXVb1VV1WpVVVVVVVVVVVVVVVVVVVVVVVVVVb2q1Vu1qlVVVVVVVVVVVVVVVVVVVVVVVVVV' +
-  'qaq1aquqVVVVVVVVVVVVVVVVVVVVVVVVVVWqqrmqq6o='
+const PART11B_WINGS_568_B64 = (
+  'apWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlpdVVVVVVVVVVVVVa1WuaqqqqqqqqqqVlVVVVVVVVVVVVVVVVVZpqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqVl1VVVVVVVVVVVVVqVapqqqqqqqqqqpWVVVVVVVVVVVVVVVVVamqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqpWpVVVVVVVVVVVVVWlVqWqqqqqqqqqqlZVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlW1WlVV' +
+  'VVVVVVVVVZVWv6qqqqqqqqqqalVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqVa1aVVVVVVVVVVVVVVWq' +
+  'qqmqqqaqqqqqWVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVqVpVVVVVVVVVVX1VVapqraqqlqqqqqqq' +
+  'VVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqaqlWlVlVVVVVVVVVVrVVVqqqtqqq+qqqqqqpVVVVVVVVVVVVV' +
+  'VVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVWVVVWpqq+qqqqqqqqqqlZVVVVVVVVVVVVVVaqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVWpqqqqqqqqqqrrVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqpqrlZVVVVVVVVVVVVVVVVVVaWqqqqqqqqqqu1VVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmqtWlVV' +
+  'VVVVVVVVVVVVVVX9uqqqqqqqqqpqdVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWqlWVVVVVVVVVVVVVVVV' +
+  'VbmqqqqqqqqqquqpVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpaqlpVVVVVVVVVVVVVVVVVqapqqqqqqqqq' +
+  'qqpVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlaqalVVVVVVVVVVVVVVVVWrqlWpqqqqqqqqqlVVVVVVVVVV' +
+  'VVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVqpqVVVVVVVVVVVVVVVVVauqVauqqqqqqqqqV1VVVVVVVVVVVVVVqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqrqqqpeqWpVVVVVVVVVVVVVVVVVpar5qqqqqqqqqqpWVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqmqpVlVVVVVVVVVVVVVVVVVVaqmqqqqqqqqqqlZVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnZV' +
+  'VVVVVVVVVVVVVVVVVVVVlaqqqqqqqqqqVlVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVVV' +
+  'VVVVVVWVqqqqqqqqqqpWVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVVVVVVVVVVVVVWqqqqq' +
+  'qqqqqlpVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlpVVVVVVVVVVVVVVVVVVVVVVauqqqqqqqqqWlVVVVVV' +
+  'VVVVVVVVqaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVVVVVr6qqqqqqqqr6VVVVVVVVVVVVVVWVqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqtarVWpVVVVVVV1VVVVVVVVVXVWtqqqqqqqqqqpVVVVVVVVVVVVVVdWqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqpVa1VVVVVVlVVVVVVVVVVtVamqqqqqqqqqtlZVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'WlVqVVVVVVVpVVVVVVVVVWVVqaqqqqqqqqqVVVVVVVVVVVVVVVWVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVaVV' +
+  'VVVVVVVVVdWrqqqqqqqqapVVVVVVVVVVVVVVVZWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVpVVVVVVVVVVV1aqq' +
+  'qqqqqqrqpVdVVVVVVVVVVVVVqaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVatVVVVVVVVVVXVqqqqqqqqqqrnVlVV' +
+  'VVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpWVVVVVVVVVm1VVVVVVVVVVVVaqaqqqqqqql5XVVVVVVVVVVVVVaqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVVVVVVVVVVVVVVWtqqqqqqqqVlVVVVVVVVVVVVVVqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqVlVVVVVVVVVVVVVVVVVVVVVVX6mqqqqqqqpXVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qlpVVVlVVVVVVV9VVVVVVVVVVdVaqaqqqqqqql5VVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVVXV' +
+  'VlVVVVVVVVVV1VqpqqqqqqqqalpVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqtqpWVVVVVVVVVb9qVVdVVVVV9VXV' +
+  'qqmqqqqqqqrqVlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqmqlZVVVVVVVVVq2pVWlVVVVW1VtWqmqqqqqqqqqpa' +
+  'VVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqmqVVVVVVVVVVWqWlVVVVVVVZVWValVqaqqqqqqqldVVVVVVVVVVVVV' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqpaqWpVVVVVVVVVVWpVVVVVVVVVVVZVa1WtqqqqqqrqWVVVVVVVVVVVVVWqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqpqqalVVVVVVVVVVVlVVVVVVVVVVVVVbVa2qqqqqqmpWVlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqpqVVVVVVVVVVVWVbVVVVVVVVVVVVVVrqqqqqqqqp1aVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVV' +
+  'VVVVpVVVVVVVVVVVVVWqqqqqqqqqpmpVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVV1W9VVVVVVVVV' +
+  'VVVV1aqqqqqqqqqaWlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVW6qvVXVVVVVVVVVVW1qqqqqqqq' +
+  'qqpWVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVVVWqqpVpVVVVVVVVVVbWqqqqqqqqqqldVVVVVVVVV' +
+  'VVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVV6mqlWlVVVVVVVVVVraqqqqqqqqqqVlVVVVVVVVVVVaqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqpaVVVVVVVVVVWqapVWVVVVVVVV1f+rqqqqqqqqqqpeVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqlpVVVVVVVVVVapqVVVVVVVVVVW1qqqqqqqqqqqqqldVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVV' +
+  'VVVVqqpVVVVVVVVVVZWqaqmqqqqqqqqqVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVlVVVVVVVVVWqqlpVVVVV' +
+  'VVVVVapqpaqqqqqqqqpWVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlW9VlVVVVVVVaqqWlVVVVVVVVVVqlqVqqqq' +
+  'qqqqqlpVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqValVVVVVVVVVqqpaVVVVVVVVVVWqVpWqqqqqqqqqXlVVVVVV' +
+  'VVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVZVVVVVVVVVWqqmpVVVVVVVVVVaVWlaqqqqqqqqpeVVVVVVVVVVVVqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVaqqalVVVVVVVVVVlVaVqqqqqqqqempVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqVlVVVVVVVVVVqqqqVVVVVVVVVVVVVZWqqqqqqqpaWVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqapVVVVV' +
+  'VVVVVVWqqqpWVVVVVVVVVVVVtaqqqqqqqldVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVaqqqlpV' +
+  'VVVVVVVVVVW1qqqqqqqqXlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVqmqrWlVVVVVVVVX1Vamq' +
+  'qqqqqqpeVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVWqaqtaVVVVVVVVVbVWqaqqqqqqqlZlVVVV' +
+  'VVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVapqqlpVVVVVVVVVrVqpqqqqqqqqXulVVVVVVVVVVVWqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqpaqVlVVVVVVVVVVqmmqVpVVVVVVVVWtaqmqqqqqqqpaq1ZVVVVVVVVVVaqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqVapVVVVVVVVVVVWqqWpVVVZVVVVVVa1qqaqqqqqqquqqVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqmpVqVVV' +
+  'VVVVVVVVVaq/VlVVVVVVVVVVqaqVqqqqqqqqqnpVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVVVqqpW' +
+  'VVVVVVVVVVWVquqqqqqqqqqqWlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpqlVVVVVVVVVVVVVWqquppVVVVVVVVVVWp' +
+  'qqqqqqqqquppVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqq9VlVVVVVVVVVVVaqqqmpVVVVVVVVVVbWqqqqqqqqqeqlV' +
+  'VVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqq5VVVVZVVVVVVVVqqqqalVVVVVVVVVVtaqqqqqqqqqqqlZVVVVVVVVVVaqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqalWlVVZVVVVVVVWqqqpqVVVVVVVVVVW1qqqqqqqqqqqqVlVVVVVVVVVVqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqpqVZVVVVVVVVVVVaqqalVVVVVVVVVV1auqqqqqqqqqqqlVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqmpV' +
+  'VVVVVVVVVVVVqqpaVVVVVVVVVVXVVqqpqqqqqqpeVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVWq' +
+  'qlpV1VtVVVVVVVVWaamqqqqqqlpVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVVVVVaqqWlXVWlVVVVVV' +
+  'VZVWrqqqqqqqVlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqapaVVVVVVVVVVVVqqpWVZVqVVVVVVVVpaqqqqqqqqpe' +
+  'VVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVVVVWqqlalVmVVVVVVVVWpqqqqqqqqql6VVVVVVVVVVVVV' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqalVVVVVVVVVVVaqqVq1aVVVVVVVVVZWqqqqqqqqq6qlVVVVVVVVVVVWqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqpVaVVVVVVVVVVVVqqparVpVVVVVVVVVVamqqqqqqqqq61VVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpW' +
+  'VVVVVVVVVVVVVVWqqlpVWlVVVVVVVVVVpaqqqqqqqqrqVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqalVVtVpVVVVVVVVV' +
+  'VaqqalVZVVVVVVVVWlWVqqqqqqqqqq5VVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqpqVVW1WlVVVVVVVVVVqqpqVVVVVVVV' +
+  'VdWa/7aqqqqqqqqqdlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqrVVbVVVVVVVVVVVVWqqqpVVVVVVVVV1Zaqqqqqqqqq' +
+  'qqpVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqr5VVVVVVVVVVVVVVaqqqlVVVVVVVVWVVqqqqqqqqqqqqndVVVVVVVVV' +
+  'VVWqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVVVVqqqqVVVVVVVVVZVVqqqqqqqqqqqqalVVVVVVVVVVVaqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqVlVVVVVVVVVVVVWqqqpVdVVVVVVVVVWpqqqqqqqqqqpmVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqpaVVVVVVVVVVVVVaqqqqqVVlVVVVVVVamqqqqqqqqqqlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqn5VVVVVVVVV' +
+  'VVVVqqqqqlZVVVVVVVVVqZaqqqqqqqpqVlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqflVVVVVVVVVVVVWqqqqqVlVV' +
+  'VVVVVVWl2qqqqqqqqqpaVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqmpdVVVVVVVVVVVVVaqqqqpWVVVVVVVVVa2qqqqq' +
+  'qqqqqlpVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqalVVVVVVVVVVVVVVqqqaqlZWVVVVVVVVpaqqqqqqqqqqWlVVVVVV' +
+  'VVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpaVVVVVVVVVVVVVVWqqlpV1lpVVVVVVVWlqqqqqqqqqqpXVVVVVVVVVVVVqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqlZVVVVVVVVVVVVVVaqqVlWVWlVVVVVVVZWqqqqqqqqqql5VVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqVlVtVVVVVVVVVVVVqqpVVVVaVVVVVVVVpaqqqqqqqqqqWlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpV1WpVVVVV' +
+  'VVVVVVWqqlVVVVVVVVVVVVWtqqqqqqqqqqpaVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqmlXValVVVVVVVVVVVaqqtVZV' +
+  'VVVVVVVVX5WqqqqqqqqqqlZVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqVbVqVVVVVVVVVVVVqqqqWlVVVVVVVVVqVaqq' +
+  'qqqqqqqqVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpWpWpVVVVVVVVVVVWqqqpqVVVVVVVVVWVVqaqqqqqqqqpXVVVV' +
+  'VVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqla1WlVVVVVVVVVVVaqqqqpVVVVVVVVVVVWtqqqqqqqqqlpVVVVVVVVVVVWqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqVrVaVVVVVVVVVVVVqqqqWlVVVVVVVVVVVa+qqqqqqqqqVlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqpWVVpVVVVVVVVVVVWqqqpZVVVVVVVVVVVVq6qqqqqqqmpVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlVVWlVV' +
+  'VVVVVVVVVaqqqmpVVVVVVVVVVVWpqqqqqqqqelVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqpaVVVZVVVVVVVVVVVVqqqq' +
+  'WlVVVVVVVVVVVa+qqqqqqqpaVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqlpVVVlVVVVVVVVVVVWqqqpWVVVVVVVVVVVV' +
+  'paqqqqqqqnpVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlZVZVVVVVVVVVVVVaqqqlZVVVVVVVVVVVWlqqqqqqqqqlVV' +
+  'VVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqVlWlVVVVVVVVVVVVqqqqVdVXVVVVVVVV1aqVqqqqqqq6VlVVVVVVVVVVVaqq' +
+  'qqqqqqqqqqqqqqqqqqqquqpaValVVVVVVVVVVVWqqqpWVVpVVVVVVX29qv+vqqqqqppWVVVVVVVVVVVVqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqmpVpVVVVVVVVVVVVaqqql5VWVVVVVVVaauqaqmqqqqqVlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqalVV' +
+  'VVVVVVVVVVVVqqqqWlVVVVVVVVWrqqqqqqqqqqpVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVVVVVVq' +
+  'qapqVVVVVVVV1ZaqqqqqqqqqqldVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVaqqqmpVVVVVVfVV' +
+  'laqqqqqqqqqqVlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVqqqqVlVVVVVV9VZVqqqqqqqqqqpZ' +
+  'VVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVVVVVVWqqqpWVVVVVVWVVVWqqqqqqqqqalpVVVVVVVVVVVVV' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVVVVVVVaqqqlZ1VVVVVVVVVauqqqqqqqpWVVVVVVVVVVVVVVWqqqqqqqqqqqqq' +
+  'qqqqqqqqqp6qqlVVVVVVVVVVVVVVqqqqVqVVVVVVVVVVqqqqqqqqqlaVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'VVVVVVVVVVVVVVWqqqpalVVVVVVVVa2pqqqqqqqqZblaVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVVVVVV' +
+  'VaqqlVZVVVVVVVXVr6qqqqqqqqqrqVpVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVVVqqqqVlVVVVVV' +
+  'VZWqqqqqqqqqqqqqWlVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpaVVVVVVVVVVVVVVWqqmpVVVVVVVVVbZWmqqqqqqqq' +
+  'aqpXVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlpVVVVVVVVVVVVVVaqqVlVVVVVVVVVZlaqqqqqqqqqqrlVVVVVVVVVV' +
+  'VVWqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVVVVqqpVVVVVVVVVVVVVqqqqqqqqqqrWVVVVVVVVVVVVVaqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqVlVVVVVVVVVVVVWqqlVVVVVVVVVVVVWqqqqqqqqqqlZVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qlpVVVZVVVVVVVVVVaWqWlVVVVVVVVVVVaqqqqqqqqqqZlVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVlVVVVVV' +
+  'VVVVlapqVVVVVVVVVVVVqaqqqqqqquq1VVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpWVVVVVVVVVVVVVVWVqqpVVVVV' +
+  'VVVVX1WrqqqqqqqqalVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVWpqlVVVVVVVVVr1aqqqqqq' +
+  'qqpqVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVVV1aWqVVVVVVVV1WpWqqqqqqqqql5VVVVVVVVV' +
+  'VVVVVaqqqqqqqqqqqqqqqqqqqqqqqlVWVVVVVVVVVVVVVVVVpqpVVVVVVVWVqlapqqqqqqqqWlVVVVVVVVVVVVVVqqqqqqqq' +
+  'qqqqqqqqqqqqqqpqVVdVVVVVVVVVVVVVVVWvqlZVVVVVVZWqVqmqqqqqqmp7WVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqq' +
+  'qmpVV11VVVVVVVVVVVVV1Z9aVVVVVVVVVar6qqqqqqqqWllqVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqalWeW1VVVVVV' +
+  'VVVVVVX1WlZVVVVVVVVVqaqqqqqqqqqqlmpVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqpqlZqqVlVVVVVVVVVVVbZWVVVV' +
+  'VVVVVVWlqqqqqqqqqqpXalVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqmqVmqpWVVVVVVVVVVVVqlVVVVVVVVVVVbWqqqqq' +
+  'qqqqqlpZVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqmqqlVVVVVVVVVVVVVWVVVVVVVVVVVVtaqqqqqqqqqeVlVVVVVV' +
+  'VVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVVVVVVVVZVVVVVVVVVVVW1qqqqqqqqqldVVVVVVVVVVVVVVVWqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVVVVVVVVVVVVVVVVa2qqqqqqqqqmlVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqpaVVVVVVVVVVVVVVVVVVVVVVVVVVVVq6qqqqqqqqqqVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVV' +
+  'VVVVVVVVVVVVVVVVVVVV/dWrqqqqqqqqqqpbVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqq+ltVVVVVVVVVVVVVVVVV' +
+  'VVVVVVWtVuqqqqqqqqqqqlpVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqquWlVVVVVVVVVVVVVWVVVVVVVVVaWq6qqq' +
+  'qqqqqqqqalVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVZVVVVVVVVfpaq1qqqqqqqqqqpeVVVV' +
+  'VVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVWlVVVVVV1Vql6r6qqqqqqqqqql9VVVVVVVVVVVVVVaqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVqVVVVVVVVVqXqqqqqqqqqqqpZVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqVVVVVVVVVVVVVWlVVVVVVVVV1aqqqqqqqqqqqlVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqmpV' +
+  'VVVVVVVVVVVVVVVVVVVVVVXVr6qqqqqqqqqqWlVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqalVVVVVVVVVVVVVV' +
+  'VVVVVVVVVZWrqqqqqqqqqqpaVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVVVVVVVVVVVVVVVv6qq' +
+  'qqqqqqqqqndVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVVVVb+qqqqqqqqqqqrqVVVV' +
+  'VVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqV1VVVVVVVVVVVVVVVVVVVVXVq6qqqqqqqqqqqqpWVVVVVVVVVVVVVVVV' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqpeVVVVVVVVVVVVVVVVVVVVVZWqqqqqqqqqqqqqulVVVVVVVVVVVVVVVVWqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVlaqqqqqqqqqqqqpaVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qlVVVVVVVVVVVVVVVVVVVVW9qqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVVVV' +
+  'VVVVVVVV9WqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqapWVVVVVVVVVVVVVVVVVVW1aqmq' +
+  'qqqqqqqqqmpVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqmqlrVV1VVVVVVVVVVVVVVVa2qqqqqqqqqqqqqalVV' +
+  'VVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlaqqpVWVVVVVVVVVVVVVVVVqaqWqqqqqqqqqqpqVVVVVVVVVVVVVVVV' +
+  'VVWqqqqqqqqqqqqqqqqqqqqqqqqqVqmqpVZVVVVVVVVVVVVVVVVVqlWqqqqqqqqqqmpVVVVVVVVVVVVVVVVVVaqqqqqqqqqq' +
+  'qqqqqqqqqqqqmqpeqWqVVVVVVVVVVVVVVVVVVVWp1aqqqqqqqqqqXlVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qlalWlVVVVVVVVVVVVVVVVVVVaW/qqqqqqqqqqqqVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVV' +
+  'VVVVVVVVVVVVpaqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVVVWl' +
+  'qqqqqqqqqqqqqlZVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVVVVaWqqqqqqqqqqqqn' +
+  'VVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqVqVWVVVVVVVVVVVVVVVVdVVVraqqqqqqqqpqqlZVVVVVVVVVVVVV' +
+  'VVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVVVVVVWpVVWrqqqqqqqqqqqrVlVVVVVVVVVVVVVVVVVVqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVVVVala1aqqqqqqqqqq6lpVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqpeVVVVVVVVVVVVVVVXqVr7qqqqqqqqqqqqWlVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVV' +
+  'VVVVVVVVVVWlVamqqqqqqqqqqqpWVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVVVZVVZVV' +
+  'qqqqqqqqqqqqqlVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqmpVVlVVVVVVVVVVVVVVVZWqqqqqqqqqqqqq' +
+  'WVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqalVVVVVVVVVVVVVVVW1VlaqqqqqqqqqqqqpqVVVVVVVVVVVV' +
+  'VVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqm5VVVVVVVVVVVVVVVVVlVX1qqqqqqqqqqqqqlpVVVVVVVVVVVVVVVVVVVWqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqVlVVVVVVVVVVVVVVVVWVVrWqqqqqqqqqqqqqVlVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqp6XVVVVVVVVVVVVVVVVVVVr6qqqqqqqqqaqqpaVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqpfVVVV' +
+  'VVVVVVVVVVZVW1WqqqqqqqqqquqqalpVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVtVr' +
+  'laqqqqqqqqqqqqpqVlVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVVVa9VqVqqqqqqqqqqqq' +
+  'qlpVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVqlWpWqqqqqqqqqqqqqalVVVVVVVVVV' +
+  'VVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVVVaq1alaqqqqqqqqqqqqqqVVVVVVVVVVVVVVVVVVVVVaqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqmqqpeVVVVVVVVVVWqqmrVqqqqqqqqqqqqqqpWVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqpaqqmpVVVVVVVVVVaqqar6qqqqqqqqqqqqqql5VVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qlVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVWq' +
+  'qqqqqqqqqqqqqqqqqqpaVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlZVVVVVVVVVVauqqqqqqqqqqqqq' +
+  'qqqqqlpVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVVVVqmqpqqqqqqqqqqqqqqpqWlVVVVVV' +
+  'VVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqVmlVVVVVVVVVVVWqaqqqqqqqqqqqqqqqqlZpVVVVVVVVVVVVVVVVVVVV' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVVVVVapqqqqqqqqqqqqqqqqqVmlVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqlVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqpWVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqpq' +
+  'lWpVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqn5VVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqmqp6lVVVVVVVVVV' +
+  'VaqqqqqqqqqqqqqqqqpafVVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqaquqWlVVVVVVVVVVqqqqqqqqqqqq' +
+  'qqqqqmpVVVVVVVVVVVVVVVVVVVVVVaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqf1VVVVVVVVWqqqqqqqqqqqqqqqqqalVVVVVV' +
+  'VVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVVVa2qqqqqqqqqqqqqqqtq1VZVVVVVVVVVVVVVVVVV' +
+  'VVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpapVVVVVVVVVraqqqqqqqqqqqqpVqmqlWlVVVVVVVVVVVVVVVVVVVaqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqlalVVVVVVVVWtqqqqqqqqqqqqqlWtalVVVVVVVVVVVVVVVVVVVVVVqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqlVaVVVVVVVVVa6qqqqqqqqqqqqmVqlaVVVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqmVVVVVVVV' +
+  'VVVVqqqqqqqqqqqqaqVWVVVVVVVVVVVVVVVVVVVVVVVVlaqqqqqqqqqqqqqqqqqqqqqqqqqqqq5VVVVVVVVVVVWqqqqqqqqq' +
+  'qqpatbpVVVVVVVVVVVVVVVVVVVVVVVWlqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVaqqqqqqqqqqqlaVqlpVVVVV' +
+  'VVVVVVVVVVVVVVVVVZWqqqqqqqqqqqqqqqqqqqqqqqqqaqqqVVVVVVVVVVVVqqqqqqqqqqqqVpWqWlVVVVVVVVVVVVVVVVVV' +
+  'VVVVlaqqqqqqqqqqqqqqqqqqqqqqqqpqqqpVVVVVVVVVVVWqqqqqqqqqqqpVlapaVVVVVVVVVVVVVVVVVVVVVVVVqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqlVVVVVVVVVVVaqqqqqqqqqqqlVVqVV9VVVVVVVVVVVVVVVVVVVVVZWqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqV1VVVVVVVVVVqqqqqqqqqqqqVlVVVapVVVVVVVVVVVVVVVVVVVVVlaqqqqqqqqqqqqqqqqqqqqqqqqqqqpZVVVVV' +
+  'VVVVVVWqqqqqqqqqqqpWVVVVqVVVVVVVVVVVVVVVVVVVVVW1qqqqqqqqqqqqqqqqqqqqqqqqqqqqmlVVVVVVVVVVVaqqqqqq' +
+  'qqqqqlpVVVWlVVVVVVVVVVVVVVVVVVVVla2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqZVVWVVVVVVVVqqqqqqqaq6qqalVVVaVV' +
+  'VVVVVVVVVVVVVVVVVVXlqaqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVWqqqqqqlaqqmplVVtVVVVVVVVVVVVVVVVV' +
+  'VVVVVVWVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVVVVVVVVVVaqqqqqqlqqqWlVVWVVVVVVVVVVVVVVVVVVVVVVVXZWqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqlVV1VVVVVVVqqqqqqqaqqpWVVVVVVVVVVVVVVVVVVVVVVVVVVXVVaqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqVlW1VlVVVVWqqqqqqqqqqlVVVdVWVVVVVVVVVVVVVVVVVVVVVamaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpa' +
+  'VaVWVVVVVaqqqqqqqqpVVVVVVVZVVVVVVVVVVVVVVVVVVVVVqZqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVqVZVVVVVqqqq' +
+  'qqqqqlVVVVVVVVVVVVVVVVVVVVVVVVVVVVWrqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqatWqVVVVVVWqqqqqqqpqVVVVVVVV' +
+  'VVVVVVVVVVVVVVVVVVVVVamqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpq5apVVVVVVaqqqqqqqmpVVVVVVVVVVVVVVVVVVVVV' +
+  'VVVVVVV3qaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmqlqlVVVVVVqqqqqqqqalVVVVVVVVVVVVVVVVVVVVVVVVVV1aqpqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWqVVVVVVWqqqqqqqpaVWtVVVVVVVVVVVVVVVVVVVVVVVXVqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqpqVWVVVVVVVbqqqqqqqlrValVVVVVVVVVVVVVVVVVVVVVVVaWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qlZVVVVVVVVVqqqqqqqqVtWqVVVVVVVVVVVVVVVVVVVVVVVVqaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVVWq' +
+  'qmqrqqpWlWpVVVVVVVVVVVVVVVVVVVVVVdWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpWVVVVVVVVVaqq6qqqqlaVVlVV' +
+  'VVVVVVVVVVVVVVVVVVVVlaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlZbVVVVVVVVqqqqqqqqVVVVVVVVVVVVVVVVVVVV' +
+  'VVVVVVWlqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlmpVVVVVVVWqqqqqlqpVVVVVVVVVVVVVVVVVVVVVVVVVlZWqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmWlVVVVVVVaqqqlqValVVVVVVVVVVVVVVVVVVVVVVVVWl2aqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqpaVVVVVVVVqqaqVlVaVVVVVVVVVVVVVVVVVVVVVVVVVX21qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqlpVlVVVVVVq1apWVVVVvVVVVVVVVVVVVVVVVVVVVVVVpamqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVV' +
+  'VVqVqlZVVVVpVVVVVVVVVVVVVVVVVVVVVVW1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpeVVVVVVVVWvWq/lVVVVVV' +
+  'VVVVVVVVVVVVVVVVVVVVVaWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlpVVVVVVVVar6qqVlVVVVVVVVVVVVVVVVVV' +
+  'VVVVVVVltaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqalVVVVVVVVqXaqVaVVVVVVVVVVVVVVVVVVVVVVVVVampqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVlVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVtquqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqpaVVVVVVVWVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVq6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqlpVV1VVVVpVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWtVW' +
+  'VVVValXVW1VVVVVVVVVVVVVVVVVVVVVVVVVVWa2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqrapVpVVVWqVdVaVVVV' +
+  'VVVVVVVVVVVVVVVVVVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqValVVVapWtVZVVVVVVVVVVVVlVVVV' +
+  'VVVVVVVVpVWpqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5qlZaVVVVqlq1VlVVVVVVVVVVVVVVVVVVVVVVVVWpXqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmqWlZVVVWqWpVVVVVVVVVVVVVVVVVVVVVVVVVVVaq6qqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqp6VVVVVapWVVVVVVVVVVVVVVVVVVVVVVVVVVVVraqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqpVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVZWlqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'alVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVZeqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpa1VtVVVVVVVVV' +
+  'VVVVVVVVVVVVVVVVVVVVVVVVmqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqlnValVVVlVVVVVVVVVVVVVVVVVV' +
+  'VlVVVVVVZVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVdVqVVVaVVVVVVVVVVVVVVVVVdVWVVVVVVXpVZWq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpVpVpVdVpVVVVVVVVVVVVVVVVVvVZVVVVVVWpWtaqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqlWlVlVVWlVVVVVVVVVVVVVVVVWlVlVVVVVVmVWnqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqq1apWVVVWVVVVVVVVVVVVVVVVVbVaVVVVVVWpqq6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqr2qlVVVVVVVVVVVVVVVVVVVVVV5VpVVVVVVamqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVVVVVVVV' +
+  'VVVVVVVVVVVVVVXlWlVVVVVVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVVVVVVVVVVVVVVVVVVVVV' +
+  'VZVWVVVVVVWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqalVVVVVVVVVVVVVVVVVVVf1XaZVVVVVVuaqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVlVVVVVVVVVVVVVVW1VfqfpWlVZVVVWrqqqqqqqqqqqqqqmq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWlVVVVVVVVVVVdVa1WqlqmqVVlVZlaqqqqqqqqqqqqqqlaqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqpqVVVVVVVVVVVVVVmVWqWqqmpVlaqlqqqqqqqqqqqqqqqpqqqqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqlqpVVVVVVVVVVVVVVZVWpaqqalWVqtWqqqqqqqqqqqqqqqmqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqVqlVV' +
+  'VVVVVVVVVVVVVVWlqqpqVaV616qqqqqqqqqqqqqqpaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqtqlVVVVVVVVVVVVVVVVVV' +
+  'VamqqmpVlV65qqqqqqqqqqqqqqqVqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqWqVVW/VVVVVVWVVVVVVVVVq6qqqlXVVqWq' +
+  'qqqqqqqqqqqqqqWqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmpVVapVVVVVVVVVVVVVVVWrqqqqZpWmpaqqqqqqqqqqqqqq' +
+  'qaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqalWVqlVVVVVVVVXVb1VV1Wqqqqqq5qmbqqqqqqqqqqqqqqqpqqqqqqqqqqqq' +
+  'qqqqqqqqqqqqqqqqqqqqqqqmVqWqVVVVVVVVVb2q1Vu1qqqqqqqqqqqqqqqqqqqqqqqqqqWqqqqqqqqqqqqqqqqqqqqqqqqq' +
+  'qqqqqqqqqqpqpapVVVVVVVVVqaq1aquqqqqWqqqqqqqqqqqqqqqqqqqqpaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql' +
+  'alVVVVVVVVWqqrmqq6qqqqWqqqqqqqqqqqqqqqqqqqo='
 );
 
-const _cache = {};
+const _baseCache = {};
 const _wideCache = {};
 
 /**
@@ -269,36 +397,29 @@ export function resolveWideTarget(width, height, hintLoW) {
   return null;
 }
 
-/**
- * Builds (and caches) a `424×256` 2-bit Amiga index bitmap combining the `52px`
- * AI-outpainted left/right wings with the verbatim `320×256` original center.
- * @param {Uint8Array} center320 - Original 1994 `320×256` Amiga index bitmap.
- * @param {'part04'|'part11b'} key - Wing dataset key.
- * @returns {Uint8Array} `424×256` Amiga palette-index array.
- */
-export function getWideBg424(center320, key) {
-  if (_cache[key]) return _cache[key];
-  const packed = decodeBase64(key === 'part11b' ? PART11B_WINGS_B64 : PART04_WINGS_B64);
-  const out = new Uint8Array(WIDE_W * SRC_H);
+function getBaseWideBg(center320, key) {
+  if (_baseCache[key]) return _baseCache[key];
+  const is11b = key === 'part11b';
+  const wingW = is11b ? 124 : 52;
+  const baseW = SRC_W + wingW * 2;
+  const packed = decodeBase64(is11b ? PART11B_WINGS_568_B64 : PART04_WINGS_B64);
+  const out = new Uint8Array(baseW * SRC_H);
   let pi = 0;
   for (let y = 0; y < SRC_H; y++) {
-    const dstRow = y * WIDE_W;
-    // Left wing (52 pixels = 13 packed bytes)
-    for (let x = 0; x < WING_W; x += 4) {
+    const dstRow = y * baseW;
+    for (let x = 0; x < wingW; x += 4) {
       const b = packed[pi++];
       out[dstRow + x] = b & 3;
       out[dstRow + x + 1] = (b >>> 2) & 3;
       out[dstRow + x + 2] = (b >>> 4) & 3;
       out[dstRow + x + 3] = (b >>> 6) & 3;
     }
-    // Center 320 pixels: 100% verbatim original 1994 Amiga bitmap
     const srcRow = y * SRC_W;
     for (let x = 0; x < SRC_W; x++) {
-      out[dstRow + WING_W + x] = center320[srcRow + x];
+      out[dstRow + wingW + x] = center320[srcRow + x];
     }
-    // Right wing (52 pixels = 13 packed bytes)
-    const rBase = dstRow + WING_W + SRC_W;
-    for (let x = 0; x < WING_W; x += 4) {
+    const rBase = dstRow + wingW + SRC_W;
+    for (let x = 0; x < wingW; x += 4) {
       const b = packed[pi++];
       out[rBase + x] = b & 3;
       out[rBase + x + 1] = (b >>> 2) & 3;
@@ -306,42 +427,50 @@ export function getWideBg424(center320, key) {
       out[rBase + x + 3] = (b >>> 6) & 3;
     }
   }
-  _cache[key] = out;
-  return out;
+  const rec = { data: out, wingW: wingW, baseW: baseW };
+  _baseCache[key] = rec;
+  return rec;
+}
+
+export function getWideBg424(center320, key) {
+  return getWideBg(center320, key, 424);
 }
 
 /**
  * Builds (and caches) a `loW × 256` 2-bit Amiga index bitmap for ANY widescreen width:
  *   - Center `320×256` is always verbatim original 1994 artwork.
- *   - Inner `52px` on each side uses the AI-outpainted wings.
- *   - Beyond `424px` (e.g. 19.5:9 iPhone `520px`, 21:9 `568px`), seamlessly ping-pong
- *     reflects ONLY the outer `52px` AI wing so there is zero seam and zero center repetition!
+ *   - Uses native stored wing pixels up to `baseW` (`424` for `part04`, `568` = 21:9 for `part11b`).
+ *   - Beyond `baseW`, seamlessly ping-pong reflects ONLY the outer wing.
  * @param {Uint8Array} center320
  * @param {'part04'|'part11b'} key
  * @param {number} loW
  * @returns {Uint8Array}
  */
 export function getWideBg(center320, key, loW) {
-  const base424 = getWideBg424(center320, key);
-  if (loW === WIDE_W) return base424;
+  const base = getBaseWideBg(center320, key);
+  if (loW === base.baseW) return base.data;
   const ck = key + '_' + loW;
   if (_wideCache[ck]) return _wideCache[ck];
 
+  const baseData = base.data;
+  const baseW = base.baseW;
+  const wingW = base.wingW;
+  const span = (wingW - 1) * 2;
   const out = new Uint8Array(loW * SRC_H);
   const pad = (loW - SRC_W) >>> 1;
   for (let y = 0; y < SRC_H; y++) {
     const dstRow = y * loW;
-    const baseRow = y * WIDE_W;
+    const baseRow = y * baseW;
     const srcRow = y * SRC_W;
     for (let x = 0; x < pad; x++) {
-      const bx = WING_W - (pad - x);
+      const bx = wingW - (pad - x);
       if (bx >= 0) {
-        out[dstRow + x] = base424[baseRow + bx];
+        out[dstRow + x] = baseData[baseRow + bx];
       } else {
         const d = -bx;
-        const p = d % 102;
-        const mx = p < 51 ? p : (102 - p);
-        out[dstRow + x] = base424[baseRow + mx];
+        const p = d % span;
+        const mx = p < (wingW - 1) ? p : (span - p);
+        out[dstRow + x] = baseData[baseRow + mx];
       }
     }
     for (let x = 0; x < SRC_W; x++) {
@@ -349,14 +478,14 @@ export function getWideBg(center320, key, loW) {
     }
     const rStart = pad + SRC_W;
     for (let x = rStart; x < loW; x++) {
-      const bx = WING_W + SRC_W + (x - rStart);
-      if (bx < WIDE_W) {
-        out[dstRow + x] = base424[baseRow + bx];
+      const bx = wingW + SRC_W + (x - rStart);
+      if (bx < baseW) {
+        out[dstRow + x] = baseData[baseRow + bx];
       } else {
-        const d = bx - (WIDE_W - 1);
-        const p = d % 102;
-        const mx = (WIDE_W - 1) - (p < 51 ? p : (102 - p));
-        out[dstRow + x] = base424[baseRow + mx];
+        const d = bx - (baseW - 1);
+        const p = d % span;
+        const mx = (baseW - 1) - (p < (wingW - 1) ? p : (span - p));
+        out[dstRow + x] = baseData[baseRow + mx];
       }
     }
   }
