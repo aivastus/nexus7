@@ -536,8 +536,8 @@ export function bootNexus7Demo(options) {
         '  }\n' +
         '  float v;\n' +
         '  if (u_loW > 320.5) {\n' +
-        '    float topFy = 30.3 - 0.15346 * fx;\n' +
-        '    v = clamp((fy - topFy) / 43.2, 0.0, 1.0);\n' +
+        '    float topFy = 28.83 - 0.138776 * fx;\n' +
+        '    v = clamp((fy - topFy) / 46.37, 0.0, 1.0);\n' +
         '  } else {\n' +
         '    float topY = 35.0 - 0.1045 * fx;\n' +
         '    float botY = 97.6 - 0.160 * fx;\n' +

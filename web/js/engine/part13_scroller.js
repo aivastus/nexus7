@@ -55,10 +55,11 @@ const MAX_PTS = 24;
 const MAX_SLOTS = 64;
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const FLAT_REF_T = 24;
-const FLAT_SPACING_K = 5.5;
-const FLAT_SPEED_PX = 5.75;
+const FLAT_ORTHO_D = 166.0;
+const FLAT_SPACING_K = 5.85;
+const FLAT_SPEED_PX = 5.85;
 const FLAT_SPACE_PX = 48.0;
-const FLAT_SLOPE = -0.15346;
+const FLAT_SLOPE = -34.0 / 245.0;
 
 function sByte(byteOff) {
   return sinQ8((byteOff & 0x0FFF) >> 1);
@@ -219,9 +220,9 @@ export class Part13Scroller {
     this.flatTextLen = trimLen;
     let totalFlatPx = 0;
 
-    // Pre-project canonical 3D beveled glyphs at mid-flight depth `FLAT_REF_T` for
-    // constant-speed widescreen scrolling (preserving full 3D chrome bevels without
-    // right-to-left perspective speedup or width-dependent tempo jumps).
+    // Pre-project canonical 3D beveled glyphs with orthographic constant depth `FLAT_ORTHO_D`
+    // so parallel vertical stems keep uniform inter-letter spacing from top to bottom across
+    // widescreen displays instead of perspective-flaring bottoms touching before tops do.
     let flatGlobalMinX = 1e9;
     for (let g = 0; g < MAX_GLYPHS; g++) {
       const glyph = this.glyphs[g];
@@ -234,10 +235,8 @@ export class Part13Scroller {
         for (let pi = 0; pi < c.count; pi++) {
           const cx = c.x[pi] + FLAT_REF_T * this.velX;
           const cy = c.y[pi] + FLAT_REF_T * this.velY;
-          const cz = c.z[pi] + FLAT_REF_T * this.velZ;
-          const d = cz / 256.0 + 128.0;
-          const sx = cx / d;
-          const sy = cy / d + 144.0;
+          const sx = cx / FLAT_ORTHO_D;
+          const sy = cy / FLAT_ORTHO_D + 144.0;
           px[pi] = sx;
           py[pi] = sy;
           if (sx < flatGlobalMinX) flatGlobalMinX = sx;
@@ -358,7 +357,7 @@ export class Part13Scroller {
     this._ensureRibbonBounds();
     const fxOff = (loW - FRAME_W) >> 1; // maps 4:3 active fx=16..335 cleanly into center of loW
     const extraR = Math.max(0, (loW - fxOff) - 335);
-    const fyOff = Math.min(64, Math.max(20, Math.ceil(extraR * 0.16) + 20));
+    const fyOff = Math.min(72, Math.max(32, Math.ceil(extraR * 0.16) + 29));
     const frameH = Math.min(256 - (96 - fyOff), FRAME_H + fyOff * 2);
     this.wBufLoW = loW;
     this.wFrameH = frameH;
@@ -390,8 +389,8 @@ export class Part13Scroller {
       const rowOff = wy * loW;
       for (let wx = 0; wx < loW; wx++) {
         const fx = wx - fxOff;
-        const topFy = 30.3 - 0.15346 * fx;
-        let v = (fy - topFy) / 43.2;
+        const topFy = 28.83 - 0.138776 * fx;
+        let v = (fy - topFy) / 46.37;
         if (v < 0) v = 0;
         if (v > 1) v = 1;
         let srcX;
