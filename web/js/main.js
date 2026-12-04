@@ -1046,13 +1046,13 @@ export function bootNexus7Demo(options) {
     var tvWakeHttpUrl = options.wakeVideoUrl || (SCRIPT_DIR ? (SCRIPT_DIR + 'wake.mp4') : 'wake.mp4');
     var prevLoopStage = '';
     var endWakeDisabled = false;
-    var endInScreensaver = false;
-    var endAlternateYear = false;
-    var endStageEnteredMs = 0;
+    var endYearActivated = false;
+    var endStageEnteredWallMs = 0;
     var endPrevRafMs = 0;
     var endThrottledFrames = 0;
-    var endNormalFrames = 0;
-    var endLastUserActivityMs = nowMs();
+    var endLastUserActivityWallMs = Date.now();
+    var endWatchTimer = 0;
+    var endLastWatchWallMs = 0;
 
     /**
      * LG OLED webOS 5.0 (`Linux; NetCast; U; Chrome/79`) Screensaver Bypass
@@ -1090,15 +1090,13 @@ export function bootNexus7Demo(options) {
           try {
             var parsed = JSON.parse(msg);
             if (parsed && parsed.state === 'Active') {
-              if (endWakeDisabled) {
-                toggleEndYearOnScreensaverStart();
+              if (endWakeDisabled && (Date.now() - endStageEnteredWallMs) >= 10000) {
+                activateEndYearEasterEgg('webos');
               }
               b.call(
                 'luna://com.webos.service.tvpower/power/responseScreenSaverRequest',
                 JSON.stringify({ clientName: 'nexus7', ack: !!endWakeDisabled, timestamp: parsed.timestamp })
               );
-            } else if (parsed && parsed.state) {
-              onEndScreensaverExit();
             }
           } catch (_) {}
         };
@@ -1240,28 +1238,25 @@ export function bootNexus7Demo(options) {
       wakeLock = null;
     }
 
-    function toggleEndYearOnScreensaverStart() {
-      if (!endWakeDisabled || endInScreensaver) return;
+    function stopEndWatchTimer() {
+      if (endWatchTimer) {
+        clearInterval(endWatchTimer);
+        endWatchTimer = 0;
+      }
+    }
+
+    function activateEndYearEasterEgg(reason) {
+      if (!endWakeDisabled || endYearActivated) return;
       if (engine.prevStage !== 'part14_end') return;
-      endInScreensaver = true;
-      endNormalFrames = 0;
-      endAlternateYear = !endAlternateYear;
-      var yr = endAlternateYear
-        ? ((typeof Date !== 'undefined') ? new Date().getFullYear() : 2026)
-        : 1994;
+      endYearActivated = true;
+      stopEndWatchTimer();
+      var yr = (typeof Date !== 'undefined') ? new Date().getFullYear() : 2026;
+      if (yr < 1995) yr = 2026;
       engine.setEndScreenEasterEggYear(yr);
       engine.render(fb32, renderW, renderH);
       presentFrame();
-    }
-
-    function onEndScreensaverExit() {
-      if (!endInScreensaver) return;
-      endInScreensaver = false;
-      endThrottledFrames = 0;
-      endNormalFrames = 0;
-      var t = nowMs();
-      endStageEnteredMs = t;
-      endLastUserActivityMs = t;
+      _n7Tel('EASTEREGG', 'year=' + yr + ' reason=' + reason +
+        ' elapsed=' + Math.round((Date.now() - endStageEnteredWallMs) / 1000) + 's');
     }
 
     function syncStageWakePolicy(forceStageReset) {
@@ -1269,25 +1264,39 @@ export function bootNexus7Demo(options) {
       if (!forceStageReset && st === prevLoopStage) return;
       prevLoopStage = st;
       if (st === 'part14_end') {
-        // End screen reached: release screensaver preventors so the TV OLED screensaver
-        // can start normally and silently toggle between MCMXCIV and current Roman year!
+        // End screen reached: release screensaver preventors so the display screensaver /
+        // screen-off can trigger naturally, switching the Roman year strictly one-way once detected.
         endWakeDisabled = true;
-        endInScreensaver = false;
-        endAlternateYear = false;
-        endStageEnteredMs = nowMs();
-        endPrevRafMs = endStageEnteredMs;
+        endYearActivated = false;
+        endStageEnteredWallMs = Date.now();
+        endLastWatchWallMs = endStageEnteredWallMs;
+        endPrevRafMs = nowMs();
         endThrottledFrames = 0;
-        endNormalFrames = 0;
         releaseWakeLock();
         setTvWakePaused(true);
         teardownTvWakeVideo();
+        stopEndWatchTimer();
+        endWatchTimer = setInterval(function () {
+          if (!endWakeDisabled || endYearActivated) {
+            stopEndWatchTimer();
+            return;
+          }
+          var tW = Date.now();
+          var timerGap = tW - endLastWatchWallMs;
+          endLastWatchWallMs = tW;
+          if ((tW - endStageEnteredWallMs) < 15000) return;
+          if (timerGap >= 8500) {
+            activateEndYearEasterEgg('sleep-gap');
+          } else if ((tW - Math.max(endStageEnteredWallMs, endLastUserActivityWallMs)) >= 125000) {
+            activateEndYearEasterEgg('idle');
+          }
+        }, 4000);
       } else {
         var wasDisabled = endWakeDisabled;
         endWakeDisabled = false;
-        endInScreensaver = false;
-        endAlternateYear = false;
+        endYearActivated = false;
         endThrottledFrames = 0;
-        endNormalFrames = 0;
+        stopEndWatchTimer();
         if (wasDisabled && (starting || started) && !engine.paused) {
           requestWakeLock();
         }
@@ -1314,30 +1323,31 @@ export function bootNexus7Demo(options) {
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
-        if (endWakeDisabled && !endInScreensaver && (nowMs() - endStageEnteredMs) >= 4000) {
-          toggleEndYearOnScreensaverStart();
+        if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= 15000) {
+          activateEndYearEasterEgg('visibility-hidden');
         }
       } else if (document.visibilityState === 'visible') {
-        onEndScreensaverExit();
         if ((starting || started) && !engine.paused && !endWakeDisabled) {
           requestWakeLock();
         }
       }
     });
 
-    window.addEventListener('focus', function () {
-      onEndScreensaverExit();
+    window.addEventListener('pagehide', function () {
+      if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= 15000) {
+        activateEndYearEasterEgg('pagehide');
+      }
     });
 
     window.addEventListener('blur', function () {
-      var tNow = nowMs();
+      var tNow = Date.now();
       if (
         endWakeDisabled &&
-        !endInScreensaver &&
-        (tNow - endStageEnteredMs) >= 12000 &&
-        (tNow - endLastUserActivityMs) >= 12000
+        !endYearActivated &&
+        (tNow - endStageEnteredWallMs) >= 15000 &&
+        (tNow - endLastUserActivityWallMs) >= 12000
       ) {
-        toggleEndYearOnScreensaverStart();
+        activateEndYearEasterEgg('blur');
       }
     });
 
@@ -1360,13 +1370,11 @@ export function bootNexus7Demo(options) {
     }
 
     window.addEventListener('mousemove', function () {
-      endLastUserActivityMs = nowMs();
-      onEndScreensaverExit();
+      endLastUserActivityWallMs = Date.now();
       if (starting || started) showCursorBriefly();
     });
     window.addEventListener('mousedown', function () {
-      endLastUserActivityMs = nowMs();
-      onEndScreensaverExit();
+      endLastUserActivityWallMs = Date.now();
       if ((starting || started) && !hudVisible) hideCursorNow();
     });
 
@@ -1831,33 +1839,22 @@ export function bootNexus7Demo(options) {
       }
 
       syncStageWakePolicy(false);
-      if (endWakeDisabled) {
+      if (endWakeDisabled && !endYearActivated) {
         var rNow = nowMs();
         var rGap = endPrevRafMs ? (rNow - endPrevRafMs) : 0;
         endPrevRafMs = rNow;
-        if (!endInScreensaver) {
-          if ((rNow - endStageEnteredMs) >= 8000) {
-            if (rGap >= 700) {
-              endThrottledFrames++;
-              if (endThrottledFrames >= 3 || rGap >= 4000) {
-                toggleEndYearOnScreensaverStart();
-              }
-            } else {
-              endThrottledFrames = 0;
-              if ((rNow - Math.max(endStageEnteredMs, endLastUserActivityMs)) >= 135000) {
-                toggleEndYearOnScreensaverStart();
-              }
-            }
-          }
-        } else {
-          // Recover once screensaver stops throttling rAF (so the next screensaver toggles back!)
-          if (rGap > 0 && rGap < 250 && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
-            endNormalFrames++;
-            if (endNormalFrames >= 5) {
-              onEndScreensaverExit();
+        var wNow = Date.now();
+        if ((wNow - endStageEnteredWallMs) >= 15000) {
+          if (rGap >= 650) {
+            endThrottledFrames++;
+            if (endThrottledFrames >= 2 || rGap >= 2500) {
+              activateEndYearEasterEgg('raf-throttle');
             }
           } else {
-            endNormalFrames = 0;
+            endThrottledFrames = 0;
+            if ((wNow - Math.max(endStageEnteredWallMs, endLastUserActivityWallMs)) >= 125000) {
+              activateEndYearEasterEgg('idle');
+            }
           }
         }
       }
@@ -2323,8 +2320,7 @@ export function bootNexus7Demo(options) {
     });
     startBtn.addEventListener('click', function (e) { e.stopPropagation(); startDemo(); });
     document.addEventListener('touchend', function () {
-      endLastUserActivityMs = nowMs();
-      onEndScreensaverExit();
+      endLastUserActivityWallMs = Date.now();
       if (starting || started) {
         audio.unlock();
       }
@@ -2344,8 +2340,7 @@ export function bootNexus7Demo(options) {
     };
 
     window.addEventListener('keydown', function (ev) {
-      endLastUserActivityMs = nowMs();
-      onEndScreensaverExit();
+      endLastUserActivityWallMs = Date.now();
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       var code = ev.code || '';
       var kc = ev.keyCode || 0;
