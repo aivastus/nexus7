@@ -26,6 +26,7 @@
  */
 
 import { packAbgr, clamp, readU32LE } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const SRC_H = 256;
@@ -111,14 +112,15 @@ export class Part03Title {
     const pal = this.livePal;
     const bgCol = pal[0];
 
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
+    // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes):
     // Keeps Archmage's 320×256 artwork centered at exact PAL pixel aspect while
-    // filling the side wings with live Amiga `COLOR00` (`pal[0]`, so the white flash
-    // from Part 2 Voxel fills the entire 16:9 screen and cools smoothly to black!)
-    // and letting the `$07:33` horizontal shatter ribbons tear naturally into the wings.
-    if (height === SRC_H && (width === 848 || width === 424)) {
-      const hires = width === 848;
-      const padLo = 52; // (424 - 320) / 2 = 52 LoRes px (104 HIRES px)
+    // filling the side wings with live Amiga `COLOR00` (`pal[0]`) and letting the
+    // `$07:33` horizontal shatter ribbons tear naturally into the wings!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const hires = wt.hires;
+      const loW = wt.loW;
+      const padLo = wt.padLo;
       for (let sy = 0; sy < SRC_H; sy++) {
         const rowOff = sy * SRC_W;
         const dstBase = sy * width;
@@ -126,10 +128,10 @@ export class Part03Title {
         const xStart = padLo + shift;
         const xEnd = xStart + SRC_W;
 
+        outFb.fill(bgCol, dstBase, dstBase + width);
+        const lo0 = xStart < 0 ? 0 : xStart;
+        const lo1 = xEnd > loW ? loW : xEnd;
         if (hires) {
-          outFb.fill(bgCol, dstBase, dstBase + width);
-          const lo0 = xStart < 0 ? 0 : xStart;
-          const lo1 = xEnd > 424 ? 424 : xEnd;
           for (let lx = lo0; lx < lo1; lx++) {
             const c = pal[pixels[rowOff + (lx - xStart)]];
             const dx = dstBase + (lx << 1);
@@ -137,9 +139,6 @@ export class Part03Title {
             outFb[dx + 1] = c;
           }
         } else {
-          outFb.fill(bgCol, dstBase, dstBase + width);
-          const lo0 = xStart < 0 ? 0 : xStart;
-          const lo1 = xEnd > 424 ? 424 : xEnd;
           for (let lx = lo0; lx < lo1; lx++) {
             outFb[dstBase + lx] = pal[pixels[rowOff + (lx - xStart)]];
           }

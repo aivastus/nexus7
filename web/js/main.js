@@ -184,21 +184,49 @@ export function bootNexus7Demo(options) {
   var fsBtn = document.getElementById('nexus7-fs');
 
   var widescreen = false;
+  var wideHiresW = CANVAS_WIDE_W; // Dynamically adapted to display aspect (768..1536, mult of 16)
+  var wideAr = 16 / 9;
   var lowResMode = false;
 
   // Legacy CSS fallback (iOS 9–11 Safari) when CSS `min()` is unsupported:
-  // compute exact 4:3 or 16:9 stage size in JS on resize / orientationchange.
+  // compute exact 4:3 or arbitrary widescreen stage size in JS on resize / orientationchange.
   var hasCssMin = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' &&
     CSS.supports('width', 'min(1px, 2px)');
+  var hasCssDvh = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' &&
+    CSS.supports('height', '100dvh');
   function fitLegacyStage() {
     if (hasCssMin || !stage) return;
     var vw = window.innerWidth || document.documentElement.clientWidth;
     var vh = window.innerHeight || document.documentElement.clientHeight;
-    var ar = widescreen ? (16 / 9) : (4 / 3);
+    var ar = widescreen ? wideAr : (4 / 3);
     var w = Math.min(vw, vh * ar);
     var h = Math.min(vh, vw / ar);
     stage.style.width = Math.floor(w) + 'px';
     stage.style.height = Math.floor(h) + 'px';
+  }
+  function updateStageGeometry() {
+    if (!stage) return;
+    if (!widescreen) {
+      stage.style.width = '';
+      stage.style.height = '';
+      fitLegacyStage();
+      return;
+    }
+    if (!hasCssMin) {
+      fitLegacyStage();
+      return;
+    }
+    var arStr = wideAr.toFixed(6);
+    var invStr = (1 / wideAr).toFixed(6);
+    var vwUnit = hasCssDvh ? '100dvw' : '100vw';
+    var vhUnit = hasCssDvh ? '100dvh' : '100vh';
+    if (stage.classList.contains('n7-tv-wake')) {
+      stage.style.width = 'min(calc(' + vwUnit + ' - 2px), calc((' + vhUnit + ' - 2px) * ' + arStr + '))';
+      stage.style.height = 'min(calc(' + vhUnit + ' - 2px), calc((' + vwUnit + ' - 2px) * ' + invStr + '))';
+    } else {
+      stage.style.width = 'min(' + vwUnit + ', calc(' + vhUnit + ' * ' + arStr + '))';
+      stage.style.height = 'min(' + vhUnit + ', calc(' + vwUnit + ' * ' + invStr + '))';
+    }
   }
   if (!hasCssMin) {
     fitLegacyStage();
@@ -250,19 +278,25 @@ export function bootNexus7Demo(options) {
   var iosMirrorCanvas = null;
   var iosMirrorCtx = null;
 
-  function applyAspectMode(useWide) {
+  function applyAspectMode(useWide, targetHiresW, targetAr) {
     widescreen = !!useWide;
+    if (targetHiresW && targetHiresW >= 656) {
+      wideHiresW = targetHiresW;
+    }
+    if (targetAr && targetAr >= 1.4) {
+      wideAr = targetAr;
+    }
     if (stage) {
       if (widescreen) stage.classList.add('n7-wide');
       else stage.classList.remove('n7-wide');
     }
     var targetW = widescreen
-      ? (lowResMode ? (CANVAS_WIDE_W >> 1) : CANVAS_WIDE_W)
-      : (lowResMode ? (CANVAS_W >> 1) : CANVAS_W);
+      ? (lowResMode ? (wideHiresW >>> 1) : wideHiresW)
+      : (lowResMode ? (CANVAS_W >>> 1) : CANVAS_W);
     setRenderWidth(targetW);
     if (iosMirrorCanvas) {
-      var mw = widescreen ? CANVAS_WIDE_W : CANVAS_W;
-      var mh = widescreen ? 476 : 480;
+      var mw = widescreen ? wideHiresW : CANVAS_W;
+      var mh = 480;
       if (iosMirrorCanvas.width !== mw || iosMirrorCanvas.height !== mh) {
         iosMirrorCanvas.width = mw;
         iosMirrorCanvas.height = mh;
@@ -274,10 +308,10 @@ export function bootNexus7Demo(options) {
       }
     }
     if (sprCanvas) {
-      sprCanvas.style.width = widescreen ? ((128 * 100 / CANVAS_WIDE_W).toFixed(4) + '%') : '20%';
+      sprCanvas.style.width = widescreen ? ((128 * 100 / wideHiresW).toFixed(4) + '%') : '20%';
       sprLastHx = -99999;
     }
-    fitLegacyStage();
+    updateStageGeometry();
   }
 
   // Populate 18-stage jump selector (hidden behind `H`)
@@ -306,37 +340,57 @@ export function bootNexus7Demo(options) {
     var isTouchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
 
-    // Automatically engage respectful 16:9 widescreen (`848×256`) on widescreen displays
-    // (16:9 TVs, laptops, ultrawides, AND widescreen phones even when opened in portrait so
-    // rotating to landscape immediately fills the screen!) while keeping 4:3 displays (iPad) 4:3.
-    var initVw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
-    var initVh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
-    var scrW = (typeof window.screen !== 'undefined' && window.screen.width) ? window.screen.width : initVw;
-    var scrH = (typeof window.screen !== 'undefined' && window.screen.height) ? window.screen.height : initVh;
-    var scrLong = Math.max(scrW, scrH);
-    var scrShort = Math.min(scrW, scrH);
-    var initWide = (hasIosVideoFs || isTouchDevice)
-      ? (scrShort > 0 && (scrLong / scrShort) >= 1.48)
-      : (initVh > 0 && (initVw / initVh) >= 1.48);
-    if (initWide) {
-      applyAspectMode(true);
-      engine.setWidescreenHint(true);
+    // Compute exact PAL-aspect HIRES render width (multiple of 16, `656..1536`) for ANY display:
+    //   - 4:3 iPad (`1.33`) -> `640` (4:3)
+    //   - 16:10 MacBook (`1.60`) -> `768`
+    //   - 16:9 LG OLED / TV (`1.78`) -> `848`
+    //   - 19.5:9 iPhone 15 Pro Max (`2.17`) -> `1040` (`1040×480` fills full screen!)
+    //   - 21:9 Ultrawide (`2.37`) -> `1136`
+    function computeDisplayWideSpec() {
+      var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
+      var vh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
+      var scrW = (typeof window.screen !== 'undefined' && window.screen.width) ? window.screen.width : vw;
+      var scrH = (typeof window.screen !== 'undefined' && window.screen.height) ? window.screen.height : vh;
+      var scrLong = Math.max(scrW, scrH);
+      var scrShort = Math.min(scrW, scrH);
+      var ar = (hasIosVideoFs || isTouchDevice)
+        ? (scrShort > 0 ? (scrLong / scrShort) : 0)
+        : (vh > 0 ? (vw / vh) : 0);
+      if (ar < 1.42) return null;
+      var clampedAr = Math.min(3.2, ar);
+      var hiresW = Math.round((480 * clampedAr) / 16) * 16;
+      if (hiresW < 656) hiresW = 656;
+      if (hiresW > 1536) hiresW = 1536;
+      // Keep exact 16:9 `848` on standard 16:9 displays (`1.75..1.80`)
+      if (Math.abs(clampedAr - (16 / 9)) < 0.025) hiresW = CANVAS_WIDE_W;
+      return { hiresW: hiresW, ar: clampedAr };
+    }
+
+    var initSpec = computeDisplayWideSpec();
+    if (initSpec) {
+      applyAspectMode(true, initSpec.hiresW, initSpec.ar);
+      engine.setWideWidth(wideHiresW >>> 1);
     }
 
     var userToggledAspect = false;
     function syncAutoWidescreenOnResize() {
-      if (userToggledAspect || widescreen) return;
-      var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0);
-      var vh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
-      if (vh > 0 && (vw / vh) >= 1.48) {
-        applyAspectMode(true);
-        engine.setWidescreenHint(true);
+      var spec = computeDisplayWideSpec();
+      if (!spec) {
+        if (widescreen) updateStageGeometry();
+        return;
+      }
+      if (!widescreen && userToggledAspect) return;
+      if (!widescreen || spec.hiresW !== wideHiresW || Math.abs(spec.ar - wideAr) > 0.02) {
+        applyAspectMode(true, spec.hiresW, spec.ar);
+        engine.setWideWidth(wideHiresW >>> 1);
         if (started) {
           engine.render(fb32, renderW, renderH);
           presentFrame();
           updateHardwareSprite();
         }
         if (hudVisible) updateHud();
+      } else {
+        updateStageGeometry();
       }
     }
     window.addEventListener('resize', syncAutoWidescreenOnResize);
@@ -344,12 +398,13 @@ export function bootNexus7Demo(options) {
 
     // iPhone Safari does not expose `Element.requestFullscreen()` on `<div>`/`<canvas>`,
     // only `HTMLVideoElement.webkitEnterFullscreen()`. Pre-arm a muted offscreen mirror
-    // canvas (`848×476` in 16:9, `640×480` in 4:3) + `<video>` stream when available.
+    // canvas (`wideHiresW × 480` matching physical screen aspect, e.g. `1040×480` for 19.5:9
+    // iPhone 15 Pro Max, or `640×480` in 4:3) + `<video>` stream when available.
     var iosVideo = null;
     if (hasIosVideoFs) {
       try {
-        var mirrorW = widescreen ? CANVAS_WIDE_W : CANVAS_W;
-        var mirrorH = widescreen ? 476 : 480;
+        var mirrorW = widescreen ? wideHiresW : CANVAS_W;
+        var mirrorH = 480;
         iosMirrorCanvas = document.createElement('canvas');
         iosMirrorCanvas.width = mirrorW;
         iosMirrorCanvas.height = mirrorH;
@@ -568,6 +623,7 @@ export function bootNexus7Demo(options) {
       if (tvWakeActive) return;
       tvWakeActive = true;
       if (stage) stage.classList.add('n7-tv-wake');
+      updateStageGeometry();
       respawnTvWakeVideo();
       if (tvWakePulseTimer) clearInterval(tvWakePulseTimer);
       // Every 55 s (safely inside LG OLED's 120 s screensaver timeout), spawn a fresh
@@ -583,6 +639,7 @@ export function bootNexus7Demo(options) {
       if (isPaused) {
         tvWakeActive = false;
         if (stage) stage.classList.remove('n7-tv-wake');
+        updateStageGeometry();
         if (tvWakePulseTimer) {
           clearInterval(tvWakePulseTimer);
           tvWakePulseTimer = 0;
@@ -665,13 +722,33 @@ export function bootNexus7Demo(options) {
       }
       pauseBtn.textContent = engine.paused ? 'Resume' : 'Pause';
       muteBtn.textContent = audio.muted ? 'Unmute' : 'Mute';
-      if (aspectBtn) aspectBtn.textContent = widescreen ? '16:9' : '4:3';
+      if (aspectBtn) {
+        if (!widescreen) {
+          aspectBtn.textContent = '4:3';
+        } else if (Math.abs(wideAr - (16 / 9)) < 0.04) {
+          aspectBtn.textContent = '16:9';
+        } else if (Math.abs(wideAr - 1.6) < 0.04) {
+          aspectBtn.textContent = '16:10';
+        } else if (Math.abs(wideAr - (19.5 / 9)) < 0.06) {
+          aspectBtn.textContent = '19.5:9';
+        } else if (Math.abs(wideAr - (21 / 9)) < 0.08) {
+          aspectBtn.textContent = '21:9';
+        } else {
+          aspectBtn.textContent = (Math.round(wideAr * 90) / 10).toFixed(1) + ':9';
+        }
+      }
     }
 
     function toggleWidescreen() {
       userToggledAspect = true;
-      applyAspectMode(!widescreen);
-      engine.setWidescreenHint(widescreen);
+      if (!widescreen) {
+        var spec = computeDisplayWideSpec();
+        applyAspectMode(true, spec ? spec.hiresW : CANVAS_WIDE_W, spec ? spec.ar : (16 / 9));
+        engine.setWideWidth(wideHiresW >>> 1);
+      } else {
+        applyAspectMode(false);
+        engine.setWideWidth(0);
+      }
       if (started) {
         engine.render(fb32, renderW, renderH);
         presentFrame();
@@ -812,11 +889,11 @@ export function bootNexus7Demo(options) {
         sprLastY = sp.y;
         sprCanvas.style.top = ((sp.y * 100) / 256) + '%';
       }
-      var sw = stage ? stage.clientWidth : (widescreen ? CANVAS_WIDE_W : CANVAS_W);
+      var sw = stage ? stage.clientWidth : (widescreen ? wideHiresW : CANVAS_W);
       if (sp.hx !== sprLastHx || sw !== sprLastStageW) {
         sprLastHx = sp.hx;
         sprLastStageW = sw;
-        var baseW = widescreen ? CANVAS_WIDE_W : CANVAS_W;
+        var baseW = widescreen ? wideHiresW : CANVAS_W;
         var tx = ((sp.hx * sw) / baseW).toFixed(2) + 'px';
         var tf = 'translate3d(' + tx + ',0,0)';
         sprCanvas.style.webkitTransform = tf;

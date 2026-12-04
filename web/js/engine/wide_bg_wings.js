@@ -239,6 +239,35 @@ const PART11B_WINGS_B64 = (
 );
 
 const _cache = {};
+const _wideCache = {};
+
+/**
+ * Resolves whether `(width, height)` is a widescreen target (`height === 256`,
+ * wider than 4:3 `320`/`640`) and returns `{ loW, hires, padLo }`, or `null` for 4:3.
+ * Uses `hintLoW` when provided so even 32:9 LoRes (`768`) vs 16:10 HIRES (`768`) is unambiguous!
+ * @param {number} width
+ * @param {number} height
+ * @param {number} [hintLoW]
+ */
+export function resolveWideTarget(width, height, hintLoW) {
+  if (height !== SRC_H || width === 320 || width === 640) return null;
+  if (hintLoW && hintLoW > SRC_W) {
+    if (width === (hintLoW << 1)) {
+      return { loW: hintLoW, hires: true, padLo: (hintLoW - SRC_W) >>> 1 };
+    }
+    if (width === hintLoW) {
+      return { loW: hintLoW, hires: false, padLo: (hintLoW - SRC_W) >>> 1 };
+    }
+  }
+  if (width > 640 && (width & 15) === 0) {
+    const loW = width >>> 1;
+    return { loW: loW, hires: true, padLo: (loW - SRC_W) >>> 1 };
+  }
+  if (width > SRC_W && width < 640 && (width & 7) === 0) {
+    return { loW: width, hires: false, padLo: (width - SRC_W) >>> 1 };
+  }
+  return null;
+}
 
 /**
  * Builds (and caches) a `424×256` 2-bit Amiga index bitmap combining the `52px`
@@ -278,5 +307,59 @@ export function getWideBg424(center320, key) {
     }
   }
   _cache[key] = out;
+  return out;
+}
+
+/**
+ * Builds (and caches) a `loW × 256` 2-bit Amiga index bitmap for ANY widescreen width:
+ *   - Center `320×256` is always verbatim original 1994 artwork.
+ *   - Inner `52px` on each side uses the AI-outpainted wings.
+ *   - Beyond `424px` (e.g. 19.5:9 iPhone `520px`, 21:9 `568px`), seamlessly ping-pong
+ *     reflects ONLY the outer `52px` AI wing so there is zero seam and zero center repetition!
+ * @param {Uint8Array} center320
+ * @param {'part04'|'part11b'} key
+ * @param {number} loW
+ * @returns {Uint8Array}
+ */
+export function getWideBg(center320, key, loW) {
+  const base424 = getWideBg424(center320, key);
+  if (loW === WIDE_W) return base424;
+  const ck = key + '_' + loW;
+  if (_wideCache[ck]) return _wideCache[ck];
+
+  const out = new Uint8Array(loW * SRC_H);
+  const pad = (loW - SRC_W) >>> 1;
+  for (let y = 0; y < SRC_H; y++) {
+    const dstRow = y * loW;
+    const baseRow = y * WIDE_W;
+    const srcRow = y * SRC_W;
+    for (let x = 0; x < pad; x++) {
+      const bx = WING_W - (pad - x);
+      if (bx >= 0) {
+        out[dstRow + x] = base424[baseRow + bx];
+      } else {
+        const d = -bx;
+        const p = d % 102;
+        const mx = p < 51 ? p : (102 - p);
+        out[dstRow + x] = base424[baseRow + mx];
+      }
+    }
+    for (let x = 0; x < SRC_W; x++) {
+      out[dstRow + pad + x] = center320[srcRow + x];
+    }
+    const rStart = pad + SRC_W;
+    for (let x = rStart; x < loW; x++) {
+      const bx = WING_W + SRC_W + (x - rStart);
+      if (bx < WIDE_W) {
+        out[dstRow + x] = base424[baseRow + bx];
+      } else {
+        const d = bx - (WIDE_W - 1);
+        const p = d % 102;
+        const mx = (WIDE_W - 1) - (p < 51 ? p : (102 - p));
+        out[dstRow + x] = base424[baseRow + mx];
+      }
+    }
+  }
+  _wideCache[ck] = out;
   return out;
 }

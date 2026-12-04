@@ -44,20 +44,15 @@
  */
 
 import { sinQ8, cosQ8, packAbgr, divTrunc, readU16LE, readI16LE, readAbgrPalette } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 const FRAME_W = 352;
 const FRAME_H = 96;
-const WIDE_LO_W = 424; // 52 left + 320 center + 52 right (fx = -36..387)
-const WIDE_HIRES_W = 848;
-const WIDE_FRAME_H = 112; // sy = 88..199 (fy = -8..103, covers diagonal ribbon in both wings!)
-const WIDE_FX_OFF = 36; // wx = fx + 36 (so 4:3 active fx=16..335 maps to wx=52..371!)
-const WIDE_FY_OFF = 8; // wy = fy + 8 (so 4:3 active fy=0..95 maps to wy=8..103 -> sy=96..191!)
 const NUM_FRAMES = 16;
 const MAX_GLYPHS = 30;
 const MAX_CONTOURS = 4;
 const MAX_PTS = 24;
-const MAX_SLOTS = 32;
-const WIDE_SPAWN_BACK = 16; // Back-steps spawn by 16 VBLs in 16:9 (`minSpawnX = 404 > 387` right edge!)
+const MAX_SLOTS = 64;
 const BLACK_ABGR = packAbgr(0, 0, 0);
 
 function sByte(byteOff) {
@@ -222,38 +217,48 @@ export class Part13Scroller {
     this.dirty = true;
     this.wideDirty = true;
     this.wideEnabled = false;
+    this.wideLoW = 0;
+    this.wBufLoW = 0;
+    this.wFrameH = 0;
+    this.wFxOff = 0;
+    this.wFyOff = 0;
 
-    // Lazy 16:9 widescreen (`424 × 112`) mask, extruded buffer & precomputed ribbon UV map
+    // Lazy arbitrary-aspect widescreen mask, extruded buffer & precomputed ribbon UV map
     this.wideMask = null;
     this.wideFb = null;
     this.wideColVal = null;
-    this.wideRowLast424 = null;
-    this.wideRowLast848 = null;
+    this.wideRowLastLo = null;
+    this.wideRowLastHi = null;
     this.wideRibbonMap = null; // -1 = outside ribbon, else `srcY * 352 + srcX`
 
     this.reset();
   }
 
-  _ensureWideBuffers() {
-    if (this.wideMask) return;
-    this.wideMask = new Uint8Array(WIDE_LO_W * WIDE_FRAME_H);
-    this.wideFb = new Uint8Array(WIDE_LO_W * WIDE_FRAME_H);
-    this.wideColVal = new Uint8Array(WIDE_LO_W);
-    this.wideRowLast424 = new Uint32Array(WIDE_LO_W);
-    this.wideRowLast848 = new Uint32Array(WIDE_HIRES_W);
+  _ensureWideBuffers(loW) {
+    if (this.wideMask && this.wBufLoW === loW) return;
+    const fxOff = (loW - FRAME_W) >> 1; // maps 4:3 active fx=16..335 cleanly into center of loW
+    const extraR = Math.max(0, (loW - fxOff) - 335);
+    const fyOff = Math.min(48, Math.max(8, Math.ceil(extraR * 0.12) + 4));
+    const frameH = Math.min(256 - (96 - fyOff), FRAME_H + fyOff * 2);
+    this.wBufLoW = loW;
+    this.wFrameH = frameH;
+    this.wFxOff = fxOff;
+    this.wFyOff = fyOff;
+
+    this.wideMask = new Uint8Array(loW * frameH);
+    this.wideFb = new Uint8Array(loW * frameH);
+    this.wideColVal = new Uint8Array(loW);
+    this.wideRowLastLo = new Uint32Array(loW);
+    this.wideRowLastHi = new Uint32Array(loW << 1);
 
     // Precompute exact diagonal perspective continuation of the 352×96 chrome ribbon:
-    //   - Center `fx = 0..335, fy = 0..95`: exact 1:1 original `framesRaw` pixels!
-    //   - Right wing (`fx = 336..387`) & left wing (`fx = -36..-1`): follow the ribbon's
-    //     exact linear perspective slope (`topY = 35 - 0.1045*fx`, `botY = 97.6 - 0.160*fx`)
-    //     with ping-pong mirror sampling so the 16-frame chrome wave shimmers seamlessly!
-    const map = new Int32Array(WIDE_LO_W * WIDE_FRAME_H);
+    const map = new Int32Array(loW * frameH);
     map.fill(-1);
-    for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
-      const fy = wy - WIDE_FY_OFF;
-      const rowOff = wy * WIDE_LO_W;
-      for (let wx = 0; wx < WIDE_LO_W; wx++) {
-        const fx = wx - WIDE_FX_OFF;
+    for (let wy = 0; wy < frameH; wy++) {
+      const fy = wy - fyOff;
+      const rowOff = wy * loW;
+      for (let wx = 0; wx < loW; wx++) {
+        const fx = wx - fxOff;
         if (fx >= 0 && fx <= 335 && fy >= 0 && fy < FRAME_H) {
           map[rowOff + wx] = fy * FRAME_W + fx;
         } else {
@@ -271,7 +276,6 @@ export class Part13Scroller {
               const p = d % 228;
               srcX = p < 114 ? (16 + p) : (130 - (p - 114));
             } else {
-              // fx in 0..335 but fy slightly below 95 on far left overscan (fx 0..15)
               srcX = fx < 16 ? (16 + (16 - fx)) : fx;
             }
             const sTop = 35.0 - 0.1045 * srcX;
@@ -415,6 +419,11 @@ export class Part13Scroller {
     this.frameIdx = (this.frameIdx + 1) & (NUM_FRAMES - 1);
 
     // 2. Step all active 3D characters & spawn/retire
+    const activeWideW = this.wideLoW > 320 ? this.wideLoW : (this.wideEnabled ? 424 : 0);
+    const extraHalf = activeWideW > 320 ? ((activeWideW - 320) >>> 1) : 0;
+    const spawnBack = extraHalf > 0 ? Math.ceil(extraHalf * 0.36) : 0;
+    const retireTimer = extraHalf > 0 ? -(65 + spawnBack + Math.ceil(extraHalf * 0.28)) : -65;
+
     let slotIdx = this.head;
     while (slotIdx !== this.tail) {
       const slot = this.slots[slotIdx];
@@ -436,10 +445,10 @@ export class Part13Scroller {
           if (gi >= 0) {
             const g = this.glyphs[gi];
             const contours = cloneContours(g.contours, g.numContours);
-            if (this.wideEnabled) {
-              const bx = this.velX * WIDE_SPAWN_BACK;
-              const by = this.velY * WIDE_SPAWN_BACK;
-              const bz = this.velZ * WIDE_SPAWN_BACK;
+            if (spawnBack > 0) {
+              const bx = this.velX * spawnBack;
+              const by = this.velY * spawnBack;
+              const bz = this.velZ * spawnBack;
               for (let ci = 0; ci < g.numContours; ci++) {
                 const c = contours[ci];
                 for (let pi = 0; pi < c.count; pi++) {
@@ -465,7 +474,7 @@ export class Part13Scroller {
         this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
       }
 
-      if (slot.timer === (this.wideEnabled ? -85 : -65)) {
+      if (slot.timer <= retireTimer) {
         this.head = (this.head + 1) & (MAX_SLOTS - 1);
       }
 
@@ -480,6 +489,10 @@ export class Part13Scroller {
 
   _rebuildWideFrame() {
     this.wideDirty = false;
+    const loW = this.wBufLoW;
+    const frameH = this.wFrameH;
+    const fxOff = this.wFxOff;
+    const fyOff = this.wFyOff;
     const mask = this.wideMask;
     mask.fill(0);
     const sx = this.sxScratch;
@@ -497,11 +510,11 @@ export class Part13Scroller {
             ok = false;
             break;
           }
-          sx[pi] = divTrunc(c.x[pi], denom) + 176 + WIDE_FX_OFF;
-          sy[pi] = divTrunc(c.y[pi], denom) + 48 + WIDE_FY_OFF;
+          sx[pi] = divTrunc(c.x[pi], denom) + 176 + fxOff;
+          sy[pi] = divTrunc(c.y[pi], denom) + 48 + fyOff;
         }
         if (ok) {
-          this.drawFilledPolyW(mask, WIDE_LO_W, WIDE_FRAME_H, sx, sy, c.count);
+          this.drawFilledPolyW(mask, loW, frameH, sx, sy, c.count);
         }
       }
       slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);
@@ -514,9 +527,9 @@ export class Part13Scroller {
     const rMap = this.wideRibbonMap;
     colVal.fill(0);
 
-    for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
-      const mrow = wy * WIDE_LO_W;
-      for (let wx = 0; wx < WIDE_LO_W; wx++) {
+    for (let wy = 0; wy < frameH; wy++) {
+      const mrow = wy * loW;
+      for (let wx = 0; wx < loW; wx++) {
         if (mask[mrow + wx] !== 0) {
           const mIdx = rMap[mrow + wx];
           let texV = 0;
@@ -587,50 +600,55 @@ export class Part13Scroller {
   }
 
   render(outFb, width, height) {
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) 3D extruded chrome scroller
-    if (height === 256 && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
-      this._ensureWideBuffers();
+    // Native arbitrary-aspect widescreen 3D extruded chrome scroller
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      this.wideEnabled = true;
+      this.wideLoW = loW;
+      this._ensureWideBuffers(loW);
       if (this.wideDirty) this._rebuildWideFrame();
       const pal = this.pal;
       const wFb = this.wideFb;
-      const topBlackRows = 96 - WIDE_FY_OFF; // 88
-      const extStartRow = topBlackRows + WIDE_FRAME_H; // 200
-      const lastRow = (WIDE_FRAME_H - 1) * WIDE_LO_W;
+      const frameH = this.wFrameH;
+      const topBlackRows = 96 - this.wFyOff;
+      const extStartRow = topBlackRows + frameH;
+      const lastRow = (frameH - 1) * loW;
 
       outFb.fill(BLACK_ABGR, 0, topBlackRows * width);
-      if (width === WIDE_HIRES_W) {
-        for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
-          const rowOff = wy * WIDE_LO_W;
-          const dstBase = (wy + topBlackRows) * WIDE_HIRES_W;
-          for (let wx = 0, d = dstBase; wx < WIDE_LO_W; wx++, d += 2) {
+      if (wt.hires) {
+        for (let wy = 0; wy < frameH; wy++) {
+          const rowOff = wy * loW;
+          const dstBase = (wy + topBlackRows) * width;
+          for (let wx = 0, d = dstBase; wx < loW; wx++, d += 2) {
             const c = pal[wFb[rowOff + wx]];
             outFb[d] = c;
             outFb[d + 1] = c;
           }
         }
-        const rLast = this.wideRowLast848;
-        for (let wx = 0, d = 0; wx < WIDE_LO_W; wx++, d += 2) {
+        const rLast = this.wideRowLastHi;
+        for (let wx = 0, d = 0; wx < loW; wx++, d += 2) {
           const c = pal[wFb[lastRow + wx] & 0x0F];
           rLast[d] = c;
           rLast[d + 1] = c;
         }
         for (let sy = extStartRow; sy < 256; sy++) {
-          outFb.set(rLast, sy * WIDE_HIRES_W);
+          outFb.set(rLast, sy * width);
         }
       } else {
-        for (let wy = 0; wy < WIDE_FRAME_H; wy++) {
-          const rowOff = wy * WIDE_LO_W;
-          const dstBase = (wy + topBlackRows) * WIDE_LO_W;
-          for (let wx = 0; wx < WIDE_LO_W; wx++) {
+        for (let wy = 0; wy < frameH; wy++) {
+          const rowOff = wy * loW;
+          const dstBase = (wy + topBlackRows) * loW;
+          for (let wx = 0; wx < loW; wx++) {
             outFb[dstBase + wx] = pal[wFb[rowOff + wx]];
           }
         }
-        const rLast = this.wideRowLast424;
-        for (let wx = 0; wx < WIDE_LO_W; wx++) {
+        const rLast = this.wideRowLastLo;
+        for (let wx = 0; wx < loW; wx++) {
           rLast[wx] = pal[wFb[lastRow + wx] & 0x0F];
         }
         for (let sy = extStartRow; sy < 256; sy++) {
-          outFb.set(rLast, sy * WIDE_LO_W);
+          outFb.set(rLast, sy * loW);
         }
       }
       return;

@@ -33,14 +33,11 @@
  */
 
 import { sinQ8, cosQ8, packAbgr, readU32LE } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 export const GRID_W = 64;
 export const GRID_H = 128;
 const GRID_N = GRID_W * GRID_H;
-const WIDE_PAD_G = 21; // 21 left + 64 center + 21 right = 106 cols (424 LoRes / 848 HIRES px!)
-const WIDE_GRID_W = GRID_W + WIDE_PAD_G * 2; // 106
-const WING_COLS = WIDE_PAD_G * 2; // 42 wing columns
-const WING_N = WING_COLS * GRID_H;
 const RING_LEN = 16;
 
 const SPR_W = 128;
@@ -158,8 +155,11 @@ export class Part09Warper {
     this.qX = new Int32Array(12);
     this.qY = new Int32Array(12);
 
-    // Lazy 16:9 widescreen (`21` left + `21` right wing columns = `42 × 128`) ring buffers
+    // Lazy arbitrary-aspect widescreen wing ring buffers
     this.wideEnabled = false;
+    this.wideLoW = 0;
+    this.widePadG = 0;
+    this.wingCols = 0;
     this.wingRingR = null;
     this.wingRingG = null;
     this.wingRingB = null;
@@ -171,20 +171,26 @@ export class Part09Warper {
     this.reset();
   }
 
-  _ensureWideBuffers() {
-    if (this.wingFrameRgb) return;
+  _ensureWideBuffers(loW) {
+    const targetLoW = loW > 320 ? loW : (this.wideLoW > 320 ? this.wideLoW : 424);
+    const padG = ((targetLoW >>> 2) - GRID_W) >>> 1;
+    const wCols = padG * 2;
+    if (this.wingFrameRgb && this.wingCols === wCols) return;
+    this.widePadG = padG;
+    this.wingCols = wCols;
+    const wN = wCols * GRID_H;
     this.wingRingR = [];
     this.wingRingG = [];
     this.wingRingB = [];
     for (let ri = 0; ri < RING_LEN; ri++) {
-      this.wingRingR.push(new Uint8Array(WING_N));
-      this.wingRingG.push(new Uint8Array(WING_N));
-      this.wingRingB.push(new Uint8Array(WING_N));
+      this.wingRingR.push(new Uint8Array(wN));
+      this.wingRingG.push(new Uint8Array(wN));
+      this.wingRingB.push(new Uint8Array(wN));
     }
-    this.wingSumR = new Uint16Array(WING_N);
-    this.wingSumG = new Uint16Array(WING_N);
-    this.wingSumB = new Uint16Array(WING_N);
-    this.wingFrameRgb = new Uint32Array(WING_N);
+    this.wingSumR = new Uint16Array(wN);
+    this.wingSumG = new Uint16Array(wN);
+    this.wingSumB = new Uint16Array(wN);
+    this.wingFrameRgb = new Uint32Array(wN);
     this.wingFrameRgb.fill(BLACK_ABGR);
   }
 
@@ -319,11 +325,12 @@ export class Part09Warper {
       }
     }
 
-    // Native 16:9 wings (`gx = -21..-1` and `gx = 64..84`): extrapolate the exact
-    // unwrapped bicubic Hermite surface into the seamlessly-tiling 256×256 texture
-    // with the same 16-frame rolling box motion blur!
-    if (this.wideEnabled) {
-      this._ensureWideBuffers();
+    // Native arbitrary-aspect wings: extrapolate the exact unwrapped bicubic Hermite surface
+    // into the seamlessly-tiling 256×256 texture with the same 16-frame rolling box motion blur!
+    if (this.wideEnabled || this.wideLoW > 320) {
+      this._ensureWideBuffers(this.wideLoW);
+      const padG = this.widePadG;
+      const wCols = this.wingCols;
       const wrr = this.wingRingR[slot], wrg = this.wingRingG[slot], wrb = this.wingRingB[slot];
       const wsr = this.wingSumR, wsg = this.wingSumG, wsb = this.wingSumB;
       const wFrame = this.wingFrameRgb;
@@ -336,8 +343,8 @@ export class Part09Warper {
       const uBotTan0 = qY[5] - qY[4];
       const uBotTanD = (qY[8] - qY[7]) - uBotTan0;
 
-      for (let wi = 0; wi < WING_COLS; wi++) {
-        const gx = wi < WIDE_PAD_G ? (wi - WIDE_PAD_G) : (GRID_W + (wi - WIDE_PAD_G));
+      for (let wi = 0; wi < wCols; wi++) {
+        const gx = wi < padG ? (wi - padG) : (GRID_W + (wi - padG));
         const t = gx * 0.015625; // gx / 64
         const vp0 = Math.floor(evalCubicF(qX[1], qX[0], qX[9], qX[10], t));
         const vt0 = (vTopTan0 + t * vTopTanD) | 0;
@@ -359,7 +366,7 @@ export class Part09Warper {
           stepCubic(vCol);
 
           const nr = tr[tidx], ng = tg[tidx], nb = tb[tidx];
-          const p = gy * WING_COLS + wi;
+          const p = gy * wCols + wi;
           wsr[p] = wsr[p] - wrr[p] + nr;
           wsg[p] = wsg[p] - wrg[p] + ng;
           wsb[p] = wsb[p] - wrb[p] + nb;
@@ -432,19 +439,23 @@ export class Part09Warper {
     }
 
     const frameRgb = this.frameRgb;
-    if (height === 256 && (width === 848 || width === 424)) {
-      if (!this.wideEnabled) {
-        this.wideEnabled = true;
-        this._ensureWideBuffers();
-      }
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      this.wideEnabled = true;
+      this.wideLoW = loW;
+      this._ensureWideBuffers(loW);
+      const padG = this.widePadG;
+      const wCols = this.wingCols;
       const wFrame = this.wingFrameRgb;
-      const hires = width === 848;
+      const hires = wt.hires;
+      const hiresW = loW << 1;
       for (let gy = 0; gy < GRID_H; gy++) {
         const gRow = gy * GRID_W;
-        const wRow = gy * WING_COLS;
+        const wRow = gy * wCols;
         const row0 = (gy * 2) * width;
         if (hires) {
-          for (let wi = 0; wi < WIDE_PAD_G; wi++) {
+          for (let wi = 0; wi < padG; wi++) {
             const c = wFrame[wRow + wi];
             const p = row0 + (wi << 3);
             outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
@@ -452,54 +463,54 @@ export class Part09Warper {
           }
           for (let gx = 0; gx < GRID_W; gx++) {
             const c = frameRgb[gRow + gx];
-            const p = row0 + ((WIDE_PAD_G + gx) << 3);
+            const p = row0 + ((padG + gx) << 3);
             outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
             outFb[p + 4] = c; outFb[p + 5] = c; outFb[p + 6] = c; outFb[p + 7] = c;
           }
-          for (let wi = 0; wi < WIDE_PAD_G; wi++) {
-            const c = wFrame[wRow + WIDE_PAD_G + wi];
-            const p = row0 + ((WIDE_PAD_G + GRID_W + wi) << 3);
+          for (let wi = 0; wi < padG; wi++) {
+            const c = wFrame[wRow + padG + wi];
+            const p = row0 + ((padG + GRID_W + wi) << 3);
             outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
             outFb[p + 4] = c; outFb[p + 5] = c; outFb[p + 6] = c; outFb[p + 7] = c;
           }
         } else {
-          for (let wi = 0; wi < WIDE_PAD_G; wi++) {
+          for (let wi = 0; wi < padG; wi++) {
             const c = wFrame[wRow + wi];
             const p = row0 + (wi << 2);
             outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
           }
           for (let gx = 0; gx < GRID_W; gx++) {
             const c = frameRgb[gRow + gx];
-            const p = row0 + ((WIDE_PAD_G + gx) << 2);
+            const p = row0 + ((padG + gx) << 2);
             outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
           }
-          for (let wi = 0; wi < WIDE_PAD_G; wi++) {
-            const c = wFrame[wRow + WIDE_PAD_G + wi];
-            const p = row0 + ((WIDE_PAD_G + GRID_W + wi) << 2);
+          for (let wi = 0; wi < padG; wi++) {
+            const c = wFrame[wRow + padG + wi];
+            const p = row0 + ((padG + GRID_W + wi) << 2);
             outFb[p] = c; outFb[p + 1] = c; outFb[p + 2] = c; outFb[p + 3] = c;
           }
         }
         outFb.set(outFb.subarray(row0, row0 + width), row0 + width);
       }
 
-      // Stamp `"MOTION BLUR"` HIRES sprite cleanly in the bottom-left 16:9 corner (`hx = sprHx - 52` -> rests at `32`!)
+      // Stamp `"MOTION BLUR"` HIRES sprite cleanly in the bottom-left corner (`hx = sprHx - 52` -> rests at `32`!)
       if (this.sprVisible && !this.suppressSprite) {
         const spr = this.spriteData;
-        const sprHx = this.sprHx - 52; // rests at 32px from left edge in 16:9 (matching Plasma Zoom's corner margin!)
-        if (sprHx < 848 && sprHx + SPR_W > 0) {
+        const sprHx = this.sprHx - 52;
+        if (sprHx < hiresW && sprHx + SPR_W > 0) {
           for (let sy = SPR_Y0; sy < SPR_Y0 + SPR_H; sy++) {
             const sprRow = (sy - SPR_Y0) * SPR_W;
             const dstBase = sy * width;
             if (hires) {
               const x0 = sprHx > 0 ? sprHx : 0;
-              const x1 = sprHx + SPR_W < 848 ? sprHx + SPR_W : 848;
+              const x1 = sprHx + SPR_W < hiresW ? sprHx + SPR_W : hiresW;
               for (let hx = x0; hx < x1; hx++) {
                 const c = spr[sprRow + (hx - sprHx)];
                 if (c !== 0) outFb[dstBase + hx] = SPR_PAL[c];
               }
             } else {
               const x0 = sprHx > 0 ? ((sprHx + 1) >> 1) : 0;
-              const x1 = Math.min(423, (sprHx + SPR_W - 1) >> 1);
+              const x1 = Math.min(loW - 1, (sprHx + SPR_W - 1) >> 1);
               for (let dx = x0; dx <= x1; dx++) {
                 const rx = (dx << 1) - sprHx;
                 if (rx >= 0 && rx < SPR_W) {
@@ -585,7 +596,7 @@ export class Part09Warper {
   getHardwareSprite() {
     if (!this.displayOn || !this.sprVisible) return null;
     const hx = this.wideEnabled ? (this.sprHx - 52) : this.sprHx;
-    const maxW = this.wideEnabled ? 848 : 640;
+    const maxW = this.wideLoW > 320 ? (this.wideLoW << 1) : (this.wideEnabled ? 848 : 640);
     if (hx >= maxW || hx + SPR_W <= 0) return null;
     return {
       pixels: this.spriteData,

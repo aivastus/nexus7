@@ -47,12 +47,10 @@
  */
 
 import { packAbgr, readU32LE } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 const GRID_W = 128;
 const GRID_H = 86;
-const WIDE_HALF_COLS = 85; // 42*2 + 42*3 + 2 = 212 LoRes px per half = 424 LoRes / 848 HIRES px!
-const WIDE_GRID_W = WIDE_HALF_COLS * 2; // 170
-const WIDE_H_SUBS = 8; // 8 recycled columns per half per VBL (pos = hFirst + 0..7 * 10)
 const PACK_MASK = 0x0F0F00F0 >>> 0;
 const CENTER_MIRROR_MARKER = 0xFF;
 
@@ -148,8 +146,13 @@ export class Part12Plasma {
     this.hTriples = [];
     for (let hi = 0; hi < 6; hi++) this.hTriples.push({ left: 0, dst: 0, right: 0 });
 
-    // Lazy 16:9 widescreen (`86 × 170` fractal grid = `424×256` LoRes / `848×256` HIRES)
+    // Lazy arbitrary-aspect widescreen fractal plasma grid
     this.wideEnabled = false;
+    this.wideLoW = 0;
+    this.wBufLoW = 0;
+    this.wHalfCols = 0;
+    this.wGridW = 0;
+    this.wHSubs = 0;
     this.wColors = null;
     this.wBotRows = null;
     this.wColIds = null;
@@ -166,18 +169,27 @@ export class Part12Plasma {
     this.reset();
   }
 
-  _ensureWideBuffers() {
-    if (this.wColors) return;
-    this.wColors = new Uint16Array(GRID_H * WIDE_GRID_W);
+  _ensureWideBuffers(loW) {
+    const targetLoW = loW > 320 ? loW : (this.wideLoW > 320 ? this.wideLoW : 424);
+    if (this.wColors && this.wBufLoW === targetLoW) return;
+    const halfW = targetLoW >>> 1;
+    const halfCols = Math.min(254, Math.ceil((halfW * 2) / 5));
+    const gridW = halfCols * 2;
+    const hSubs = Math.max(6, Math.floor(halfCols / 10));
+    this.wBufLoW = targetLoW;
+    this.wHalfCols = halfCols;
+    this.wGridW = gridW;
+    this.wHSubs = hSubs;
+    this.wColors = new Uint16Array(GRID_H * gridW);
     this.wBotRows = new Uint8Array(43);
-    this.wColIds = new Uint8Array(WIDE_HALF_COLS);
+    this.wColIds = new Uint8Array(halfCols);
     this.wNewBot = new Uint8Array(43);
-    this.wNewCols = new Uint8Array(WIDE_HALF_COLS);
-    this.wXSlot = new Uint8Array(424);
+    this.wNewCols = new Uint8Array(halfCols);
+    this.wXSlot = new Uint16Array(targetLoW);
     this.wRowOrder = new Uint8Array(GRID_H);
-    this.wRowAbgr = new Uint32Array(424);
+    this.wRowAbgr = new Uint32Array(targetLoW);
     this.wHTriples = [];
-    for (let hi = 0; hi < WIDE_H_SUBS; hi++) this.wHTriples.push({ left: 0, dst: 0, right: 0 });
+    for (let hi = 0; hi < hSubs; hi++) this.wHTriples.push({ left: 0, dst: 0, right: 0 });
     this._resetWideState();
   }
 
@@ -185,7 +197,7 @@ export class Part12Plasma {
     if (!this.wColors) return;
     this.wColors.fill(0x0FFF);
     for (let i = 0; i < 43; i++) this.wBotRows[i] = 43 + i;
-    for (let i = 0; i < WIDE_HALF_COLS; i++) this.wColIds[i] = i;
+    for (let i = 0; i < this.wHalfCols; i++) this.wColIds[i] = i;
     this.wRngA4 = SEED_A4;
     this.wRngA5 = SEED_A5;
     this.wRngA6 = SEED_A6;
@@ -383,9 +395,12 @@ export class Part12Plasma {
       }
     }
 
-    // 7. Native 16:9 widescreen plasma (`86 × 170`, 85 cols/half = exact 424 LoRes / 848 HIRES px!)
-    if (this.wideEnabled) {
-      this._ensureWideBuffers();
+    // 7. Native arbitrary-aspect widescreen plasma grid
+    if (this.wideEnabled || this.wideLoW > 320) {
+      this._ensureWideBuffers(this.wideLoW);
+      const halfCols = this.wHalfCols;
+      const gridW = this.wGridW;
+      const hSubs = this.wHSubs;
       const wBot = this.wBotRows;
       const wNewBot = this.wNewBot;
       let wIn = 0, wRec = 0;
@@ -411,9 +426,9 @@ export class Part12Plasma {
       const wNewCols = this.wNewCols;
       const wHTriples = this.wHTriples;
       wIn = 0; wRec = 0;
-      for (let pos = 0; pos < WIDE_HALF_COLS; pos++) {
-        if (wRec < WIDE_H_SUBS && pos === hFirst + wRec * 10) {
-          const nc = wColIds[(WIDE_HALF_COLS - WIDE_H_SUBS) + wRec];
+      for (let pos = 0; pos < halfCols; pos++) {
+        if (wRec < hSubs && pos === hFirst + wRec * 10) {
+          const nc = wColIds[(halfCols - hSubs) + wRec];
           const nxt = wColIds[wIn];
           const tr = wHTriples[wRec];
           tr.left = pos === 0 ? CENTER_MIRROR_MARKER : wNewCols[pos - 1];
@@ -428,37 +443,37 @@ export class Part12Plasma {
       wColIds.set(wNewCols);
 
       const wColors = this.wColors;
-      for (let ti = 0; ti < WIDE_H_SUBS; ti++) {
+      for (let ti = 0; ti < hSubs; ti++) {
         const t = wHTriples[ti];
         const rc = t.right;
         const nc = t.dst;
-        const rA = t.left === CENTER_MIRROR_MARKER ? (WIDE_HALF_COLS - 1 - rc) : (WIDE_HALF_COLS + t.left);
-        const rD = WIDE_HALF_COLS + nc;
-        const rB = WIDE_HALF_COLS + rc;
-        const lA = t.left === CENTER_MIRROR_MARKER ? (WIDE_HALF_COLS + rc) : (WIDE_HALF_COLS - 1 - t.left);
-        const lD = WIDE_HALF_COLS - 1 - nc;
-        const lB = WIDE_HALF_COLS - 1 - rc;
+        const rA = t.left === CENTER_MIRROR_MARKER ? (halfCols - 1 - rc) : (halfCols + t.left);
+        const rD = halfCols + nc;
+        const rB = halfCols + rc;
+        const lA = t.left === CENTER_MIRROR_MARKER ? (halfCols + rc) : (halfCols - 1 - t.left);
+        const lD = halfCols - 1 - nc;
+        const lB = halfCols - 1 - rc;
         for (let r = 0; r < GRID_H; r++) {
-          const rowOff = r * WIDE_GRID_W;
+          const rowOff = r * gridW;
           wColors[rowOff + rD] = this.blendWideColCell(wColors[rowOff + rA], wColors[rowOff + rB], maskA);
         }
         for (let r = 0; r < GRID_H; r++) {
-          const rowOff = r * WIDE_GRID_W;
+          const rowOff = r * gridW;
           wColors[rowOff + lD] = this.blendWideColCell(wColors[rowOff + lA], wColors[rowOff + lB], maskA);
         }
       }
       for (let ti = 0; ti < 4; ti++) {
         const t = vTriples[ti];
-        let saOff = t.srcA * WIDE_GRID_W;
-        let sdOff = t.dst * WIDE_GRID_W;
-        let sbOff = t.srcB * WIDE_GRID_W;
-        for (let c = 0; c < WIDE_GRID_W; c++) {
+        let saOff = t.srcA * gridW;
+        let sdOff = t.dst * gridW;
+        let sbOff = t.srcB * gridW;
+        for (let c = 0; c < gridW; c++) {
           wColors[sdOff + c] = this.blendWideRowCell(wColors[saOff + c], wColors[sbOff + c], maskB);
         }
-        saOff = (85 - t.srcA) * WIDE_GRID_W;
-        sdOff = (85 - t.dst) * WIDE_GRID_W;
-        sbOff = (85 - t.srcB) * WIDE_GRID_W;
-        for (let c = 0; c < WIDE_GRID_W; c++) {
+        saOff = (85 - t.srcA) * gridW;
+        sdOff = (85 - t.dst) * gridW;
+        sbOff = (85 - t.srcB) * gridW;
+        for (let c = 0; c < gridW; c++) {
           wColors[sdOff + c] = this.blendWideRowCell(wColors[saOff + c], wColors[sbOff + c], maskB);
         }
       }
@@ -483,21 +498,25 @@ export class Part12Plasma {
       return;
     }
 
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) fractal plasma + top-left sprite
-    if (height === 256 && (width === 848 || width === 424)) {
-      if (!this.wideEnabled) {
-        this.wideEnabled = true;
-        this._ensureWideBuffers();
-      }
+    // Native arbitrary-aspect widescreen fractal plasma + top-left sprite
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      this.wideEnabled = true;
+      this.wideLoW = loW;
+      this._ensureWideBuffers(loW);
+      const halfW = loW >>> 1;
+      const halfCols = this.wHalfCols;
+      const gridW = this.wGridW;
       const wXSlot = this.wXSlot;
       const wColIds = this.wColIds;
       let px = 0;
-      for (let k = 0; k < WIDE_HALF_COLS; k++) {
+      for (let k = 0; k < halfCols && px < halfW; k++) {
         const w = (k & 1) === 0 ? 2 : 3;
         const cid = wColIds[k];
-        for (let j = 0; j < w; j++) {
-          wXSlot[212 + px] = WIDE_HALF_COLS + cid;
-          wXSlot[211 - px] = WIDE_HALF_COLS - 1 - cid;
+        for (let j = 0; j < w && px < halfW; j++) {
+          wXSlot[halfW + px] = halfCols + cid;
+          wXSlot[halfW - 1 - px] = halfCols - 1 - cid;
           px++;
         }
       }
@@ -513,22 +532,23 @@ export class Part12Plasma {
       const sprRaw = this.sprRaw;
       const wColors = this.wColors;
       const wRowAbgr = this.wRowAbgr;
-      const hires = width === 848;
+      const hires = wt.hires;
+      const hiresW = loW << 1;
       let cachedPhysRow = GRID_H;
 
       for (let sy = 0; sy < 256; sy++) {
         const physRow = wRowOrder[Math.min(GRID_H - 1, ((sy + 1) / 3) | 0)];
         if (physRow !== cachedPhysRow) {
           cachedPhysRow = physRow;
-          const cOff = physRow * WIDE_GRID_W;
-          for (let sx = 0; sx < 424; sx++) {
+          const cOff = physRow * gridW;
+          for (let sx = 0; sx < loW; sx++) {
             wRowAbgr[sx] = RGB12_TO_ABGR[wColors[cOff + wXSlot[sx]]];
           }
         }
         const inSprY = hasSpr && sy >= 14 && sy < 46;
         const dstBase = sy * width;
         if (hires) {
-          for (let sx = 0, d = dstBase; sx < 424; sx++, d += 2) {
+          for (let sx = 0, d = dstBase; sx < loW; sx++, d += 2) {
             const c = wRowAbgr[sx];
             outFb[d] = c;
             outFb[d + 1] = c;
@@ -536,7 +556,7 @@ export class Part12Plasma {
           if (inSprY) {
             const sprRowOff = (sy - 14) * 128;
             const x0 = sprX > 0 ? sprX : 0;
-            const x1 = sprX + 128 < 848 ? sprX + 128 : 848;
+            const x1 = sprX + 128 < hiresW ? sprX + 128 : hiresW;
             for (let hx = x0; hx < x1; hx++) {
               const sv = sprRaw[sprRowOff + (hx - sprX)];
               if (sv !== 0) {
@@ -550,7 +570,7 @@ export class Part12Plasma {
             const sprRowOff = (sy - 14) * 128;
             let dx0 = sprX > 0 ? ((sprX + 1) >> 1) : 0;
             let dx1 = (sprX + 127) >> 1;
-            if (dx1 > 423) dx1 = 423;
+            if (dx1 > loW - 1) dx1 = loW - 1;
             for (let dx = dx0; dx <= dx1; dx++) {
               const lx = (dx << 1) - sprX;
               if (lx >= 0 && lx < 128) {

@@ -23,6 +23,7 @@
  */
 
 import { readAbgrPalette } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 export class Part10Flash {
   /** @param {Record<string, Uint8Array>} assets */
@@ -54,11 +55,11 @@ export class Part10Flash {
     const tPix = this.topPix;
     const botPix = this.botPix;
 
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes): extend the `#000033`
-    // midnight-blue Copper backdrop edge-to-edge while keeping banners & artwork centered!
-    if (height === 256 && (width === 848 || width === 424)) {
-      const hires = width === 848;
-      const padH = hires ? 104 : 52;
+    // Native arbitrary-aspect widescreen: extend `#000033` midnight-blue Copper backdrop edge-to-edge!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const hires = wt.hires;
+      const padH = hires ? (wt.padLo << 1) : wt.padLo;
       for (let sy = 0; sy < 256; sy++) {
         const dstBase = sy * width;
         outFb.fill(bg, dstBase, dstBase + width);

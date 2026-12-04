@@ -45,15 +45,13 @@ import {
   readU16LE, readU32LE, readI32LE,
 } from './fixed.js';
 import { PART01_SRC_H } from './part01_intro.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 export const SRC_W = 704;
 export const ACTIVE_X0 = 64;
 export const ACTIVE_W = 640;
 export const SRC_H = 256;
 const COLS = 88;
-const WIDE_COLS = 106; // 13 left + 80 center (4:3 exact) + 13 right = 848 HIRES px (16:9 PAL)
-const WIDE_COL_OFFSET = 5; // wx=0 -> col=-5, wx=5 -> col=0, wx=13 -> col=8 (4:3 left edge)
-export const WIDE_W = WIDE_COLS * 8; // 848 HIRES px
 const DEPTH_STEPS = 40;
 const ELEV_LEVELS = 32;
 const HEIGHT_LEVELS = 64;
@@ -62,7 +60,6 @@ const LOGO_W_BYTES = 22;
 const LOGO_W = LOGO_W_BYTES * 8; // 176 HIRES px
 const LOGO_H = 74;
 const LOGO_X_BYTE = 66; // Exact verbatim `adda.w #$42` (`66*8 - 64 = 464`, flush top-right in 4:3)
-const WIDE_LOGO_X_BYTE = WIDE_COLS - LOGO_W_BYTES; // 84 (`x = 672..847`, flush top-right in 16:9)
 
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const WHITE_ABGR = packAbgr(255, 255, 255);
@@ -111,13 +108,15 @@ export class Part02Voxel {
     this.projTable = new Uint16Array(ELEV_LEVELS * DEPTH_STEPS * HEIGHT_LEVELS);
     this.logoPixels = new Uint8Array(LOGO_W * LOGO_H);
     this.voxelPlane = new Uint8Array(COLS * SRC_H);
-    this.widePlane = new Uint8Array(WIDE_COLS * SRC_H);
+    this.wideLoW = 0;
+    this.wideCols = 0;
+    this.widePlane = null;
     this.lineRgb = new Uint32Array(SRC_W);
     this.livePal = new Uint32Array(32);
     this.rayDx = new Int32Array(COLS);
     this.rayDy = new Int32Array(COLS);
-    this.wideRayDx = new Int32Array(WIDE_COLS);
-    this.wideRayDy = new Int32Array(WIDE_COLS);
+    this.wideRayDx = null;
+    this.wideRayDy = null;
     this.prng = new Uint16Array([0xFDF6, 0x7EFF, 0xE803, 0xFE20]);
 
     this._initDitherTable();
@@ -143,7 +142,7 @@ export class Part02Voxel {
     this.voxelDirty = false;
     this.wideDirty = false;
     this.voxelPlane.fill(0);
-    this.widePlane.fill(0);
+    if (this.widePlane) this.widePlane.fill(0);
     this._updatePalette();
   }
 
@@ -351,16 +350,26 @@ export class Part02Voxel {
     }
   }
 
-  /** Extended 16:9 ray fan (`106` columns = `col -5..100`, bit-exact on center `col 8..87`). */
-  _buildWideRayFan() {
+  _ensureWideCols(wCols) {
+    if (this.wideCols === wCols && this.widePlane) return;
+    this.wideCols = wCols;
+    this.widePlane = new Uint8Array(wCols * SRC_H);
+    this.wideRayDx = new Int32Array(wCols);
+    this.wideRayDy = new Int32Array(wCols);
+    this.wideDirty = true;
+  }
+
+  /** Extended arbitrary-aspect ray fan (`wCols` columns, bit-exact on center `col 8..87`). */
+  _buildWideRayFan(wCols) {
     const sx = this.dirX >> 6;
     const sy = this.dirY >> 6;
     const rdx = this.wideRayDx;
     const rdy = this.wideRayDy;
-    const mid = 44 + WIDE_COL_OFFSET; // 49 (`col = 44`)
+    const colOffset = ((wCols - 80) >>> 1) - 8;
+    const mid = 44 + colOffset; // `col = 44`
 
     let d0 = 0, d1 = 0, d2 = this.dirY, d3 = (-this.dirX) | 0;
-    const rightN = WIDE_COLS - mid; // 57 (`col = 44..100`)
+    const rightN = wCols - mid;
     for (let k = 0; k < rightN; k++) {
       d0 = (d0 + sx) | 0;
       d1 = (d1 + sy) | 0;
@@ -371,7 +380,7 @@ export class Part02Voxel {
     }
 
     d0 = 0; d1 = 0; d2 = this.dirY; d3 = (-this.dirX) | 0;
-    for (let k = 0; k < mid; k++) { // 49 (`col = 43..-5`)
+    for (let k = 0; k < mid; k++) {
       d0 = (d0 - sx) | 0;
       d1 = (d1 - sy) | 0;
       d2 = (d2 - sx - sx) | 0;
@@ -381,8 +390,8 @@ export class Part02Voxel {
     }
   }
 
-  /** Extended 16:9 raymarch (`106` columns = `848 × 256` HIRES, identical camera elevation). */
-  _raycastWidePlane() {
+  /** Extended arbitrary-aspect raymarch (`wCols * 8 × 256` HIRES, identical camera elevation). */
+  _raycastWidePlane(wCols) {
     const plane = this.widePlane;
     plane.fill(0);
 
@@ -399,8 +408,9 @@ export class Part02Voxel {
     const elev = elevRaw > ELEV_LEVELS - 1 ? ELEV_LEVELS - 1 : elevRaw;
     const projBase = elev * DEPTH_STEPS * HEIGHT_LEVELS;
 
-    let originX = (baseOriginX - Math.imul(stepX, WIDE_COL_OFFSET)) | 0;
-    let originY = (baseOriginY - Math.imul(stepY, WIDE_COL_OFFSET)) | 0;
+    const colOffset = ((wCols - 80) >>> 1) - 8;
+    let originX = (baseOriginX - Math.imul(stepX, colOffset)) | 0;
+    let originY = (baseOriginY - Math.imul(stepY, colOffset)) | 0;
 
     const vmap = this.voxelMap;
     const pt = this.projTable;
@@ -409,7 +419,7 @@ export class Part02Voxel {
     const rdxArr = this.wideRayDx;
     const rdyArr = this.wideRayDy;
 
-    for (let col = 0; col < WIDE_COLS; col++) {
+    for (let col = 0; col < wCols; col++) {
       let horizonY = SRC_H;
       let rx = originX;
       let ry = originY;
@@ -429,7 +439,7 @@ export class Part02Voxel {
         if (sy < horizonY) {
           let dithIdx = sample < dithMax ? sample : dithMax;
           for (let y = sy; y < horizonY; y++) {
-            plane[y * WIDE_COLS + col] = dith[dithIdx];
+            plane[y * wCols + col] = dith[dithIdx];
             if (dithIdx < dithMax) dithIdx++;
           }
           horizonY = sy;
@@ -512,76 +522,73 @@ export class Part02Voxel {
     const pal = this.livePal;
     const logo = this.logoPixels;
 
-    // Native 16:9 Widescreen HIRES (`848×256`, 106 byte columns, logo pinned to top-right corner)
-    if (width === WIDE_W && height === SRC_H) {
+    // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes)
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const wCols = wt.loW >>> 2;
+      this._ensureWideCols(wCols);
       if (this.wideDirty) {
         this.wideDirty = false;
-        this._buildWideRayFan();
-        this._raycastWidePlane();
+        this._buildWideRayFan(wCols);
+        this._raycastWidePlane(wCols);
       }
       const plane = this.widePlane;
-      for (let sy = 0; sy < SRC_H; sy++) {
-        const planeOff = sy * WIDE_COLS;
-        const dstBase = sy * WIDE_W;
-        const inLogoY = sy < LOGO_H;
-        const logoRow = inLogoY ? sy * LOGO_W : 0;
+      const logoXByte = wCols - LOGO_W_BYTES;
 
-        for (let wx = 0; wx < WIDE_COLS; wx++) {
-          const vbyte = plane[planeOff + wx];
-          const dxBase = dstBase + (wx << 3);
-          if (inLogoY && wx >= WIDE_LOGO_X_BYTE && wx < WIDE_LOGO_X_BYTE + LOGO_W_BYTES) {
-            const lOff = logoRow + ((wx - WIDE_LOGO_X_BYTE) << 3);
-            for (let bitI = 0; bitI < 8; bitI++) {
-              const lcol = logo[lOff + bitI];
-              outFb[dxBase + bitI] = lcol !== 0
-                ? pal[lcol]
-                : (((vbyte >>> (7 - bitI)) & 1) !== 0 ? voxelCol : skyCol);
+      if (wt.hires) {
+        for (let sy = 0; sy < SRC_H; sy++) {
+          const planeOff = sy * wCols;
+          const dstBase = sy * width;
+          const inLogoY = sy < LOGO_H;
+          const logoRow = inLogoY ? sy * LOGO_W : 0;
+
+          for (let wx = 0; wx < wCols; wx++) {
+            const vbyte = plane[planeOff + wx];
+            const dxBase = dstBase + (wx << 3);
+            if (inLogoY && wx >= logoXByte && wx < logoXByte + LOGO_W_BYTES) {
+              const lOff = logoRow + ((wx - logoXByte) << 3);
+              for (let bitI = 0; bitI < 8; bitI++) {
+                const lcol = logo[lOff + bitI];
+                outFb[dxBase + bitI] = lcol !== 0
+                  ? pal[lcol]
+                  : (((vbyte >>> (7 - bitI)) & 1) !== 0 ? voxelCol : skyCol);
+              }
+            } else if (vbyte === 0) {
+              outFb[dxBase] = skyCol; outFb[dxBase + 1] = skyCol;
+              outFb[dxBase + 2] = skyCol; outFb[dxBase + 3] = skyCol;
+              outFb[dxBase + 4] = skyCol; outFb[dxBase + 5] = skyCol;
+              outFb[dxBase + 6] = skyCol; outFb[dxBase + 7] = skyCol;
+            } else if (vbyte === 0xFF) {
+              outFb[dxBase] = voxelCol; outFb[dxBase + 1] = voxelCol;
+              outFb[dxBase + 2] = voxelCol; outFb[dxBase + 3] = voxelCol;
+              outFb[dxBase + 4] = voxelCol; outFb[dxBase + 5] = voxelCol;
+              outFb[dxBase + 6] = voxelCol; outFb[dxBase + 7] = voxelCol;
+            } else {
+              outFb[dxBase]     = (vbyte & 0x80) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 1] = (vbyte & 0x40) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 2] = (vbyte & 0x20) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 3] = (vbyte & 0x10) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 4] = (vbyte & 0x08) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 5] = (vbyte & 0x04) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 6] = (vbyte & 0x02) !== 0 ? voxelCol : skyCol;
+              outFb[dxBase + 7] = (vbyte & 0x01) !== 0 ? voxelCol : skyCol;
             }
-          } else if (vbyte === 0) {
-            outFb[dxBase] = skyCol; outFb[dxBase + 1] = skyCol;
-            outFb[dxBase + 2] = skyCol; outFb[dxBase + 3] = skyCol;
-            outFb[dxBase + 4] = skyCol; outFb[dxBase + 5] = skyCol;
-            outFb[dxBase + 6] = skyCol; outFb[dxBase + 7] = skyCol;
-          } else if (vbyte === 0xFF) {
-            outFb[dxBase] = voxelCol; outFb[dxBase + 1] = voxelCol;
-            outFb[dxBase + 2] = voxelCol; outFb[dxBase + 3] = voxelCol;
-            outFb[dxBase + 4] = voxelCol; outFb[dxBase + 5] = voxelCol;
-            outFb[dxBase + 6] = voxelCol; outFb[dxBase + 7] = voxelCol;
-          } else {
-            outFb[dxBase]     = (vbyte & 0x80) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 1] = (vbyte & 0x40) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 2] = (vbyte & 0x20) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 3] = (vbyte & 0x10) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 4] = (vbyte & 0x08) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 5] = (vbyte & 0x04) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 6] = (vbyte & 0x02) !== 0 ? voxelCol : skyCol;
-            outFb[dxBase + 7] = (vbyte & 0x01) !== 0 ? voxelCol : skyCol;
           }
         }
+        return;
       }
-      return;
-    }
 
-    // Native 16:9 Widescreen LoRes (`424×256` adaptive low-CPU path)
-    if (width === (WIDE_W >> 1) && height === SRC_H) {
-      if (this.wideDirty) {
-        this.wideDirty = false;
-        this._buildWideRayFan();
-        this._raycastWidePlane();
-      }
-      const plane = this.widePlane;
-      const halfW = WIDE_W >> 1;
       for (let sy = 0; sy < SRC_H; sy++) {
-        const planeOff = sy * WIDE_COLS;
-        const dstBase = sy * halfW;
+        const planeOff = sy * wCols;
+        const dstBase = sy * width;
         const inLogoY = sy < LOGO_H;
         const logoRow = inLogoY ? sy * LOGO_W : 0;
 
-        for (let wx = 0; wx < WIDE_COLS; wx++) {
+        for (let wx = 0; wx < wCols; wx++) {
           const vbyte = plane[planeOff + wx];
           const dxBase = dstBase + (wx << 2);
-          if (inLogoY && wx >= WIDE_LOGO_X_BYTE && wx < WIDE_LOGO_X_BYTE + LOGO_W_BYTES) {
-            const lOff = logoRow + ((wx - WIDE_LOGO_X_BYTE) << 3);
+          if (inLogoY && wx >= logoXByte && wx < logoXByte + LOGO_W_BYTES) {
+            const lOff = logoRow + ((wx - logoXByte) << 3);
             let l0 = logo[lOff], l1 = logo[lOff + 2], l2 = logo[lOff + 4], l3 = logo[lOff + 6];
             outFb[dxBase]     = l0 !== 0 ? pal[l0] : ((vbyte & 0x80) !== 0 ? voxelCol : skyCol);
             outFb[dxBase + 1] = l1 !== 0 ? pal[l1] : ((vbyte & 0x20) !== 0 ? voxelCol : skyCol);

@@ -371,7 +371,9 @@ export class DemoEngine {
       return;
     }
 
-    const coreW = width >= 640 ? 640 : 320;
+    const coreW = (this.wideLoW > 320 && width === this.wideLoW)
+      ? 320
+      : (width >= 640 ? 640 : 320);
     const need = coreW * height;
     if (!this._fb43 || this._fb43.length !== need) {
       this._fb43 = new Uint32Array(need);
@@ -417,13 +419,32 @@ export class DemoEngine {
     this.part12.suppressSprite = !!enabled;
   }
 
-  /** Enables/disables stateful 16:9 widescreen buffers (Part 9 ring + Part 12 fractal). */
-  setWidescreenHint(enabled) {
-    const on = !!enabled;
+  /** Sets active widescreen LoRes width (`0` for 4:3, or multiple-of-8 `> 320`, e.g. `424` 16:9 / `520` 19.5:9). */
+  setWideWidth(loW) {
+    const w = (loW && loW > 320) ? (loW | 0) : 0;
+    const on = w > 320;
+    this.wideLoW = w;
+    this.part2.wideLoW = w;
+    this.part3.wideLoW = w;
+    this.part4.wideLoW = w;
+    this.part5.wideLoW = w;
+    this.part6.wideLoW = w;
     this.part6.wideEnabled = on;
+    this.part7.wideLoW = w;
+    this.part9.wideLoW = w;
     this.part9.wideEnabled = on;
+    this.part10.wideLoW = w;
+    this.part11.wideLoW = w;
+    this.part12.wideLoW = w;
     this.part12.wideEnabled = on;
+    this.part13.wideLoW = w;
     this.part13.wideEnabled = on;
+    this.part14.wideLoW = w;
+  }
+
+  /** Enables/disables stateful 16:9 widescreen buffers (backwards-compatible wrapper). */
+  setWidescreenHint(enabled) {
+    this.setWideWidth(enabled ? 424 : 0);
   }
 
   /** Returns active HIRES hardware sprite (`"MOTION BLUR"` / `"PLASMA ZOOM"`) for GPU overlay. */

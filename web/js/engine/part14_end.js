@@ -57,13 +57,10 @@ import {
   readI16LE,
   readAbgrPalette,
 } from './fixed.js';
+import { resolveWideTarget } from './wide_bg_wings.js';
 
 const SRC_W = 320;
 const HIRES_W = 640;
-const WIDE_LO_W = 424; // 52 left + 320 center + 52 right (exact PAL 16:9 LoRes)
-const WIDE_HIRES_W = 848; // 104 left + 640 center + 104 right (exact PAL 16:9 HIRES)
-const WIDE_PAD_LO = 52;
-const WIDE_PAD_HIRES = 104;
 const SRC_H = 256;
 const BLACK_ABGR = packAbgr(0, 0, 0);
 const ALPHA = 'abcdefghijklmnopqrstuvwxyz.7';
@@ -201,7 +198,6 @@ function fillPolyXor(dst, ptsX, ptsY, n, maskBit) {
 }
 
 const BEAM_EDGE_STRIDE = 324; // >= SRC_W + 1 and multiple of 4 for fast Uint32Array zero-fill
-const WIDE_EDGE_STRIDE = 428; // >= WIDE_LO_W + 1 and multiple of 4 for fast Uint32Array zero-fill
 
 /** Scanline XOR-edge differential fill (2 byte writes per scanline vs ~150 pixel XORs!). */
 function fillPolyXorEdgeW(edgeBuf, strideW, maxW, ptsX, ptsY, n, maskBit) {
@@ -445,8 +441,11 @@ export class Part14End {
     this.wideBeamDirty = false;
     this.wideFlyDirty = false;
 
-    // Lazy 16:9 widescreen (`424×256` LoRes / `848×256` HIRES) buffers — allocated only on
-    // widescreen displays so 4:3 legacy devices (iPad 2) pay zero memory or boot cost!
+    // Lazy arbitrary-aspect widescreen buffers — allocated only on widescreen displays
+    this.wideLoW = 0;
+    this.wBufLoW = 0;
+    this.wEdgeStride = 0;
+    this.wFlyBufLoW = 0;
     this.wideStarburst = null;
     this.wideTriShifted = null;
     this.wideBeamXorEdge = null;
@@ -457,18 +456,23 @@ export class Part14End {
     this.reset();
   }
 
-  /** Lazily builds exact 16:9 starburst (`424×256`, center `x = 212`) + centered triangle mask. */
-  _ensureWideBuffers() {
-    if (this.wideStarburst) return;
+  /** Lazily builds exact arbitrary-aspect starburst (`loW×256`) + centered triangle mask. */
+  _ensureWideBuffers(loW) {
+    if (this.wideStarburst && this.wBufLoW === loW) return;
+    this.wBufLoW = loW;
+    const padLo = (loW - SRC_W) >>> 1;
+    const edgeStride = (loW + 4) & ~3;
+    this.wEdgeStride = edgeStride;
+
     this.wideStarburst = [];
-    for (let sbi = 0; sbi < 8; sbi++) this.wideStarburst.push(new Uint8Array(WIDE_LO_W * SRC_H));
+    for (let sbi = 0; sbi < 8; sbi++) this.wideStarburst.push(new Uint8Array(loW * SRC_H));
 
     // Exact same PRNG seed (`$fdf6, $feff, $e803, $fe23`) and 240 wedges per frame as 4:3 —
-    // original wedges already reach radius 374px, filling the 16:9 wings seamlessly!
+    // original wedges reach radius 376px (covering up to 752 LoRes / 1504 HIRES px!)
     const initPrng = new Uint16Array([0xFDF6, 0xFEFF, 0xE803, 0xFE23]);
     const px4 = new Int32Array(4);
     const py4 = new Int32Array(4);
-    const cx = 160 + WIDE_PAD_LO; // 212
+    const cx = 160 + padLo;
 
     for (let fr = 0; fr < 8; fr++) {
       const dst = this.wideStarburst[fr];
@@ -495,20 +499,20 @@ export class Part14End {
 
         px4[0] = x0; px4[1] = x1; px4[2] = x3; px4[3] = x2;
         py4[0] = y0; py4[1] = y1; py4[2] = y3; py4[3] = y2;
-        fillPolyXorW(dst, WIDE_LO_W, px4, py4, 4, 1);
+        fillPolyXorW(dst, loW, px4, py4, 4, 1);
       }
     }
 
-    this.wideTriShifted = new Uint8Array(WIDE_LO_W * SRC_H);
+    this.wideTriShifted = new Uint8Array(loW * SRC_H);
     for (let sy = 0; sy < SRC_H; sy++) {
       const srcOff = sy * SRC_W;
-      const dstOff = sy * WIDE_LO_W + WIDE_PAD_LO;
+      const dstOff = sy * loW + padLo;
       for (let sx = 0; sx < SRC_W; sx++) {
         this.wideTriShifted[dstOff + sx] = this.triMaskShifted[srcOff + sx];
       }
     }
 
-    this.wideBeamXorEdge = new Uint8Array(SRC_H * WIDE_EDGE_STRIDE);
+    this.wideBeamXorEdge = new Uint8Array(SRC_H * edgeStride);
     this.wideBeamXorEdge32 = new Uint32Array(this.wideBeamXorEdge.buffer);
     this.wideBeamDirty = true;
   }
@@ -678,16 +682,20 @@ export class Part14End {
   }
 
   renderFly(outFb, width, height) {
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) — unclipped 3D tumble!
-    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
-      if (!this.wideFlyCanvas) {
-        this.wideFlyCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+    // Native arbitrary-aspect widescreen — unclipped 3D tumble!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      const padLo = wt.padLo;
+      if (this.wFlyBufLoW !== loW || !this.wideFlyCanvas) {
+        this.wFlyBufLoW = loW;
+        this.wideFlyCanvas = new Uint32Array(loW * SRC_H);
         this.wideFlyDirty = true;
       }
       if (this.wideFlyDirty) {
         this.wideFlyDirty = false;
-        const direct424 = width === WIDE_LO_W;
-        const dstBuf = direct424 ? outFb : this.wideFlyCanvas;
+        const directLo = !wt.hires;
+        const dstBuf = directLo ? outFb : this.wideFlyCanvas;
         dstBuf.fill(BLACK_ABGR);
         const px = this.flyPx;
         const py = this.flyPy;
@@ -699,22 +707,22 @@ export class Part14End {
           const face = FLY_FACES[visIdx[i]];
           const n = face.verts.length;
           for (let k = 0; k < n; k++) {
-            fx[k] = px[face.verts[k]] + WIDE_PAD_LO;
+            fx[k] = px[face.verts[k]] + padLo;
             fy[k] = py[face.verts[k]];
           }
-          fillPolyColorW(dstBuf, WIDE_LO_W, fx, fy, n, this.flyPal[face.col]);
+          fillPolyColorW(dstBuf, loW, fx, fy, n, this.flyPal[face.col]);
         }
-        if (direct424) return;
+        if (directLo) return;
       }
       const wCanvas = this.wideFlyCanvas;
-      if (width === WIDE_LO_W) {
+      if (!wt.hires) {
         outFb.set(wCanvas);
         return;
       }
       for (let y = 0; y < SRC_H; y++) {
-        const srcBase = y * WIDE_LO_W;
-        const dstBase = y * WIDE_HIRES_W;
-        for (let sx = 0, d = dstBase; sx < WIDE_LO_W; sx++, d += 2) {
+        const srcBase = y * loW;
+        const dstBase = y * width;
+        for (let sx = 0, d = dstBase; sx < loW; sx++, d += 2) {
           const c = wCanvas[srcBase + sx];
           outFb[d] = c;
           outFb[d + 1] = c;
@@ -867,6 +875,9 @@ export class Part14End {
   _rebuildWideBeamLayer() {
     this.wideBeamDirty = false;
     this.wideBeamXorEdge32.fill(0);
+    const loW = this.wBufLoW;
+    const padLo = (loW - SRC_W) >>> 1;
+    const edgeStride = this.wEdgeStride;
     const edgeBuf = this.wideBeamXorEdge;
     const abQx = this.abQx;
     const abQy = this.abQy;
@@ -876,12 +887,12 @@ export class Part14End {
     const count = this.abCount;
     for (let i = 0; i < count; i++) {
       const qBase = i * 4;
-      qx[0] = abQx[qBase] + WIDE_PAD_LO;
-      qx[1] = abQx[qBase + 1] + WIDE_PAD_LO;
-      qx[2] = abQx[qBase + 2] + WIDE_PAD_LO;
-      qx[3] = abQx[qBase + 3] + WIDE_PAD_LO;
+      qx[0] = abQx[qBase] + padLo;
+      qx[1] = abQx[qBase + 1] + padLo;
+      qx[2] = abQx[qBase + 2] + padLo;
+      qx[3] = abQx[qBase + 3] + padLo;
       qy[0] = abQy[qBase]; qy[1] = abQy[qBase + 1]; qy[2] = abQy[qBase + 2]; qy[3] = abQy[qBase + 3];
-      fillPolyXorEdgeW(edgeBuf, WIDE_EDGE_STRIDE, WIDE_LO_W, qx, qy, 4, abBit[i]);
+      fillPolyXorEdgeW(edgeBuf, edgeStride, loW, qx, qy, 4, abBit[i]);
     }
   }
 
@@ -896,25 +907,28 @@ export class Part14End {
     const textLayer = this.textLayer;
     const textRowNonEmpty = this.textRowNonEmpty;
 
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
-    // All 15 volumetric light shafts + 8-frame radial starburst shoot all the way out to
-    // the 16:9 edges while the center 320×256 and HIRES typography stay bit-identical!
-    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
-      this._ensureWideBuffers();
+    // Native arbitrary-aspect widescreen: all 15 volumetric light shafts + 8-frame radial starburst
+    // shoot all the way out to the screen edges while center 320×256 & typography stay bit-identical!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      const padLo = wt.padLo;
+      this._ensureWideBuffers(loW);
       if (this.wideBeamDirty) this._rebuildWideBeamLayer();
 
       const wStar = this.wideStarburst[this.starIdx];
       const wTri = this.wideTriShifted;
       const wEdge = this.wideBeamXorEdge;
+      const edgeStride = this.wEdgeStride;
 
-      if (width === WIDE_HIRES_W) {
+      if (wt.hires) {
         for (let sy = 0; sy < SRC_H; sy++) {
-          const rowOff = sy * WIDE_LO_W;
-          const eRow = sy * WIDE_EDGE_STRIDE;
-          const dstBase = sy * WIDE_HIRES_W;
+          const rowOff = sy * loW;
+          const eRow = sy * edgeStride;
+          const dstBase = sy * width;
           let b = 0;
           if (textRowNonEmpty[sy] === 0) {
-            for (let sx = 0, d = dstBase; sx < WIDE_LO_W; sx++, d += 2) {
+            for (let sx = 0, d = dstBase; sx < loW; sx++, d += 2) {
               const ev = wEdge[eRow + sx];
               if (ev !== 0) b ^= ev;
               const off = rowOff + sx;
@@ -924,12 +938,12 @@ export class Part14End {
             }
           } else {
             const hrowOff = sy * HIRES_W;
-            for (let sx = 0, d = dstBase; sx < WIDE_LO_W; sx++, d += 2) {
+            for (let sx = 0, d = dstBase; sx < loW; sx++, d += 2) {
               const ev = wEdge[eRow + sx];
               if (ev !== 0) b ^= ev;
               const off = rowOff + sx;
               const c = pal32[wTri[off] | ((b & 7) << 1) | (wStar[off] & 1)];
-              const hx = (sx - WIDE_PAD_LO) << 1;
+              const hx = (sx - padLo) << 1;
               if (hx >= 0 && hx < HIRES_W) {
                 const tv0 = textLayer[hrowOff + hx];
                 const tv1 = textLayer[hrowOff + hx + 1];
@@ -945,13 +959,13 @@ export class Part14End {
         return;
       }
 
-      // 424×256 widescreen LoRes adaptive path
+      // Widescreen LoRes adaptive path
       for (let sy = 0; sy < SRC_H; sy++) {
-        const rowOff = sy * WIDE_LO_W;
-        const eRow = sy * WIDE_EDGE_STRIDE;
+        const rowOff = sy * loW;
+        const eRow = sy * edgeStride;
         let b = 0;
         if (textRowNonEmpty[sy] === 0) {
-          for (let sx = 0; sx < WIDE_LO_W; sx++) {
+          for (let sx = 0; sx < loW; sx++) {
             const ev = wEdge[eRow + sx];
             if (ev !== 0) b ^= ev;
             const off = rowOff + sx;
@@ -959,11 +973,11 @@ export class Part14End {
           }
         } else {
           const hrowOff = sy * HIRES_W;
-          for (let sx = 0; sx < WIDE_LO_W; sx++) {
+          for (let sx = 0; sx < loW; sx++) {
             const ev = wEdge[eRow + sx];
             if (ev !== 0) b ^= ev;
             const off = rowOff + sx;
-            const hx = (sx - WIDE_PAD_LO) << 1;
+            const hx = (sx - padLo) << 1;
             const tv = (hx >= 0 && hx < HIRES_W) ? textLayer[hrowOff + hx] : 0;
             outFb[off] = tv !== 0
               ? tpal4[tv & 3]

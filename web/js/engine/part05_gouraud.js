@@ -37,14 +37,11 @@
 import {
   sinQ8, cosQ8, packAbgr, clamp, divTrunc, readI16LE, readU16LE, readU32LE,
 } from './fixed.js';
-import { getWideBg424 } from './wide_bg_wings.js';
+import { getWideBg, resolveWideTarget } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const HIRES_W = 640;
 export const SRC_H = 256;
-const WIDE_LO_W = 424;
-const WIDE_HIRES_W = 848;
-const WIDE_PAD_LO = 52;
 const SPR_W = 192;
 const SPR_H = 32;
 
@@ -125,6 +122,8 @@ export class Part05Gouraud {
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.bgCache = new Uint32Array(SRC_W * SRC_H);
     this.cachedBgT = -1;
+    this.wideLoW = 0;
+    this.wideBufW = 0;
     this.wideBgPixels = null;
     this.wideBgCache = null;
     this.wideCanvas = null;
@@ -239,29 +238,32 @@ export class Part05Gouraud {
   render(outFb, width, height) {
     const pal = this.livePal;
     const curT = PULSE_CURVE[this.pulseIdx];
-    const isWide = height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W);
+    const wt = resolveWideTarget(width, height, this.wideLoW);
 
     let dstCanvas;
     let dstW;
     let cxOff;
-    if (isWide) {
-      if (!this.wideBgPixels) {
-        this.wideBgPixels = getWideBg424(this.bgPixels, 'part04');
-        this.wideBgCache = new Uint32Array(WIDE_LO_W * SRC_H);
-        this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+    if (wt) {
+      const loW = wt.loW;
+      if (this.wideBufW !== loW || !this.wideCanvas) {
+        this.wideBufW = loW;
+        this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
+        this.wideBgCache = new Uint32Array(loW * SRC_H);
+        this.wideCanvas = new Uint32Array(loW * SRC_H);
+        this.cachedWideBgT = -1;
       }
       if (curT !== this.cachedWideBgT) {
         const wBg = this.wideBgPixels;
         const wCache = this.wideBgCache;
-        for (let i = 0; i < WIDE_LO_W * SRC_H; i++) {
+        for (let i = 0; i < loW * SRC_H; i++) {
           wCache[i] = pal[wBg[i]];
         }
         this.cachedWideBgT = curT;
       }
       this.wideCanvas.set(this.wideBgCache);
       dstCanvas = this.wideCanvas;
-      dstW = WIDE_LO_W;
-      cxOff = WIDE_PAD_LO;
+      dstW = loW;
+      cxOff = wt.padLo;
     } else {
       if (curT !== this.cachedBgT) {
         const bgPx = this.bgPixels;
@@ -352,11 +354,12 @@ export class Part05Gouraud {
     }
 
     // Scale LoRes -> output framebuffer
-    if (isWide) {
-      if (width === WIDE_LO_W) {
+    if (wt) {
+      if (!wt.hires) {
         outFb.set(dstCanvas);
       } else {
-        for (let i = 0, d = 0; i < WIDE_LO_W * SRC_H; i++, d += 2) {
+        const loW = wt.loW;
+        for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
           const px = dstCanvas[i];
           outFb[d] = px;
           outFb[d + 1] = px;
@@ -397,8 +400,8 @@ export class Part05Gouraud {
         const d = dist - 0x17C;
         slideDx = (d * d) >> 4;
       }
-      const hiresSpan = isWide ? WIDE_HIRES_W : HIRES_W;
-      const sprHx = (isWide ? (WIDE_HIRES_W - 172) : 468) + slideDx;
+      const hiresSpan = wt ? (wt.loW << 1) : HIRES_W;
+      const sprHx = (wt ? (hiresSpan - 172) : 468) + slideDx;
       if (sprHx < hiresSpan) {
         const sprY = 214;
         const sprPx = this.spritePixels;

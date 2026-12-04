@@ -41,13 +41,10 @@
 import {
   sinQ8, cosQ8, packAbgr, xrgbToAbgr, divTrunc, isqrt, readU32LE,
 } from './fixed.js';
-import { getWideBg424 } from './wide_bg_wings.js';
+import { getWideBg, resolveWideTarget } from './wide_bg_wings.js';
 
 export const SRC_W = 320;
 export const SRC_H = 256;
-const WIDE_LO_W = 424;
-const WIDE_HIRES_W = 848;
-const WIDE_PAD_LO = 52;
 const SPH_W = 208;
 const SPH_H = 200;
 const SPH_CX = 100;
@@ -88,6 +85,8 @@ export class Part04Sphere {
     }
 
     this.canvas = new Uint32Array(SRC_W * SRC_H);
+    this.wideLoW = 0;
+    this.wideBufW = 0;
     this.wideBgPixels = null;
     this.wideCanvas = null;
     this.bgPal = new Uint32Array(4);
@@ -108,9 +107,10 @@ export class Part04Sphere {
     this.yRaw = 0x0164;
     this.dispX = 0x02E4;
     this.dispY = 0x0164;
-    // Parallel 16:9 bounce state (keeps 4:3 bit-exact while bouncing across 0..423)
-    this.wideVx = 4;
-    this.wideX = 1 + WIDE_PAD_LO;
+    // Parallel arbitrary-aspect widescreen bounce state (keeps 4:3 bit-exact)
+    const ww = this.wideLoW > SRC_W ? this.wideLoW : 424;
+    this.wideVx = Math.max(4, Math.round((3 * ww) / SRC_W));
+    this.wideX = 1 + ((ww - SRC_W) >>> 1);
     this.wideXD1 = this.wideX;
     this.wideXD2 = this.wideX;
     this.wideDispX = this.wideX;
@@ -188,13 +188,16 @@ export class Part04Sphere {
       this.vx = -this.vx;
     }
 
+    const ww = this.wideLoW > SRC_W ? this.wideLoW : 424;
+    const wMaxX = ww - 204;
+    const wSpd = Math.max(4, Math.round((3 * ww) / SRC_W));
     this.wideX += this.wideVx;
     if (this.wideX <= 1) {
       this.wideX = 1;
-      this.wideVx = 4;
-    } else if (this.wideX >= 220) {
-      this.wideX = 220;
-      this.wideVx = -4;
+      this.wideVx = wSpd;
+    } else if (this.wideX >= wMaxX) {
+      this.wideX = wMaxX;
+      this.wideVx = -wSpd;
     }
 
     this.vblTick = (this.vblTick + 1) & 0x7FFF;
@@ -227,17 +230,20 @@ export class Part04Sphere {
   }
 
   render(outFb, width, height) {
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes):
-    // Full 424×256 nebula backdrop + golden hollow sphere bouncing off both 16:9 edges!
-    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
-      if (!this.wideBgPixels) {
-        this.wideBgPixels = getWideBg424(this.bgPixels, 'part04');
-        this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+    // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes):
+    // Full loW×256 nebula backdrop + golden hollow sphere bouncing off both edges!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      if (this.wideBufW !== loW || !this.wideCanvas) {
+        this.wideBufW = loW;
+        this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
+        this.wideCanvas = new Uint32Array(loW * SRC_H);
       }
       const wCanvas = this.wideCanvas;
       const wBg = this.wideBgPixels;
       const bgPal = this.bgPal;
-      for (let i = 0; i < WIDE_LO_W * SRC_H; i++) {
+      for (let i = 0; i < loW * SRC_H; i++) {
         wCanvas[i] = bgPal[wBg[i]];
       }
 
@@ -255,7 +261,7 @@ export class Part04Sphere {
       const syEnd = topY + SPH_H > SRC_H ? Math.max(0, SRC_H - topY) : SPH_H;
 
       for (let sy = syStart; sy < syEnd; sy++) {
-        const dstRow = (topY + sy) * WIDE_LO_W;
+        const dstRow = (topY + sy) * loW;
         const yTerm = (sy - SPH_CY) * ay;
         const lutRow = sy * SPH_W;
 
@@ -263,7 +269,7 @@ export class Part04Sphere {
           const dz = dzLut[lutRow + sx];
           if (dz < 0) continue;
           const screenX = leftX + sx;
-          if (screenX < 0 || screenX >= WIDE_LO_W) continue;
+          if (screenX < 0 || screenX >= loW) continue;
 
           const xyDot = (sx - SPH_CX) * ax + yTerm;
           const zTerm = dz * az;
@@ -280,10 +286,10 @@ export class Part04Sphere {
         }
       }
 
-      if (width === WIDE_LO_W) {
+      if (!wt.hires) {
         outFb.set(wCanvas);
       } else {
-        for (let i = 0, d = 0; i < WIDE_LO_W * SRC_H; i++, d += 2) {
+        for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
           const px = wCanvas[i];
           outFb[d] = px;
           outFb[d + 1] = px;

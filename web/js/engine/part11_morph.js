@@ -63,12 +63,10 @@ import {
   readU32BE,
   readAbgrPalette,
 } from './fixed.js';
-import { getWideBg424 } from './wide_bg_wings.js';
+import { getWideBg, resolveWideTarget } from './wide_bg_wings.js';
 
 const SRC_W = 320;
 const SRC_H = 256;
-const WIDE_LO_W = 424;
-const WIDE_HIRES_W = 848;
 const MAX_ROOM_VERTS = 256;
 const MAX_ROOM_QUADS = 256;
 const MAX_NODES_WORDS = 256; // 512 bytes covers all lamp nodes + 40 verts
@@ -285,6 +283,8 @@ export class Part11Morph {
     this.bgLive = new Uint32Array(4);
     this.bg11bCache = new Uint32Array(SRC_W * SRC_H);
     this.cachedColorT = -1;
+    this.wideLoW = 0;
+    this.wideBufW = 0;
     this.wideBg11b = null;
     this.wideBg11bCache = null;
     this.wideCanvas = null;
@@ -1157,13 +1157,17 @@ export class Part11Morph {
       return;
     }
 
-    // Native 16:9 widescreen (`848×256` HIRES / `424×256` LoRes) for Part 11B Celtic Swirl Sphere:
-    // Full 424×256 AI-outpainted burgundy spiral nebula + sphere bouncing cleanly off both 16:9 edges!
-    if (height === SRC_H && (width === WIDE_HIRES_W || width === WIDE_LO_W)) {
-      if (!this.wideBg11b) {
-        this.wideBg11b = getWideBg424(this.bg11b, 'part11b');
-        this.wideBg11bCache = new Uint32Array(WIDE_LO_W * SRC_H);
-        this.wideCanvas = new Uint32Array(WIDE_LO_W * SRC_H);
+    // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes) for Part 11B:
+    // Full loW×256 AI-outpainted burgundy spiral nebula + sphere bouncing cleanly off both edges!
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    if (wt) {
+      const loW = wt.loW;
+      if (this.wideBufW !== loW || !this.wideCanvas) {
+        this.wideBufW = loW;
+        this.wideBg11b = getWideBg(this.bg11b, 'part11b', loW);
+        this.wideBg11bCache = new Uint32Array(loW * SRC_H);
+        this.wideCanvas = new Uint32Array(loW * SRC_H);
+        this.cachedWideColorT = -1;
       }
       if (this.lastColorT !== this.cachedWideColorT) {
         const bgLive = this.bgLive;
@@ -1171,9 +1175,9 @@ export class Part11Morph {
         const wBg = this.wideBg11b;
         for (let sy = 0; sy < SRC_H; sy++) {
           const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
-          const dstBase = sy * WIDE_LO_W;
-          const srcBase = srcY * WIDE_LO_W;
-          for (let sx = 0; sx < WIDE_LO_W; sx++) {
+          const dstBase = sy * loW;
+          const srcBase = srcY * loW;
+          for (let sx = 0; sx < loW; sx++) {
             wCache[dstBase + sx] = bgLive[wBg[srcBase + sx] & 3];
           }
         }
@@ -1182,8 +1186,9 @@ export class Part11Morph {
       const wCanvas = this.wideCanvas;
       wCanvas.set(this.wideBg11bCache);
 
-      // Exact 16:9 ping-pong bounce (`cxOffW = -32 .. +248`, hitting x=0 and x=424 at 2 px/VBL!)
-      const xmW = (this.lastSphereD5 % 280) - 140;
+      // Exact arbitrary-width ping-pong bounce (`disk [32..176]` hits x=0 and x=loW at 2 px/VBL!)
+      const halfSpan = (loW - 144) >>> 1;
+      const xmW = (this.lastSphereD5 % (halfSpan * 2)) - halfSpan;
       const cxOffW = Math.abs(xmW) * 2 - 32;
       const cyOff = this.lastSphereCyOff;
       const syStart = cyOff < 0 ? -cyOff : 0;
@@ -1197,9 +1202,9 @@ export class Part11Morph {
         let x1 = sphMaxX[sy];
         if (x0 > x1) continue;
         if (x0 + cxOffW < 0) x0 = -cxOffW;
-        if (x1 + cxOffW >= WIDE_LO_W) x1 = WIDE_LO_W - 1 - cxOffW;
+        if (x1 + cxOffW >= loW) x1 = loW - 1 - cxOffW;
         if (x0 > x1) continue;
-        const dstBase = (sy + cyOff) * WIDE_LO_W + cxOffW;
+        const dstBase = (sy + cyOff) * loW + cxOffW;
         const cRow = sy * 208;
         for (let sx = x0; sx <= x1; sx++) {
           const idx = sphIdxCache[cRow + sx];
@@ -1207,10 +1212,10 @@ export class Part11Morph {
         }
       }
 
-      if (width === WIDE_LO_W) {
+      if (!wt.hires) {
         outFb.set(wCanvas);
       } else {
-        for (let i = 0, d = 0; i < WIDE_LO_W * SRC_H; i++, d += 2) {
+        for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
           const px = wCanvas[i];
           outFb[d] = px;
           outFb[d + 1] = px;
