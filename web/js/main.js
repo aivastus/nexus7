@@ -1076,6 +1076,7 @@ export function bootNexus7Demo(options) {
     var prevLoopStage = '';
     var endWakeDisabled = false;
     var endYearActivated = false;
+    var END_EASTEREGG_MIN_MS = 300000; // 5 minutes minimum on End Screen
     var endStageEnteredWallMs = 0;
     var endPrevRafMs = 0;
     var endThrottledFrames = 0;
@@ -1121,7 +1122,7 @@ export function bootNexus7Demo(options) {
           try {
             var parsed = JSON.parse(msg);
             if (parsed && parsed.state === 'Active') {
-              if (endWakeDisabled && (Date.now() - endStageEnteredWallMs) >= 10000) {
+              if (endWakeDisabled && (Date.now() - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS) {
                 activateEndYearEasterEgg('webos');
               }
               b.call(
@@ -1287,6 +1288,7 @@ export function bootNexus7Demo(options) {
     function activateEndYearEasterEgg(reason) {
       if (!endWakeDisabled || endYearActivated) return;
       if (engine.prevStage !== 'part14_end') return;
+      if ((Date.now() - endStageEnteredWallMs) < END_EASTEREGG_MIN_MS) return;
       endYearActivated = true;
       stopEndWatchTimer();
       clearEndYearGlitch();
@@ -1336,10 +1338,10 @@ export function bootNexus7Demo(options) {
           var tW = Date.now();
           var timerGap = tW - endLastWatchWallMs;
           endLastWatchWallMs = tW;
-          if ((tW - endStageEnteredWallMs) < 15000) return;
+          if ((tW - endStageEnteredWallMs) < END_EASTEREGG_MIN_MS) return;
           if (timerGap >= 8500) {
             activateEndYearEasterEgg('sleep-gap');
-          } else if ((tW - Math.max(endStageEnteredWallMs, endLastUserActivityWallMs)) >= 125000) {
+          } else if ((tW - Math.max(endStageEnteredWallMs, endLastUserActivityWallMs)) >= END_EASTEREGG_MIN_MS) {
             activateEndYearEasterEgg('idle');
           }
         }, 4000);
@@ -1377,7 +1379,7 @@ export function bootNexus7Demo(options) {
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
-        if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= 15000) {
+        if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS) {
           activateEndYearEasterEgg('visibility-hidden');
         }
       } else if (document.visibilityState === 'visible') {
@@ -1388,7 +1390,7 @@ export function bootNexus7Demo(options) {
     });
 
     window.addEventListener('pagehide', function () {
-      if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= 15000) {
+      if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS) {
         activateEndYearEasterEgg('pagehide');
       }
     });
@@ -1398,7 +1400,7 @@ export function bootNexus7Demo(options) {
       if (
         endWakeDisabled &&
         !endYearActivated &&
-        (tNow - endStageEnteredWallMs) >= 15000 &&
+        (tNow - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS &&
         (tNow - endLastUserActivityWallMs) >= 12000
       ) {
         activateEndYearEasterEgg('blur');
@@ -1934,7 +1936,7 @@ export function bootNexus7Demo(options) {
         var rGap = endPrevRafMs ? (rNow - endPrevRafMs) : 0;
         endPrevRafMs = rNow;
         var wNow = Date.now();
-        if ((wNow - endStageEnteredWallMs) >= 15000) {
+        if ((wNow - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS) {
           if (rGap >= 650) {
             endThrottledFrames++;
             if (endThrottledFrames >= 2 || rGap >= 2500) {
@@ -1942,7 +1944,7 @@ export function bootNexus7Demo(options) {
             }
           } else {
             endThrottledFrames = 0;
-            if ((wNow - Math.max(endStageEnteredWallMs, endLastUserActivityWallMs)) >= 125000) {
+            if ((wNow - Math.max(endStageEnteredWallMs, endLastUserActivityWallMs)) >= END_EASTEREGG_MIN_MS) {
               activateEndYearEasterEgg('idle');
             }
           }
