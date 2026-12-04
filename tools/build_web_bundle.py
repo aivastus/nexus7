@@ -468,6 +468,7 @@ def build_bundle() -> None:
 </html>
 """
     OUT_HTML.write_text(launcher_html, encoding="utf-8")
+    (OUT_HTML.parent / "index.html").write_text(launcher_html, encoding="utf-8")
 
     wake_src = ROOT / "web" / "wake.mp4"
     if wake_src.exists():

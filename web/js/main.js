@@ -125,6 +125,10 @@ var INLINE_FALLBACK_CSS = [
   '@media (hover: hover) { .n7-btn:hover { background: #fff; color: #000; } }',
   '.n7-sync { color: #fff; min-width: 60px; }',
   '.n7-hint { color: #aaa; font-size: 11px; }',
+  '#nexus7-debug { position: absolute; left: 8px; top: 8px; z-index: 25; pointer-events: none;',
+  '  padding: 4px 7px; background: rgba(0,0,0,0.78); border: 1px solid #0f0; color: #0f0;',
+  '  font-family: monospace; font-size: 11px; line-height: 1.35; white-space: pre-wrap; max-width: 92%; }',
+  '#nexus7-debug.hidden { display: none; }',
 ].join('\n');
 
 function ensureStylesAndDom() {
@@ -142,6 +146,7 @@ function ensureStylesAndDom() {
     root.innerHTML =
       '<div id="nexus7-stage">' +
         '<canvas id="nexus7-canvas" width="' + CANVAS_W + '" height="' + CANVAS_H + '"></canvas>' +
+        '<div id="nexus7-debug" class="hidden"></div>' +
         '<div id="nexus7-overlay">' +
           '<button id="nexus7-start-btn" disabled>START</button>' +
         '</div>' +
@@ -948,6 +953,32 @@ export function bootNexus7Demo(options) {
       fsBtn.style.display = 'none';
     }
 
+    var debugEl = document.getElementById('nexus7-debug');
+    var urlSearch = (typeof window !== 'undefined' && window.location && window.location.search)
+      ? String(window.location.search)
+      : '';
+    var debugMode = /[?&](?:d|debug)(?:=|&|$)/.test(urlSearch) || !!(_G && _G.__NEXUS7_DEBUG__);
+    var pMatch = /[?&]p=(\d+)/.exec(urlSearch);
+    var startPartNum = pMatch ? (parseInt(pMatch[1], 10) | 0) : ((_G && (_G.__NEXUS7_PART__ | 0)) || 0);
+    var dbgFrames = 0;
+    var dbgLastMs = nowMs();
+    var dbgFps = 0;
+    var dbgLastErr = '';
+    if (debugMode && debugEl) {
+      debugEl.classList.remove('hidden');
+      debugEl.textContent = 'NEXUS7 DEBUG | TAP START';
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('error', function (ev) {
+          dbgLastErr = (ev && ev.message) ? String(ev.message) : 'script error';
+          if (debugEl) {
+            debugEl.style.borderColor = '#f44';
+            debugEl.style.color = '#f88';
+            debugEl.textContent = 'ERR: ' + dbgLastErr;
+          }
+        });
+      }
+    }
+
     var starting = false;
     var started = false;
     var hudVisible = false;
@@ -1592,6 +1623,24 @@ export function bootNexus7Demo(options) {
       return true;
     }
 
+    function tickDebugHud(rMs, isP13) {
+      if (!debugMode || !debugEl) return;
+      dbgFrames++;
+      var dbgNow = nowMs();
+      if (dbgNow - dbgLastMs < 450) return;
+      dbgFps = Math.round((dbgFrames * 1000) / (dbgNow - dbgLastMs));
+      dbgFrames = 0;
+      dbgLastMs = dbgNow;
+      var rPath = isP13 ? '13-GL' : (glReady ? 'GL2D' : 'C2D');
+      if (lowResMode) rPath += '-LO';
+      var dTxt = dbgFps + 'fps ' + (rMs >= 0 ? rMs.toFixed(1) : '0.0') + 'ms | ' +
+        formatSyncWord(engine.lastSyncWord) + ' | ' + (audio.mode || 'init') +
+        ' | ' + rPath + ' ' + renderW + 'x' + renderH +
+        (widescreen ? (' W:' + wideLoW) : ' 4:3');
+      if (dbgLastErr) dTxt += '\nERR: ' + dbgLastErr;
+      debugEl.textContent = dTxt;
+    }
+
     function renderLoop(rafTs) {
       rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
@@ -1687,6 +1736,7 @@ export function bootNexus7Demo(options) {
         updateHardwareSprite(0);
         if (renderPart13Gl(rawAlpha > 0.0001 ? rawAlpha : 0.0001)) {
           if (hudVisible && steps > 0) updateHud();
+          tickDebugHud(0, true);
           return;
         }
       } else {
@@ -1698,6 +1748,7 @@ export function bootNexus7Demo(options) {
         if (spriteSmooth) {
           updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
         }
+        tickDebugHud(0, false);
         return;
       }
 
@@ -1710,6 +1761,7 @@ export function bootNexus7Demo(options) {
           presentExistingFrame();
           updateHardwareSprite(spriteSmooth ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
           if (hudVisible && steps > 0) updateHud();
+          tickDebugHud(0, false);
           return;
         }
         p1LastBgKey = curP1Key;
@@ -1724,6 +1776,7 @@ export function bootNexus7Demo(options) {
           presentExistingFrame();
           updateHardwareSprite(spriteSmooth ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
           if (hudVisible && steps > 0) updateHud();
+          tickDebugHud(0, false);
           return;
         }
         p11LastBgKey = curP11Key;
@@ -1757,6 +1810,7 @@ export function bootNexus7Demo(options) {
       }
 
       if (hudVisible && steps > 0) updateHud();
+      tickDebugHud(rMs, false);
     }
 
     function updatePart1Sprites(alpha) {
@@ -2052,6 +2106,9 @@ export function bootNexus7Demo(options) {
             audio.setPaused(false);
           }
           started = true;
+          if (startPartNum >= 1 && startPartNum <= STAGE_MENU.length) {
+            jumpToStageId(STAGE_MENU[startPartNum - 1].id);
+          }
           syncRenderWidthForStage();
           engine.render(fb32, renderW, renderH);
           presentFrame();
