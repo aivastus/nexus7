@@ -54,10 +54,10 @@ const MAX_CONTOURS = 4;
 const MAX_PTS = 24;
 const MAX_SLOTS = 64;
 const BLACK_ABGR = packAbgr(0, 0, 0);
-const FLAT_REF_T = 33;
-const FLAT_SPACING_K = 7.2;
-const FLAT_SPEED_PX = 5.95;
-const FLAT_SPACE_PX = 64.0;
+const FLAT_REF_T = 22;
+const FLAT_SPACING_K = 6.45;
+const FLAT_SPEED_PX = 6.75;
+const FLAT_SPACE_PX = 52.0;
 
 function sByte(byteOff) {
   return sinQ8((byteOff & 0x0FFF) >> 1);
@@ -216,6 +216,7 @@ export class Part13Scroller {
       trimLen--;
     }
     this.flatTextLen = trimLen;
+    let totalFlatPx = 0;
 
     // Pre-project canonical 3D beveled glyphs at mid-flight depth `FLAT_REF_T` for
     // constant-speed widescreen scrolling (preserving full 3D chrome bevels without
@@ -259,6 +260,11 @@ export class Part13Scroller {
         }
       }
     }
+    for (let si = 0; si < this.flatTextLen; si++) {
+      const gi = charToGlyph(this.scrolltext[si]);
+      totalFlatPx += gi >= 0 ? this.glyphs[gi].flatAdvPx : FLAT_SPACE_PX;
+    }
+    this.flatTotalPx = totalFlatPx;
 
     this.mask = new Uint8Array(FRAME_W * FRAME_H);
     this.fb96 = new Uint8Array(FRAME_W * FRAME_H);
@@ -381,7 +387,7 @@ export class Part13Scroller {
     for (let wy = 0; wy < frameH; wy++) {
       const fy = wy - fyOff;
       const rowOff = wy * loW;
-      let v = (fy - 8.0) / 50.0;
+      let v = (fy - 2.0) / 43.0;
       if (v < 0) v = 0;
       if (v > 1) v = 1;
       for (let wx = 0; wx < loW; wx++) {
@@ -561,6 +567,9 @@ export class Part13Scroller {
     //      across the whole viewport with clean off-left completion (`scrollExited`)
     const activeWideW = this.wideLoW > 320 ? this.wideLoW : (this.wideEnabled ? 424 : 0);
     if (activeWideW > 320) {
+      const needSpeed = (this.flatTotalPx + activeWideW + 24) / 1640;
+      const flatSpeed = needSpeed > FLAT_SPEED_PX ? needSpeed : FLAT_SPEED_PX;
+      this._flatStepPx = flatSpeed;
       if (!this.flatMode) {
         this.flatMode = true;
         this.head = 0;
@@ -574,10 +583,10 @@ export class Part13Scroller {
 
       let si = this.head;
       while (si !== this.tail) {
-        this.slots[si].flatX -= FLAT_SPEED_PX;
+        this.slots[si].flatX -= flatSpeed;
         si = (si + 1) & (MAX_SLOTS - 1);
       }
-      this.flatNextX -= FLAT_SPEED_PX;
+      this.flatNextX -= flatSpeed;
 
       while (this.head !== this.tail) {
         const hs = this.slots[this.head];
@@ -741,7 +750,7 @@ export class Part13Scroller {
     }
 
     const back = a > 0 ? (1 - a) : 0;
-    const flatShiftX = this.flatMode ? (FLAT_SPEED_PX * back) : 0;
+    const flatShiftX = this.flatMode ? ((this._flatStepPx || FLAT_SPEED_PX) * back) : 0;
     const ox = this._stepVelX * back;
     const oy = this._stepVelY * back;
     const oz = this._stepVelZ * back;
@@ -841,7 +850,7 @@ export class Part13Scroller {
     const fxOff = this.wFxOff;
     const fyOff = this.wFyOff;
     const back = (alpha > 0 && alpha < 1 && this.vbl > 4) ? (1 - alpha) : 0;
-    const flatShiftX = this.flatMode ? (FLAT_SPEED_PX * back) : 0;
+    const flatShiftX = this.flatMode ? ((this._flatStepPx || FLAT_SPEED_PX) * back) : 0;
     const ox = back > 0 ? Math.round(this._stepVelX * back) : 0;
     const oy = back > 0 ? Math.round(this._stepVelY * back) : 0;
     const oz = back > 0 ? Math.round(this._stepVelZ * back) : 0;

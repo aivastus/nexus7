@@ -489,17 +489,15 @@ export function bootNexus7Demo(options) {
   var p13AttrPos = -1;
   var p13ULoW = null;
   var p13UPassMode = null;
-  var p13UFrame0 = null;
-  var p13UFrame1 = null;
   var p13UWaveAlpha = null;
-  var p13UPalXOff = null;
+  var p13UPalYOff = null;
   var p13W = 0;
   var p13H = 0;
 
   function setupPart13Gl() {
     if (!p13Canvas) return false;
     try {
-      var opts = { alpha: false, antialias: true, depth: true, stencil: true, preserveDrawingBuffer: false };
+      var opts = { alpha: false, antialias: false, depth: true, stencil: true, preserveDrawingBuffer: false };
       gl13 = p13Canvas.getContext('webgl', opts) || p13Canvas.getContext('experimental-webgl', opts);
       if (!gl13) return false;
       if (gl13.getParameter(gl13.DEPTH_BITS) < 16 || gl13.getParameter(gl13.STENCIL_BITS) < 1) {
@@ -514,24 +512,23 @@ export function bootNexus7Demo(options) {
         'void main() {\n' +
         '  float sx = (u_passMode > 1.5 && u_passMode < 2.5) ? (a_v.x * u_loW) : a_v.x;\n' +
         '  float sy = (u_passMode > 1.5 && u_passMode < 2.5) ? (a_v.y * 256.0) : a_v.y;\n' +
-        '  float rx = (u_passMode < 0.5 || u_passMode > 2.5) ? a_v.z : sx;\n' +
-        '  float ry = (u_passMode < 0.5 || u_passMode > 2.5) ? a_v.w : sy;\n' +
+        '  float rx = (u_passMode < 0.5) ? a_v.z : sx;\n' +
+        '  float ry = (u_passMode < 0.5) ? a_v.w : sy;\n' +
         '  v_amiga = vec2(rx, ry);\n' +
         '  float ndcX = (sx / u_loW) * 2.0 - 1.0;\n' +
         '  float ndcY = 1.0 - (sy / 256.0) * 2.0;\n' +
-        '  float ndcZ = (u_passMode < 0.5 || u_passMode > 2.5) ? (1.0 - 2.0 * clamp(ry / 256.0, 0.0, 1.0)) : 0.0;\n' +
+        '  float ndcZ = (u_passMode < 0.5) ? (1.0 - 2.0 * clamp(ry / 256.0, 0.0, 1.0)) : 0.0;\n' +
         '  gl_Position = vec4(ndcX, ndcY, ndcZ, 1.0);\n' +
         '}';
       var fsSrc =
         '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n' +
-        'uniform sampler2D u_frames;\n' +
+        'uniform sampler2D u_frames0;\n' +
+        'uniform sampler2D u_frames1;\n' +
         'uniform sampler2D u_bounds;\n' +
         'uniform float u_loW;\n' +
         'uniform float u_passMode;\n' +
-        'uniform float u_frame0;\n' +
-        'uniform float u_frame1;\n' +
         'uniform float u_waveAlpha;\n' +
-        'uniform float u_palXOff;\n' +
+        'uniform float u_palYOff;\n' +
         'varying vec2 v_amiga;\n' +
         'vec2 mapRibbonCoord(float fx, float fy) {\n' +
         '  if (u_loW <= 320.5 && fx >= 16.0 && fx <= 335.0 && fy >= 0.0 && fy <= 95.0) {\n' +
@@ -539,7 +536,7 @@ export function bootNexus7Demo(options) {
         '  }\n' +
         '  float v;\n' +
         '  if (u_loW > 320.5) {\n' +
-        '    v = clamp((fy - 8.0) / 50.0, 0.0, 1.0);\n' +
+        '    v = clamp((fy - 2.0) / 43.0, 0.0, 1.0);\n' +
         '  } else {\n' +
         '    float topY = 35.0 - 0.1045 * fx;\n' +
         '    float botY = 97.6 - 0.160 * fx;\n' +
@@ -559,18 +556,14 @@ export function bootNexus7Demo(options) {
         '  float sy = clamp(bnd.r + v * (bnd.g - bnd.r), bnd.r, bnd.g);\n' +
         '  return vec2(clamp(sx, 0.0, 351.0), clamp(sy, 0.0, 95.0));\n' +
         '}\n' +
-        'vec3 sampleChromeFast(vec2 rc, float fIdx) {\n' +
-        '  float uy = (fIdx * 98.0 + 1.0 + rc.y + 0.5) / 1568.0;\n' +
-        '  float ux = (u_palXOff + rc.x + 0.5) / 704.0;\n' +
-        '  return texture2D(u_frames, vec2(ux, uy)).rgb;\n' +
-        '}\n' +
         'void main() {\n' +
-        '  if (u_passMode > 2.5) { gl_FragColor = vec4(0.0); return; }\n' +
+        '  if (u_passMode > 0.5 && u_passMode < 1.5) { gl_FragColor = vec4(0.0); return; }\n' +
         '  float fx = v_amiga.x - u_loW * 0.5 + 176.0;\n' +
         '  float fy = v_amiga.y - 96.0;\n' +
         '  vec2 rc = mapRibbonCoord(fx, fy);\n' +
-        '  vec3 col0 = sampleChromeFast(rc, u_frame0);\n' +
-        '  vec3 col1 = (u_waveAlpha > 0.001) ? sampleChromeFast(rc, u_frame1) : col0;\n' +
+        '  vec2 uv = vec2((rc.x + 0.5) / 352.0, (u_palYOff + rc.y + 0.5) / 196.0);\n' +
+        '  vec3 col0 = texture2D(u_frames0, uv).rgb;\n' +
+        '  vec3 col1 = (u_waveAlpha > 0.001) ? texture2D(u_frames1, uv).rgb : col0;\n' +
         '  gl_FragColor = vec4(mix(col0, col1, u_waveAlpha), 1.0);\n' +
         '}';
       var comp13 = function (type, src) {
@@ -594,12 +587,11 @@ export function bootNexus7Demo(options) {
       gl13.enableVertexAttribArray(p13AttrPos);
       p13ULoW = gl13.getUniformLocation(p13Prog, 'u_loW');
       p13UPassMode = gl13.getUniformLocation(p13Prog, 'u_passMode');
-      p13UFrame0 = gl13.getUniformLocation(p13Prog, 'u_frame0');
-      p13UFrame1 = gl13.getUniformLocation(p13Prog, 'u_frame1');
       p13UWaveAlpha = gl13.getUniformLocation(p13Prog, 'u_waveAlpha');
-      p13UPalXOff = gl13.getUniformLocation(p13Prog, 'u_palXOff');
-      gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_frames'), 0);
+      p13UPalYOff = gl13.getUniformLocation(p13Prog, 'u_palYOff');
+      gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_frames0'), 0);
       gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_bounds'), 1);
+      gl13.uniform1i(gl13.getUniformLocation(p13Prog, 'u_frames1'), 2);
 
       p13DynBuf = gl13.createBuffer();
       gl13.bindBuffer(gl13.ARRAY_BUFFER, p13DynBuf);
@@ -1489,35 +1481,36 @@ export function bootNexus7Demo(options) {
         gl13.texImage2D(gl13.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl13.UNSIGNED_BYTE, pixels);
         return t;
       }
-      // Pre-bake 704×1568 RGBA atlas (`x=0..351` walls `pal[0..15]`, `x=352..703` top `pal[16..31]`,
-      // 98 rows per frame with 1px clamped borders so hardware gl.LINEAR never bleeds across frames).
-      var atlas32 = new Uint32Array(704 * 98 * 16);
+      // Upload 16 compact 352×196 RGBA textures (y=1..96 walls pal[0..15], y=99..194 top
+      // faces pal[16..31], 1px guard rows) so PowerVR SGX fp16 UVs stay 100% crisp.
+      p13TexFrames = new Array(16);
       var pal = d.pal;
       var raw = d.framesRaw;
+      var fBuf32 = new Uint32Array(352 * 196);
+      var fBuf8 = new Uint8Array(fBuf32.buffer);
       for (var fi = 0; fi < 16; fi++) {
         var fRawBase = fi * 96 * 176;
-        var dstFrameY = fi * 98;
         for (var ry = 0; ry < 96; ry++) {
           var sRow = fRawBase + ry * 176;
-          var dRow = (dstFrameY + 1 + ry) * 704;
+          var wRow = (1 + ry) * 352;
+          var tRow = (99 + ry) * 352;
           for (var pxPair = 0; pxPair < 176; pxPair++) {
             var b = raw[sRow + pxPair];
             var i0 = (b >>> 4) & 0x0F;
             var i1 = b & 0x0F;
             var x2 = pxPair * 2;
-            atlas32[dRow + x2] = pal[i0];
-            atlas32[dRow + x2 + 1] = pal[i1];
-            atlas32[dRow + 352 + x2] = pal[16 | i0];
-            atlas32[dRow + 352 + x2 + 1] = pal[16 | i1];
+            fBuf32[wRow + x2] = pal[i0];
+            fBuf32[wRow + x2 + 1] = pal[i1];
+            fBuf32[tRow + x2] = pal[16 | i0];
+            fBuf32[tRow + x2 + 1] = pal[16 | i1];
           }
         }
-        // Clamp 1px top & bottom border rows for each slice
-        var r0Off = (dstFrameY + 1) * 704;
-        var r95Off = (dstFrameY + 96) * 704;
-        atlas32.set(atlas32.subarray(r0Off, r0Off + 704), dstFrameY * 704);
-        atlas32.set(atlas32.subarray(r95Off, r95Off + 704), (dstFrameY + 97) * 704);
+        fBuf32.set(fBuf32.subarray(352, 704), 0);
+        fBuf32.set(fBuf32.subarray(96 * 352, 97 * 352), 97 * 352);
+        fBuf32.set(fBuf32.subarray(99 * 352, 100 * 352), 98 * 352);
+        fBuf32.set(fBuf32.subarray(194 * 352, 195 * 352), 195 * 352);
+        p13TexFrames[fi] = makeTex(gl13.TEXTURE0, 352, 196, gl13.RGBA, gl13.LINEAR, fBuf8);
       }
-      p13TexFrames = makeTex(gl13.TEXTURE0, 704, 98 * 16, gl13.RGBA, gl13.LINEAR, new Uint8Array(atlas32.buffer));
 
       var bnd = new Uint8Array(352 * 4);
       for (var xi = 0; xi < 352; xi++) {
@@ -1565,9 +1558,13 @@ export function bootNexus7Demo(options) {
 
       var g = gl13;
       g.useProgram(p13Prog);
+      g.activeTexture(g.TEXTURE0);
+      g.bindTexture(g.TEXTURE_2D, p13TexFrames[st.frame0 & 15]);
+      g.activeTexture(g.TEXTURE1);
+      g.bindTexture(g.TEXTURE_2D, p13TexBounds);
+      g.activeTexture(g.TEXTURE2);
+      g.bindTexture(g.TEXTURE_2D, p13TexFrames[st.frame1 & 15]);
       g.uniform1f(p13ULoW, st.loW);
-      g.uniform1f(p13UFrame0, st.frame0);
-      g.uniform1f(p13UFrame1, st.frame1);
       g.uniform1f(p13UWaveAlpha, st.waveAlpha);
 
       g.clearColor(0, 0, 0, 1);
@@ -1578,23 +1575,14 @@ export function bootNexus7Demo(options) {
       if (st.wallVertCount > 0) {
         g.disable(g.STENCIL_TEST);
         g.enable(g.DEPTH_TEST);
+        g.depthFunc(g.LESS);
+        g.depthMask(true);
+        g.colorMask(true, true, true, true);
         g.bindBuffer(g.ARRAY_BUFFER, p13DynBuf);
         g.bufferSubData(g.ARRAY_BUFFER, 0, st.wallVerts.subarray(0, st.wallVertCount * 4));
         g.vertexAttribPointer(p13AttrPos, 4, g.FLOAT, false, 0, 0);
-
-        // Pass 1A: Zero-texture Depth Pre-Pass kills 90% of overlapping wall fragment work
-        g.depthFunc(g.LESS);
-        g.depthMask(true);
-        g.colorMask(false, false, false, false);
-        g.uniform1f(p13UPassMode, 3.0);
-        g.drawArrays(g.TRIANGLES, 0, st.wallVertCount);
-
-        // Pass 1B: Shade ONLY winning front chrome walls (`depthFunc(EQUAL)`, <= 1x overdraw!)
-        g.depthFunc(g.EQUAL);
-        g.depthMask(false);
-        g.colorMask(true, true, true, true);
         g.uniform1f(p13UPassMode, 0.0);
-        g.uniform1f(p13UPalXOff, 0.0);
+        g.uniform1f(p13UPalYOff, 1.0);
         g.drawArrays(g.TRIANGLES, 0, st.wallVertCount);
       }
 
@@ -1622,7 +1610,7 @@ export function bootNexus7Demo(options) {
         g.stencilFunc(g.NOTEQUAL, 0, 0xFF);
         g.stencilOp(g.ZERO, g.ZERO, g.ZERO);
         g.uniform1f(p13UPassMode, 2.0);
-        g.uniform1f(p13UPalXOff, 352.0);
+        g.uniform1f(p13UPalYOff, 99.0);
         g.bindBuffer(g.ARRAY_BUFFER, p13QuadBuf);
         g.vertexAttribPointer(p13AttrPos, 4, g.FLOAT, false, 0, 0);
         g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
@@ -1747,9 +1735,11 @@ export function bootNexus7Demo(options) {
           presentFrame();
         }
         updateHardwareSprite(0);
+        var r13Start = nowMs();
         if (renderPart13Gl(rawAlpha > 0.0001 ? rawAlpha : 0.0001)) {
+          var r13Ms = nowMs() - r13Start;
           if (hudVisible && steps > 0) updateHud();
-          tickDebugHud(0, true);
+          tickDebugHud(r13Ms, true);
           return;
         }
       } else {
