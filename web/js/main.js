@@ -1138,10 +1138,22 @@ export function bootNexus7Demo(options) {
     }
 
     var slowFrames = 0;
+    var part4WarmedThisTitle = false;
 
     function renderLoop() {
       rafId = _raf(renderLoop);
       if (!started || engine.paused) return;
+
+      if (engine.prevStage !== 'part3_title') {
+        part4WarmedThisTitle = false;
+      } else if (!part4WarmedThisTitle && engine.part3.fadeIn > 64 && engine.part3.fadeOut === 64) {
+        part4WarmedThisTitle = true;
+        setTimeout(function () {
+          if (started && !engine.paused && engine.prevStage === 'part3_title') {
+            engine.preparePart4();
+          }
+        }, 50);
+      }
 
       syncStageWakePolicy(false);
       if (endWakeDisabled) {

@@ -489,6 +489,11 @@ export class DemoEngine {
     }
   }
 
+  /** Pre-warms Part 04 Golden-Ring Sphere caches & JIT while Nexus 7 Title sits idle. */
+  preparePart4() {
+    this.part4.warmup();
+  }
+
   /** Secretly updates the End Screen footer year in Roman numerals without interrupting playback. */
   setEndScreenEasterEggYear(year) {
     this.part14.setEasterEggYear(year);

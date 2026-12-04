@@ -51,11 +51,6 @@ const SPH_CX = 100;
 const SPH_CY = 100;
 const SPH_R2 = 10000;
 
-function inRingBand(h) {
-  const ah = h < 0 ? -h : h;
-  return ah >= 85 || (ah >= 48 && ah <= 63) || (ah >= 11 && ah <= 26);
-}
-
 export class Part04Sphere {
   /** @param {Record<string, Uint8Array>} assets */
   constructor(assets) {
@@ -73,21 +68,37 @@ export class Part04Sphere {
       this.bgTargetRgb[i] = readU32LE(palBytes, (17 + i) * 4);
     }
 
-    // Precompute exact hemisphere Z table (`-1` outside circle)
+    // Precompute exact hemisphere Z table (`-1` outside circle) & tight active chord [minX, maxX] per row
     this.dzLut = new Int8Array(SPH_W * SPH_H);
+    this.sphMinX = new Int16Array(SPH_H);
+    this.sphMaxX = new Int16Array(SPH_H);
     for (let sy = 0; sy < SPH_H; sy++) {
       const dy = sy - SPH_CY;
+      let mn = SPH_W;
+      let mx = -1;
       for (let sx = 0; sx < SPH_W; sx++) {
         const dx = sx - SPH_CX;
         const r2 = dx * dx + dy * dy;
-        this.dzLut[sy * SPH_W + sx] = r2 <= SPH_R2 ? isqrt(SPH_R2 - r2) : -1;
+        if (r2 <= SPH_R2) {
+          this.dzLut[sy * SPH_W + sx] = isqrt(SPH_R2 - r2);
+          if (sx < mn) mn = sx;
+          mx = sx;
+        } else {
+          this.dzLut[sy * SPH_W + sx] = -1;
+        }
       }
+      this.sphMinX[sy] = mn;
+      this.sphMaxX[sy] = mx;
     }
 
     this.canvas = new Uint32Array(SRC_W * SRC_H);
+    this.bg43Cache = new Uint32Array(SRC_W * SRC_H);
+    this.cachedBg43Fade = -1;
     this.wideLoW = 0;
     this.wideBufW = 0;
     this.wideBgPixels = null;
+    this.wideBgCache = null;
+    this.cachedWideBgFade = -1;
     this.wideCanvas = null;
     this.bgPal = new Uint32Array(4);
     this.axisRing = [[0, 0, 256], [0, 0, 256], [0, 0, 256], [0, 0, 256]];
@@ -118,6 +129,8 @@ export class Part04Sphere {
     this.angY = 0x00F1;
     this.angZ = 0x0190;
     this.canvas.fill(packAbgr(0, 0, 0));
+    this.cachedBg43Fade = -1;
+    this.cachedWideBgFade = -1;
     this._updateBgFade();
 
     const initAx = this._computeRotationAxis();
@@ -260,6 +273,87 @@ export class Part04Sphere {
     return [ax, ay, az];
   }
 
+  _ensureWideBg(loW) {
+    if (this.wideBufW !== loW || !this.wideCanvas) {
+      this.wideBufW = loW;
+      this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
+      this.wideBgCache = new Uint32Array(loW * SRC_H);
+      this.wideCanvas = new Uint32Array(loW * SRC_H);
+      this.cachedWideBgFade = -1;
+    }
+    const fadeKey = this.fadeVbl < 50 ? this.fadeVbl : 50;
+    if (this.cachedWideBgFade !== fadeKey) {
+      const wBg = this.wideBgPixels;
+      const wCache = this.wideBgCache;
+      const bgPal = this.bgPal;
+      const n = loW * SRC_H;
+      for (let i = 0; i < n; i++) {
+        wCache[i] = bgPal[wBg[i]];
+      }
+      this.cachedWideBgFade = fadeKey;
+    }
+  }
+
+  _stampSphereRows(dst, dstW, leftX, topY, ax, ay, az) {
+    const syStart = topY < 0 ? Math.min(SPH_H, -topY) : 0;
+    const syEnd = topY + SPH_H > SRC_H ? Math.max(0, SRC_H - topY) : SPH_H;
+    const dzLut = this.dzLut;
+    const sphMinX = this.sphMinX;
+    const sphMaxX = this.sphMaxX;
+    const shadeArr = this.sphereShade;
+    const frontPal = this.frontPal;
+    const backCol = this.backRingCol;
+
+    for (let sy = syStart; sy < syEnd; sy++) {
+      let x0 = sphMinX[sy];
+      let x1 = sphMaxX[sy];
+      if (x0 > x1) continue;
+      if (x0 + leftX < 0) x0 = -leftX;
+      if (x1 + leftX >= dstW) x1 = dstW - 1 - leftX;
+      if (x0 > x1) continue;
+
+      const dstBase = (topY + sy) * dstW + leftX;
+      const yTerm = (sy - SPH_CY) * ay;
+      const lutRow = sy * SPH_W;
+
+      for (let sx = x0; sx <= x1; sx++) {
+        const dz = dzLut[lutRow + sx];
+        const xyDot = (sx - SPH_CX) * ax + yTerm;
+        const zTerm = dz * az;
+        const hFront = (xyDot - zTerm) >> 8;
+        const af = hFront < 0 ? -hFront : hFront;
+        if (af >= 85 || (af >= 48 && af <= 63) || (af >= 11 && af <= 26)) {
+          const sh = shadeArr[lutRow + sx];
+          dst[dstBase + sx] = sh > 0 ? frontPal[sh] : backCol;
+        } else {
+          const hBack = (xyDot + zTerm) >> 8;
+          const ab = hBack < 0 ? -hBack : hBack;
+          if (ab >= 85 || (ab >= 48 && ab <= 63) || (ab >= 11 && ab <= 26)) {
+            dst[dstBase + sx] = backCol;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Pre-warms Part 04 widescreen/4:3 backdrop caches and JIT-compiles the hot
+   * `_stampSphereRows` inner loop during Part 03 idle time without touching state.
+   */
+  warmup() {
+    const ww = this.wideLoW > SRC_W ? this.wideLoW : 0;
+    const dstW = ww > SRC_W ? ww : SRC_W;
+    if (ww > SRC_W) {
+      this._ensureWideBg(ww);
+    } else {
+      this.wideBgPixels = this.bgPixels;
+    }
+    const scratch = ww > SRC_W ? this.wideCanvas : this.canvas;
+    for (let i = 0; i < 4; i++) {
+      this._stampSphereRows(scratch, dstW, (dstW - SPH_W) >> 1, 28, this.axisX, this.axisY, this.axisZ);
+    }
+  }
+
   render(outFb, width, height, alpha = 0) {
     const a = (alpha > 0 && alpha < 1 && this.hasPrevSphere && Math.abs(this.dispY - this.prevDispY) <= 64) ? alpha : 0;
     const curDispY = a > 0 ? Math.round(this.prevDispY + (this.dispY - this.prevDispY) * a) : this.dispY;
@@ -272,62 +366,19 @@ export class Part04Sphere {
     const wt = resolveWideTarget(width, height, this.wideLoW);
     if (wt) {
       const loW = wt.loW;
-      if (this.wideBufW !== loW || !this.wideCanvas) {
-        this.wideBufW = loW;
-        this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
-        this.wideCanvas = new Uint32Array(loW * SRC_H);
-      }
-      const wCanvas = this.wideCanvas;
-      const wBg = this.wideBgPixels;
-      const bgPal = this.bgPal;
-      for (let i = 0; i < loW * SRC_H; i++) {
-        wCanvas[i] = bgPal[wBg[i]];
-      }
-
+      this._ensureWideBg(loW);
       const leftX = a > 0
         ? Math.round(this.prevWideDispX + (this.wideDispX - this.prevWideDispX) * a)
         : this.wideDispX;
       const topY = curDispY - 100;
-      const ax = curAxisX;
-      const ay = curAxisY;
-      const az = curAxisZ;
-      const dzLut = this.dzLut;
-      const shadeArr = this.sphereShade;
-      const frontPal = this.frontPal;
-      const backCol = this.backRingCol;
-
-      const syStart = topY < 0 ? Math.min(SPH_H, -topY) : 0;
-      const syEnd = topY + SPH_H > SRC_H ? Math.max(0, SRC_H - topY) : SPH_H;
-
-      for (let sy = syStart; sy < syEnd; sy++) {
-        const dstRow = (topY + sy) * loW;
-        const yTerm = (sy - SPH_CY) * ay;
-        const lutRow = sy * SPH_W;
-
-        for (let sx = 0; sx < SPH_W; sx++) {
-          const dz = dzLut[lutRow + sx];
-          if (dz < 0) continue;
-          const screenX = leftX + sx;
-          if (screenX < 0 || screenX >= loW) continue;
-
-          const xyDot = (sx - SPH_CX) * ax + yTerm;
-          const zTerm = dz * az;
-          const hFront = (xyDot - zTerm) >> 8;
-          if (inRingBand(hFront)) {
-            const sh = shadeArr[lutRow + sx];
-            wCanvas[dstRow + screenX] = sh > 0 ? frontPal[sh] : backCol;
-          } else {
-            const hBack = (xyDot + zTerm) >> 8;
-            if (inRingBand(hBack)) {
-              wCanvas[dstRow + screenX] = backCol;
-            }
-          }
-        }
-      }
 
       if (!wt.hires) {
-        outFb.set(wCanvas);
+        outFb.set(this.wideBgCache);
+        this._stampSphereRows(outFb, loW, leftX, topY, curAxisX, curAxisY, curAxisZ);
       } else {
+        const wCanvas = this.wideCanvas;
+        wCanvas.set(this.wideBgCache);
+        this._stampSphereRows(wCanvas, loW, leftX, topY, curAxisX, curAxisY, curAxisZ);
         for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
           const px = wCanvas[i];
           outFb[d] = px;
@@ -337,51 +388,29 @@ export class Part04Sphere {
       return;
     }
 
-    const canvas = this.canvas;
-    const bgPx = this.bgPixels;
-    const bgPal = this.bgPal;
-    for (let i = 0; i < SRC_W * SRC_H; i++) {
-      canvas[i] = bgPal[bgPx[i]];
+    const fadeKey = this.fadeVbl < 50 ? this.fadeVbl : 50;
+    if (this.cachedBg43Fade !== fadeKey) {
+      const bgPx = this.bgPixels;
+      const bgCache = this.bg43Cache;
+      const bgPal = this.bgPal;
+      for (let i = 0; i < SRC_W * SRC_H; i++) {
+        bgCache[i] = bgPal[bgPx[i]];
+      }
+      this.cachedBg43Fade = fadeKey;
     }
 
     const leftX = (a > 0 ? Math.round(this.prevDispX + (this.dispX - this.prevDispX) * a) : this.dispX) - 0x02E3;
     const topY = curDispY - 100;
-    const ax = curAxisX;
-    const ay = curAxisY;
-    const az = curAxisZ;
-    const dzLut = this.dzLut;
-    const shadeArr = this.sphereShade;
-    const frontPal = this.frontPal;
-    const backCol = this.backRingCol;
 
-    const syStart = topY < 0 ? Math.min(SPH_H, -topY) : 0;
-    const syEnd = topY + SPH_H > SRC_H ? Math.max(0, SRC_H - topY) : SPH_H;
-
-    for (let sy = syStart; sy < syEnd; sy++) {
-      const dstRow = (topY + sy) * SRC_W;
-      const yTerm = (sy - SPH_CY) * ay;
-      const lutRow = sy * SPH_W;
-
-      for (let sx = 0; sx < SPH_W; sx++) {
-        const dz = dzLut[lutRow + sx];
-        if (dz < 0) continue;
-        const screenX = leftX + sx;
-        if (screenX < 0 || screenX >= SRC_W) continue;
-
-        const xyDot = (sx - SPH_CX) * ax + yTerm;
-        const zTerm = dz * az;
-        const hFront = (xyDot - zTerm) >> 8;
-        if (inRingBand(hFront)) {
-          const sh = shadeArr[lutRow + sx];
-          canvas[dstRow + screenX] = sh > 0 ? frontPal[sh] : backCol;
-        } else {
-          const hBack = (xyDot + zTerm) >> 8;
-          if (inRingBand(hBack)) {
-            canvas[dstRow + screenX] = backCol;
-          }
-        }
-      }
+    if (width === SRC_W && height === SRC_H) {
+      outFb.set(this.bg43Cache);
+      this._stampSphereRows(outFb, SRC_W, leftX, topY, curAxisX, curAxisY, curAxisZ);
+      return;
     }
+
+    const canvas = this.canvas;
+    canvas.set(this.bg43Cache);
+    this._stampSphereRows(canvas, SRC_W, leftX, topY, curAxisX, curAxisY, curAxisZ);
 
     const stepX = ((SRC_W << 16) / (width || 1)) >>> 0;
     for (let dy = 0; dy < height; dy++) {
