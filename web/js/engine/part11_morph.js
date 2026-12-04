@@ -533,20 +533,20 @@ export class Part11Morph {
         });
       }
 
-      // Append outer 50-unit 3D checkerboard extension tiles around original `meshA` walls/floor!
-      if (!isMeshB) {
-        const pushExtQuad = (p0, p1, p2, p3, isDark) => {
-          const v0 = projectRawVert(p0[0], p0[1], p0[2], tx, ty, tz);
-          const v1 = projectRawVert(p1[0], p1[1], p1[2], tx, ty, tz);
-          const v2 = projectRawVert(p2[0], p2[1], p2[2], tx, ty, tz);
-          const v3 = projectRawVert(p3[0], p3[1], p3[2], tx, ty, tz);
-          quads.push({
-            v0: v0, v1: v1, v2: v2, v3: v3,
-            z: (v0.zr + v1.zr + v2.zr + v3.zr) >> 2,
-            chk: isDark ? 0 : 4,
-          });
-        };
+      // Append outer 50-unit 3D checkerboard extension tiles seamlessly across any aspect ratio!
+      const pushExtQuad = (p0, p1, p2, p3, isDark) => {
+        const v0 = projectRawVert(p0[0], p0[1], p0[2], tx, ty, tz);
+        const v1 = projectRawVert(p1[0], p1[1], p1[2], tx, ty, tz);
+        const v2 = projectRawVert(p2[0], p2[1], p2[2], tx, ty, tz);
+        const v3 = projectRawVert(p3[0], p3[1], p3[2], tx, ty, tz);
+        quads.push({
+          v0: v0, v1: v1, v2: v2, v3: v3,
+          z: (v0.zr + v1.zr + v2.zr + v3.zr) >> 2,
+          chk: isDark ? 0 : 4,
+        });
+      };
 
+      if (!isMeshB) {
         if (this.sceneIdx === 0) {
           // Scene 1 Floor (`y = 0`, original `x in [-325..325], z in [-125..225]`)
           // Exact parity: ix = (x+325)/50, iz = (z+125)/50 -> chk=1 iff ((ix+iz)&1)!
@@ -560,7 +560,6 @@ export class Part11Morph {
             }
           }
           // Scene 1 Back Wall (`z = 225`, original `x in [-325..325], y in [-250..0]`)
-          // Matches exact staircase & right/left wall border parity!
           for (let y = -450; y < 0; y += 50) {
             const iy = Math.round((y + 250) / 50);
             for (let x = -725; x < 725; x += 50) {
@@ -580,6 +579,48 @@ export class Part11Morph {
               const parity = (ix + iy) & 1;
               pushExtQuad([x, y, 0], [x + 50, y, 0], [x + 50, y + 50, 0], [x, y + 50, 0], parity === 0);
             }
+          }
+        }
+      } else if (this.sceneIdx === 1) {
+        // Scene 2 Foreground Bench: extend right side (`x = 555..1105`) seamlessly off-screen right!
+        for (let x = 555; x < 1105; x += 50) {
+          const ix = Math.round((x - 505) / 50);
+          for (let y = -200; y < 50; y += 50) {
+            const iy = Math.round((y + 200) / 50);
+            const parity = (ix + iy + 1) & 1;
+            pushExtQuad([x, y, -200], [x + 50, y, -200], [x + 50, y + 50, -200], [x, y + 50, -200], parity === 0);
+          }
+          for (let z = -200; z < -50; z += 50) {
+            const iz = Math.round((z + 200) / 50);
+            const parity = (ix + iz) & 1;
+            pushExtQuad([x, -200, z], [x, -200, z + 50], [x + 50, -200, z + 50], [x + 50, -200, z], parity === 0);
+          }
+        }
+      } else if (this.sceneIdx === 2) {
+        // Scene 3 Tall Left Block (`x = 236..836`, camera rotated 192 deg -> projects off left edge!)
+        for (let x = 236; x < 836; x += 50) {
+          const ix = Math.round((x - 186) / 50);
+          for (let y = -96; y < 354; y += 50) {
+            const iy = Math.round((y + 96) / 50);
+            const parity = (ix + iy) & 1;
+            pushExtQuad([x + 50, y, 75], [x, y, 75], [x, y + 50, 75], [x + 50, y + 50, 75], parity === 0);
+          }
+          for (let z = -75; z < 75; z += 50) {
+            const iz = Math.round((z + 75) / 50);
+            const parity = (ix + iz + 1) & 1;
+            pushExtQuad([x + 50, -96, z], [x, -96, z], [x, -96, z + 50], [x + 50, -96, z + 50], parity === 0);
+          }
+        }
+        // Scene 3 Lower Right Platform (`x = -1085..-585` -> projects off right edge!)
+        for (let x = -1085; x < -585; x += 50) {
+          const ix = Math.round((-585 - x) / 50);
+          // At x=[-585..-535] (ix=1): z=172 front face y=28..78 is chk=1, y=78..128 is chk=0; top z=-178..-128 (iz=0) is chk=1
+          pushExtQuad([x + 50, 28, 172], [x, 28, 172], [x, 78, 172], [x + 50, 78, 172], ((ix + 1) & 1) === 0);
+          pushExtQuad([x + 50, 78, 172], [x, 78, 172], [x, 128, 172], [x + 50, 128, 172], (ix & 1) === 0);
+          for (let z = -178; z < 172; z += 50) {
+            const iz = Math.round((z + 178) / 50);
+            const parity = (ix + iz + 1) & 1;
+            pushExtQuad([x + 50, 28, z], [x, 28, z], [x, 28, z + 50], [x + 50, 28, z + 50], parity === 0);
           }
         }
       }
