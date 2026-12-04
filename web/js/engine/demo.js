@@ -167,6 +167,8 @@ export class DemoEngine {
           : '06/18: Gouraud Pulse — Torus ($0A:00)';
       case ActiveStage.PART6_CRACK: return '07/18: Jagged Crack Shutter ($0C:22)';
       case ActiveStage.PART7_BEAMS: return '08/18: Volumetric Light Beams ($0C:3C)';
+      case ActiveStage.PART6_CRACK:
+        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID:
         return this.part8.inPhaseB
           ? '10/18: Use Your Perception ($12:32)'
@@ -195,6 +197,8 @@ export class DemoEngine {
       case ActiveStage.PART5_GOURAUD: this.part5.reset(); break;
       case ActiveStage.PART6_CRACK: this.part6.reset(); break;
       case ActiveStage.PART7_BEAMS: this.part7.reset(); break;
+      case ActiveStage.PART6_CRACK:
+        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID: this.part8.reset(); break;
       case ActiveStage.PART9_WARPER: this.part9.reset(); break;
       case ActiveStage.PART10_FLASH: this.part10.reset(); break;
@@ -294,6 +298,8 @@ export class DemoEngine {
       case ActiveStage.PART5_GOURAUD: this.part5.stepVbl(); break;
       case ActiveStage.PART6_CRACK: this.part6.stepVbl(); break;
       case ActiveStage.PART7_BEAMS: this.part7.stepVbl(); break;
+      case ActiveStage.PART6_CRACK:
+        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID: this.part8.stepVbl(sw); break;
       case ActiveStage.PART9_WARPER: this.part9.stepVbl(sw); break;
       case ActiveStage.PART10_FLASH: this.part10.stepVbl(sw); break;
@@ -332,7 +338,7 @@ export class DemoEngine {
       return;
     }
     if (this.prevStage === ActiveStage.PART6_CRACK) {
-      this.part6.render(outFb, width, height);
+      this.part6.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART7_BEAMS) {
@@ -407,6 +413,8 @@ export class DemoEngine {
       case ActiveStage.PART5_GOURAUD: this.part5.render(outFb, width, height, alpha); break;
       case ActiveStage.PART6_CRACK: this.part6.render(outFb, width, height); break;
       case ActiveStage.PART7_BEAMS: this.part7.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART6_CRACK:
+        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID: this.part8.render(outFb, width, height, alpha); break;
       case ActiveStage.PART9_WARPER: this.part9.render(outFb, width, height, alpha); break;
       case ActiveStage.PART10_FLASH: this.part10.render(outFb, width, height); break;
@@ -479,7 +487,7 @@ export class DemoEngine {
         return true;
       case 3:
         this.part8._ensureWideBg(loW);
-        this.part6._ensureMaskWide(loW, padLo);
+        this.part6._ensureMaskWide(loW, padLo, true);
         this.part12._ensureWideBuffers(loW);
         getWideBg(this.part4.bgPixels, 'part04', loW);
         this.part2._ensureWideCols(loW >>> 2);
@@ -508,8 +516,12 @@ export class DemoEngine {
         return this.part4.hasPrevSphere;
       case ActiveStage.PART5_GOURAUD:
         return this.part5.hasPrevGouraud;
+      case ActiveStage.PART6_CRACK:
+        return this.part6.hasPrevCrack;
       case ActiveStage.PART7_BEAMS:
         return this.part7.hasPrevBeams;
+      case ActiveStage.PART6_CRACK:
+        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID:
         return !this.part8.inPhaseB && this.part8.hasPrevVoid;
       case ActiveStage.PART9_WARPER:
@@ -534,6 +546,8 @@ export class DemoEngine {
     switch (this.prevStage) {
       case ActiveStage.PART1_INTRO:
       case ActiveStage.PART2_VOXEL:
+      case ActiveStage.PART6_CRACK:
+        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID:
       case ActiveStage.PART10_FLASH:
       case ActiveStage.PART14_END:

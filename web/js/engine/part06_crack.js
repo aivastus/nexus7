@@ -133,6 +133,7 @@ export class Part06Crack {
     }
 
     this.crackX = new Int32Array(SRC_H);
+    this.crackXHi = new Int32Array(SRC_H);
     for (let seg = 0; seg < 8; seg++) {
       const p0 = CRACK_PTS[seg];
       const p1 = CRACK_PTS[seg + 1];
@@ -143,6 +144,7 @@ export class Part06Crack {
         const y = y0 + k;
         if (y < SRC_H) {
           this.crackX[y] = x0 + divTrunc((x1 - x0) * k, dy);
+          this.crackXHi[y] = (x0 << 1) + divTrunc(((x1 - x0) << 1) * k, dy);
         }
       }
     }
@@ -153,17 +155,23 @@ export class Part06Crack {
     this.beamMask = new Uint8Array(SRC_W * SRC_H);
     this.canvas = new Uint32Array(SRC_W * SRC_H);
     this.livePal = new Uint32Array(32);
+    this.interpPal = new Uint32Array(32);
     this.wingBgCol = packAbgr(0, 0, 0);
     this.wideEnabled = false;
     this.wideLoW = 0;
     this.wideBufLoW = 0;
+    this.wideMaskW = 0;
     this.wideEdgeBits = null;
     this.wideBeamMask = null;
     this.wideBgPixels = null;
     this.prng = new Uint16Array(4);
     this.beams = [];
     for (let bi = 0; bi < 18; bi++) {
-      this.beams.push({ life: 0, plane: 0, segIdx: 0, phase: 0, age: 0 });
+      this.beams.push({
+        life: 0, plane: 0, segIdx: 0, phase: 0, age: 0,
+        prevActive: false, prevLoX: 0, prevLoY: 0, prevHiX: 0, prevHiY: 0,
+        curActive: false, curPlane: 0, curLoX: 0, curLoY: 0, curHiX: 0, curHiY: 0,
+      });
     }
     this.snapCount = 0;
     this.snapPlane = new Uint8Array(18);
@@ -173,12 +181,16 @@ export class Part06Crack {
     this.snapPHiY = new Int16Array(18);
     this.maskDirty43 = false;
     this.maskDirtyWide = false;
+    this.prevProgress = 0;
+    this.hasPrevCrack = false;
 
     this.reset();
   }
 
   reset() {
     this.progress = 0;
+    this.prevProgress = 0;
+    this.hasPrevCrack = false;
     this.prng[0] = 0x20F6;
     this.prng[1] = 0xFEFF;
     this.prng[2] = 0x8903;
@@ -186,6 +198,7 @@ export class Part06Crack {
     for (let i = 0; i < 18; i++) {
       const b = this.beams[i];
       b.life = 0; b.plane = 0; b.segIdx = 0; b.phase = 0; b.age = 0;
+      b.prevActive = false; b.curActive = false;
     }
     this.snapCount = 0;
     this.maskDirty43 = false;
@@ -198,11 +211,14 @@ export class Part06Crack {
     this._updatePalette();
   }
 
-  _ensureWideBufs(loW) {
-    if (this.wideBufLoW === loW && this.wideEdgeBits) return;
+  _ensureWideBufs(loW, hires = false) {
+    const maskW = hires ? (loW << 1) : loW;
+    if (this.wideBufLoW === loW && this.wideMaskW === maskW && this.wideEdgeBits) return;
     this.wideBufLoW = loW;
-    this.wideEdgeBits = new Uint8Array(SRC_H * (loW + BUF_X_OFF));
-    this.wideBeamMask = new Uint8Array(loW * SRC_H);
+    this.wideMaskW = maskW;
+    const xOff = hires ? (BUF_X_OFF << 1) : BUF_X_OFF;
+    this.wideEdgeBits = new Uint8Array(SRC_H * (maskW + xOff));
+    this.wideBeamMask = new Uint8Array(maskW * SRC_H);
     this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
   }
 
@@ -300,6 +316,12 @@ export class Part06Crack {
     for (let idx = 0; idx < 18; idx++) {
       const bm = this.beams[idx];
       const xOff = idx < 9 ? leftOff : rightOff;
+      bm.prevActive = bm.curActive;
+      bm.prevLoX = bm.curLoX;
+      bm.prevLoY = bm.curLoY;
+      bm.prevHiX = bm.curHiX;
+      bm.prevHiY = bm.curHiY;
+      bm.curActive = false;
 
       bm.life--;
       if (bm.life < 0) {
@@ -310,6 +332,7 @@ export class Part06Crack {
         bm.segIdx = this._nextRand() & 7;
         bm.phase = this._nextRand() & 0x7F;
         bm.age = 0;
+        bm.prevActive = false;
       }
 
       const p0 = CRACK_PTS[bm.segIdx];
@@ -326,11 +349,19 @@ export class Part06Crack {
       if (tHi !== tLo) {
         const segDx = p1[0] - p0[0];
         const segDy = p1[1] - p0[1];
+        const hiX = p0[0] + ((segDx * tHi) >> 7) + xOff;
+        const hiY = p0[1] + ((segDy * tHi) >> 7);
+        const loX = p0[0] + ((segDx * tLo) >> 7) + xOff;
+        const loY = p0[1] + ((segDy * tLo) >> 7);
         snapPlane[sc] = bm.plane;
-        snapPHiX[sc] = p0[0] + ((segDx * tHi) >> 7) + xOff;
-        snapPHiY[sc] = p0[1] + ((segDy * tHi) >> 7);
-        snapPLoX[sc] = p0[0] + ((segDx * tLo) >> 7) + xOff;
-        snapPLoY[sc] = p0[1] + ((segDy * tLo) >> 7);
+        snapPHiX[sc] = hiX;
+        snapPHiY[sc] = hiY;
+        snapPLoX[sc] = loX;
+        snapPLoY[sc] = loY;
+        bm.curActive = true;
+        bm.curPlane = bm.plane;
+        bm.curLoX = loX; bm.curLoY = loY;
+        bm.curHiX = hiX; bm.curHiY = hiY;
         sc++;
       }
 
@@ -392,33 +423,74 @@ export class Part06Crack {
     }
   }
 
-  _ensureMaskWide(loW, padLo) {
-    this._ensureWideBufs(loW);
-    if (!this.maskDirtyWide) return;
-    this.maskDirtyWide = false;
-    const wideBufW = loW + BUF_X_OFF;
+  _buildMaskWide(loW, padLo, hires, alpha) {
+    this._ensureWideBufs(loW, hires);
+    const maskW = this.wideMaskW;
+    const xOff = hires ? (BUF_X_OFF << 1) : BUF_X_OFF;
+    const wideBufW = maskW + xOff;
     const wideMaxX = wideBufW - 1;
-    const sc = this.snapCount;
-    const snapPlane = this.snapPlane;
-    const snapPLoX = this.snapPLoX;
-    const snapPLoY = this.snapPLoY;
-    const snapPHiX = this.snapPHiX;
-    const snapPHiY = this.snapPHiY;
+    const padX = hires ? (padLo << 1) : padLo;
+    const ox = (hires ? 320 : 160) + padX;
+    const oy = 128;
 
-    for (let i = 0; i < sc; i++) {
-      const pl = snapPlane[i];
-      const wpLoX = snapPLoX[i] + padLo, pLoY = snapPLoY[i];
-      const wpHiX = snapPHiX[i] + padLo, pHiY = snapPHiY[i];
-      castRayToWideBorder(wpHiX, pHiY, padLo, wideMaxX);
-      const wqHiX = rayQx, wqHiY = rayQy;
-      castRayToWideBorder(wpLoX, pLoY, padLo, wideMaxX);
-      const wqLoX = rayQx, wqLoY = rayQy;
+    if (alpha > 0 && alpha < 1 && this.hasPrevCrack) {
+      const beams = this.beams;
+      for (let i = 0; i < 18; i++) {
+        const bm = beams[i];
+        if (!bm.curActive) continue;
+        const pl = bm.curPlane;
+        let loX = bm.curLoX, loY = bm.curLoY, hiX = bm.curHiX, hiY = bm.curHiY;
+        if (bm.prevActive) {
+          loX = bm.prevLoX + (loX - bm.prevLoX) * alpha;
+          loY = bm.prevLoY + (loY - bm.prevLoY) * alpha;
+          hiX = bm.prevHiX + (hiX - bm.prevHiX) * alpha;
+          hiY = bm.prevHiY + (hiY - bm.prevHiY) * alpha;
+        }
+        const wpLoX = Math.round((hires ? loX * 2 : loX) + padX);
+        const pLoY = Math.round(loY);
+        const wpHiX = Math.round((hires ? hiX * 2 : hiX) + padX);
+        const pHiY = Math.round(hiY);
 
-      this._plotWideXorEdge(pl, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
-      this._plotWideXorEdge(pl, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
-      this._plotWideXorEdge(pl, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
-      if (wqLoX === wideMaxX || wqHiX === wideMaxX) {
-        this._plotWideRightBorderEdge(pl, wideBufW, wqLoY, wqHiY);
+        this._castRayToWide(wpHiX, pHiY, ox, oy, wideMaxX);
+        const wqHiX = rayQx, wqHiY = rayQy;
+        this._castRayToWide(wpLoX, pLoY, ox, oy, wideMaxX);
+        const wqLoX = rayQx, wqLoY = rayQy;
+
+        this._plotWideXorEdge(pl, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
+        this._plotWideXorEdge(pl, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
+        this._plotWideXorEdge(pl, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
+        if (wqLoX === wideMaxX || wqHiX === wideMaxX) {
+          this._plotWideRightBorderEdge(pl, wideBufW, wqLoY, wqHiY);
+        }
+      }
+      this.maskDirtyWide = true;
+    } else {
+      if (!this.maskDirtyWide) return;
+      this.maskDirtyWide = false;
+      const sc = this.snapCount;
+      const snapPlane = this.snapPlane;
+      const snapPLoX = this.snapPLoX;
+      const snapPLoY = this.snapPLoY;
+      const snapPHiX = this.snapPHiX;
+      const snapPHiY = this.snapPHiY;
+
+      for (let i = 0; i < sc; i++) {
+        const pl = snapPlane[i];
+        const wpLoX = (hires ? (snapPLoX[i] << 1) : snapPLoX[i]) + padX;
+        const pLoY = snapPLoY[i];
+        const wpHiX = (hires ? (snapPHiX[i] << 1) : snapPHiX[i]) + padX;
+        const pHiY = snapPHiY[i];
+        this._castRayToWide(wpHiX, pHiY, ox, oy, wideMaxX);
+        const wqHiX = rayQx, wqHiY = rayQy;
+        this._castRayToWide(wpLoX, pLoY, ox, oy, wideMaxX);
+        const wqLoX = rayQx, wqLoY = rayQy;
+
+        this._plotWideXorEdge(pl, wideBufW, wpLoX, pLoY, wpHiX, pHiY);
+        this._plotWideXorEdge(pl, wideBufW, wpHiX, pHiY, wqHiX, wqHiY);
+        this._plotWideXorEdge(pl, wideBufW, wqLoX, wqLoY, wpLoX, pLoY);
+        if (wqLoX === wideMaxX || wqHiX === wideMaxX) {
+          this._plotWideRightBorderEdge(pl, wideBufW, wqLoY, wqHiY);
+        }
       }
     }
 
@@ -426,27 +498,76 @@ export class Part06Crack {
     const wBuf = this.wideEdgeBits;
     for (let y = 0; y < SRC_H; y++) {
       const eBase = y * wideBufW;
-      const mBase = y * loW;
+      const mBase = y * maskW;
       let fill = 0;
-      for (let x = wideBufW - 1; x >= BUF_X_OFF; x--) {
+      for (let x = wideBufW - 1; x >= xOff; x--) {
         const e = wBuf[eBase + x];
-        wMask[mBase + (x - BUF_X_OFF)] = fill;
+        wMask[mBase + (x - xOff)] = fill;
         if (e !== 0) {
           fill ^= e;
           wBuf[eBase + x] = 0;
         }
       }
-      for (let x = BUF_X_OFF - 1; x >= 0; x--) {
+      for (let x = xOff - 1; x >= 0; x--) {
         if (wBuf[eBase + x] !== 0) wBuf[eBase + x] = 0;
       }
     }
   }
 
+  _castRayToWide(px, py, ox, oy, wideMaxX) {
+    const dx = px - ox, dy = py - oy;
+    let qx, qy;
+    if (dy === 0) {
+      rayQx = dx < 0 ? 0 : (dx > 0 ? wideMaxX : ox);
+      rayQy = oy;
+      return;
+    } else if (dy < 0) {
+      qx = ox + divTrunc(dx * oy, -dy);
+      qy = 0;
+    } else {
+      qx = ox + divTrunc(dx * (255 - oy), dy);
+      qy = 255;
+    }
+    if (qx < 0) {
+      qy = oy + divTrunc((qy - oy) * ox, -(qx - ox));
+      qx = 0;
+    } else if (qx > wideMaxX) {
+      qy = oy + divTrunc((qy - oy) * (wideMaxX - ox), qx - ox);
+      qx = wideMaxX;
+    }
+    rayQx = clamp(qx, 0, wideMaxX);
+    rayQy = clamp(qy, 0, 255);
+  }
+
+  _ensureMaskWide(loW, padLo, hires = false) {
+    this._buildMaskWide(loW, padLo, hires, 0);
+  }
+
   stepVbl() {
+    this.prevProgress = this.progress;
     this._stepBeams();
     this._updatePalette();
     if (this.progress < 0x1FE) {
       this.progress = Math.min(0x1FE, this.progress + 3);
+    }
+    this.hasPrevCrack = true;
+  }
+
+  _fillPalette(dst, prog) {
+    let t = ((prog * 0x9E) / 0x1FE) - 0x1E;
+    if (t < 0) t = 0;
+    const d0 = 128 - (t < 128 ? t : 128);
+    const target = this.targetPalRgb;
+
+    for (let i = 0; i < 32; i++) {
+      const c = target[i];
+      const cr = (c >>> 16) & 0xFF;
+      const cg = (c >>> 8) & 0xFF;
+      const cb = c & 0xFF;
+      const r = clamp(Math.round(((cr - 255) * d0) / 128) + 255, 0, 255);
+      const g = clamp(Math.round(((cg - 255) * d0) / 128) + 255, 0, 255);
+      const b = clamp(Math.round(((cb - 255) * d0) / 128) + 255, 0, 255);
+      dst[i] = packAbgr(r, g, b);
     }
   }
 
@@ -471,10 +592,16 @@ export class Part06Crack {
     this.wingBgCol = packAbgr(w0, w0, w0);
   }
 
-  render(outFb, width, height) {
-    const sep = this.progress >> 3;
-    const crackX = this.crackX;
-    const pal = this.livePal;
+  render(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevCrack) ? alpha : 0;
+    const curProg = a > 0
+      ? (this.prevProgress + (this.progress - this.prevProgress) * a)
+      : this.progress;
+    let pal = this.livePal;
+    if (a > 0) {
+      this._fillPalette(this.interpPal, curProg);
+      pal = this.interpPal;
+    }
     const slotLut = BG_SLOT_LUT;
 
     // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes):
@@ -486,11 +613,13 @@ export class Part06Crack {
       const padLo = wt.padLo;
       this.wideEnabled = true;
       this.wideLoW = loW;
-      this._ensureMaskWide(loW, padLo);
+      this._buildMaskWide(loW, padLo, wt.hires, a);
       const wBg = this.wideBgPixels;
       const wMask = this.wideBeamMask;
 
       if (!wt.hires) {
+        const sep = Math.round(curProg * 0.125);
+        const crackX = this.crackX;
         for (let y = 0; y < SRC_H; y++) {
           const wcx = crackX[y] + padLo;
           const leftEdge = wcx - sep;
@@ -524,52 +653,52 @@ export class Part06Crack {
           }
         }
       } else {
+        // Native HIRES widescreen (`hiW = loW * 2`): 0.5 LoRes-px precision on crack edges,
+        // sliding halves (`sepHi`), and sub-VBL volumetric light beams at 60/120 Hz!
+        const hiW = loW << 1;
+        const padHi = padLo << 1;
+        const sepHi = Math.round(curProg * 0.25);
+        const sepMax = hiW - 1;
+        const crackXHi = this.crackXHi;
         for (let y = 0; y < SRC_H; y++) {
-          const wcx = crackX[y] + padLo;
-          const leftEdge = wcx - sep;
-          const rightEdge = wcx + sep;
-          const wRowBase = y * loW;
-          const dstBase = y * width;
-          const leftEnd = leftEdge < 0 ? 0 : (leftEdge > loW ? loW : leftEdge);
-          const midEnd = rightEdge + 1 < leftEnd ? leftEnd : (rightEdge + 1 > loW ? loW : rightEdge + 1);
-          const leftSolidEnd = sep > 0 ? Math.min(leftEnd, loW - sep) : leftEnd;
+          const hcx = crackXHi[y] + padHi;
+          const leftEdge = hcx - sepHi;
+          const rightEdge = hcx + sepHi;
+          const rowBase = y * hiW;
+          const bgRowBase = y * loW;
+          const leftEnd = leftEdge < 0 ? 0 : (leftEdge > hiW ? hiW : leftEdge);
+          const midEnd = rightEdge + 2 < leftEnd ? leftEnd : (rightEdge + 2 > hiW ? hiW : rightEdge + 2);
+          const leftSolidEnd = sepHi > 0 ? Math.min(leftEnd, hiW - sepHi) : leftEnd;
 
-          let wx = 0;
-          for (; wx < leftSolidEnd; wx++) {
-            const bm = wMask[wRowBase + wx];
-            const c = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[wRowBase + wx + sep]]];
-            const o = dstBase + (wx << 1);
-            outFb[o] = c; outFb[o + 1] = c;
+          let hx = 0;
+          for (; hx < leftSolidEnd; hx++) {
+            const bm = wMask[rowBase + hx];
+            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[bgRowBase + ((hx + sepHi) >>> 1)]]];
           }
-          for (; wx < leftEnd; wx++) {
-            const bm = wMask[wRowBase + wx];
-            const c = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
-            const o = dstBase + (wx << 1);
-            outFb[o] = c; outFb[o + 1] = c;
+          for (; hx < leftEnd; hx++) {
+            const bm = wMask[rowBase + hx];
+            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
           }
-          for (; wx < midEnd; wx++) {
-            const bm = wMask[wRowBase + wx];
-            const c = pal[((bm & 6) << 2) + 6 + (bm & 1)];
-            const o = dstBase + (wx << 1);
-            outFb[o] = c; outFb[o + 1] = c;
+          for (; hx < midEnd; hx++) {
+            const bm = wMask[rowBase + hx];
+            outFb[rowBase + hx] = pal[((bm & 6) << 2) + 6 + (bm & 1)];
           }
-          const rightBgStart = Math.max(midEnd, sep);
-          for (; wx < rightBgStart && wx < loW; wx++) {
-            const bm = wMask[wRowBase + wx];
-            const c = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
-            const o = dstBase + (wx << 1);
-            outFb[o] = c; outFb[o + 1] = c;
+          const rightBgStart = Math.max(midEnd, sepHi > sepMax ? sepMax : sepHi);
+          for (; hx < rightBgStart && hx < hiW; hx++) {
+            const bm = wMask[rowBase + hx];
+            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + 1];
           }
-          for (; wx < loW; wx++) {
-            const bm = wMask[wRowBase + wx];
-            const c = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[wRowBase + wx - sep]]];
-            const o = dstBase + (wx << 1);
-            outFb[o] = c; outFb[o + 1] = c;
+          for (; hx < hiW; hx++) {
+            const bm = wMask[rowBase + hx];
+            outFb[rowBase + hx] = pal[((bm & 6) << 2) + (bm & 1) * 3 + slotLut[wBg[bgRowBase + ((hx - sepHi) >>> 1)]]];
           }
         }
       }
       return;
     }
+
+    const sep = a > 0 ? Math.round(curProg * 0.125) : (this.progress >> 3);
+    const crackX = this.crackX;
 
     this._ensureMask43();
     const bgPx = this.bgPixels;
