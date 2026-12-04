@@ -534,12 +534,17 @@ export function bootNexus7Demo(options) {
         'uniform float u_palXOff;\n' +
         'varying vec2 v_amiga;\n' +
         'vec2 mapRibbonCoord(float fx, float fy) {\n' +
-        '  if (fx >= 16.0 && fx <= 335.0 && fy >= 0.0 && fy <= 95.0) {\n' +
+        '  if (u_loW <= 320.5 && fx >= 16.0 && fx <= 335.0 && fy >= 0.0 && fy <= 95.0) {\n' +
         '    return vec2(fx, fy);\n' +
         '  }\n' +
-        '  float topY = 35.0 - 0.1045 * fx;\n' +
-        '  float botY = 97.6 - 0.160 * fx;\n' +
-        '  float v = clamp((fy - topY) / (botY - topY), 0.0, 1.0);\n' +
+        '  float v;\n' +
+        '  if (u_loW > 320.5) {\n' +
+        '    v = clamp((fy - 8.0) / 50.0, 0.0, 1.0);\n' +
+        '  } else {\n' +
+        '    float topY = 35.0 - 0.1045 * fx;\n' +
+        '    float botY = 97.6 - 0.160 * fx;\n' +
+        '    v = clamp((fy - topY) / (botY - topY), 0.0, 1.0);\n' +
+        '  }\n' +
         '  float sx;\n' +
         '  if (fx >= 0.0 && fx <= 350.0) {\n' +
         '    sx = fx;\n' +
@@ -1723,7 +1728,7 @@ export function bootNexus7Demo(options) {
       }
       vblQueue.length = 0;
 
-      var interp = engine.isInterpolatedStage();
+      var interp = (lowResMode && !glReady) ? false : engine.isInterpolatedStage();
       var part1Gpu = hwSpriteActive && engine.prevStage === 'part1_intro' &&
         engine.part1 && engine.part1.suppressText;
       var part11Gpu = hwSpriteActive && engine.prevStage === 'part11_morph' &&

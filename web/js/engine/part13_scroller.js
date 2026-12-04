@@ -381,35 +381,29 @@ export class Part13Scroller {
     for (let wy = 0; wy < frameH; wy++) {
       const fy = wy - fyOff;
       const rowOff = wy * loW;
+      let v = (fy - 8.0) / 50.0;
+      if (v < 0) v = 0;
+      if (v > 1) v = 1;
       for (let wx = 0; wx < loW; wx++) {
         const fx = wx - fxOff;
-        if (fx >= 16 && fx <= 335 && fy >= 0 && fy < FRAME_H) {
-          map[rowOff + wx] = fy * FRAME_W + fx;
+        let srcX;
+        if (fx >= 0 && fx <= R_MAX) {
+          srcX = fx;
+        } else if (fx > R_MAX) {
+          const d = fx - R_MAX;
+          const p = d % R_SPAN;
+          srcX = p <= R_LEN ? (R_MAX - p) : (R_MIN + (p - R_LEN));
         } else {
-          const topY = 35.0 - 0.1045 * fx;
-          const botY = 97.6 - 0.160 * fx;
-          let v = (fy - topY) / (botY - topY);
-          if (v < 0) v = 0;
-          if (v > 1) v = 1;
-          let srcX;
-          if (fx >= 0 && fx <= R_MAX) {
-            srcX = fx;
-          } else if (fx > R_MAX) {
-            const d = fx - R_MAX;
-            const p = d % R_SPAN;
-            srcX = p <= R_LEN ? (R_MAX - p) : (R_MIN + (p - R_LEN));
-          } else {
-            const d = -fx;
-            const p = d % L_SPAN;
-            srcX = p <= L_LEN ? p : (L_SPAN - p);
-          }
-          const mn = minNZ[srcX];
-          const mx = maxNZ[srcX];
-          let srcY = Math.round(mn + v * (mx - mn));
-          if (srcY < mn) srcY = mn;
-          if (srcY > mx) srcY = mx;
-          map[rowOff + wx] = srcY * FRAME_W + srcX;
+          const d = -fx;
+          const p = d % L_SPAN;
+          srcX = p <= L_LEN ? p : (L_SPAN - p);
         }
+        const mn = minNZ[srcX];
+        const mx = maxNZ[srcX];
+        let srcY = Math.round(mn + v * (mx - mn));
+        if (srcY < mn) srcY = mn;
+        if (srcY > mx) srcY = mx;
+        map[rowOff + wx] = srcY * FRAME_W + srcX;
       }
     }
     this.wideRibbonMap = map;

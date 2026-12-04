@@ -360,46 +360,50 @@ export class Part12Plasma {
     }
     colIds.set(newCols);
 
-    // 5. Blend 6 × 2 = 12 newly recycled columns across all 86 physical rows (`0x0514..0x05e8`).
-    const colors = this.colors;
-    for (let ti = 0; ti < 6; ti++) {
-      const t = hTriples[ti];
-      const rc = t.right;
-      const nc = t.dst;
-      const rA = t.left === CENTER_MIRROR_MARKER ? 63 - rc : 64 + t.left;
-      const rD = 64 + nc;
-      const rB = 64 + rc;
+    const isWideActive = !!(this.wideEnabled && this.wideLoW > 320);
 
-      const lA = t.left === CENTER_MIRROR_MARKER ? 64 + rc : 63 - t.left;
-      const lD = 63 - nc;
-      const lB = 63 - rc;
+    if (!isWideActive) {
+      // 5. Blend 6 × 2 = 12 newly recycled columns across all 86 physical rows (`0x0514..0x05e8`).
+      const colors = this.colors;
+      for (let ti = 0; ti < 6; ti++) {
+        const t = hTriples[ti];
+        const rc = t.right;
+        const nc = t.dst;
+        const rA = t.left === CENTER_MIRROR_MARKER ? 63 - rc : 64 + t.left;
+        const rD = 64 + nc;
+        const rB = 64 + rc;
 
-      for (let r = 0; r < GRID_H; r++) {
-        const rowOff = r * GRID_W;
-        colors[rowOff + rD] = this.blendColCell(colors[rowOff + rA], colors[rowOff + rB], maskA);
-      }
-      for (let r = 0; r < GRID_H; r++) {
-        const rowOff = r * GRID_W;
-        colors[rowOff + lD] = this.blendColCell(colors[rowOff + lA], colors[rowOff + lB], maskA);
-      }
-    }
+        const lA = t.left === CENTER_MIRROR_MARKER ? 64 + rc : 63 - t.left;
+        const lD = 63 - nc;
+        const lB = 63 - rc;
 
-    // 6. Blend 4 × 2 = 8 newly recycled rows across all 128 Copper color words (`0x05ea..0x06a8`).
-    for (let ti = 0; ti < 4; ti++) {
-      const t = vTriples[ti];
-      // First: bottom half `(srcA, dst, srcB)`
-      let saOff = t.srcA * GRID_W;
-      let sdOff = t.dst * GRID_W;
-      let sbOff = t.srcB * GRID_W;
-      for (let c = 0; c < GRID_W; c++) {
-        colors[sdOff + c] = this.blendRowCell(colors[saOff + c], colors[sbOff + c], maskB);
+        for (let r = 0; r < GRID_H; r++) {
+          const rowOff = r * GRID_W;
+          colors[rowOff + rD] = this.blendColCell(colors[rowOff + rA], colors[rowOff + rB], maskA);
+        }
+        for (let r = 0; r < GRID_H; r++) {
+          const rowOff = r * GRID_W;
+          colors[rowOff + lD] = this.blendColCell(colors[rowOff + lA], colors[rowOff + lB], maskA);
+        }
       }
-      // Second: top half `(85 - srcA, 85 - dst, 85 - srcB)`
-      saOff = (85 - t.srcA) * GRID_W;
-      sdOff = (85 - t.dst) * GRID_W;
-      sbOff = (85 - t.srcB) * GRID_W;
-      for (let c = 0; c < GRID_W; c++) {
-        colors[sdOff + c] = this.blendRowCell(colors[saOff + c], colors[sbOff + c], maskB);
+
+      // 6. Blend 4 × 2 = 8 newly recycled rows across all 128 Copper color words (`0x05ea..0x06a8`).
+      for (let ti = 0; ti < 4; ti++) {
+        const t = vTriples[ti];
+        // First: bottom half `(srcA, dst, srcB)`
+        let saOff = t.srcA * GRID_W;
+        let sdOff = t.dst * GRID_W;
+        let sbOff = t.srcB * GRID_W;
+        for (let c = 0; c < GRID_W; c++) {
+          colors[sdOff + c] = this.blendRowCell(colors[saOff + c], colors[sbOff + c], maskB);
+        }
+        // Second: top half `(85 - srcA, 85 - dst, 85 - srcB)`
+        saOff = (85 - t.srcA) * GRID_W;
+        sdOff = (85 - t.dst) * GRID_W;
+        sbOff = (85 - t.srcB) * GRID_W;
+        for (let c = 0; c < GRID_W; c++) {
+          colors[sdOff + c] = this.blendRowCell(colors[saOff + c], colors[sbOff + c], maskB);
+        }
       }
     }
 
