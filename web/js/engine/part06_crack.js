@@ -644,6 +644,25 @@ export class Part06Crack {
     this.wingBgCol = packAbgr(w0, w0, w0);
   }
 
+  /** Pre-warms Part 06 wide mask & HIRES/LoRes scanline compositing JIT loops cleanly. */
+  warmup(loW, hires, scratchFb) {
+    const isWide = loW > SRC_W;
+    const dstW = isWide ? (hires ? (loW << 1) : loW) : (hires ? 640 : SRC_W);
+    if (isWide) {
+      this.wideEnabled = true;
+      this.wideLoW = loW;
+      this._ensureMaskWide(loW, (loW - SRC_W) >>> 1, hires);
+    } else {
+      this._ensureMask43();
+    }
+    if (scratchFb && scratchFb.length >= dstW * SRC_H) {
+      this.progress = 180;
+      this.stepVbl();
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+    }
+    this.reset();
+  }
+
   render(outFb, width, height, alpha = 0) {
     const a = (alpha > 0 && alpha < 1 && this.hasPrevCrack) ? alpha : 0;
     const curProg = a > 0

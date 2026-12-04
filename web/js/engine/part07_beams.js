@@ -584,6 +584,31 @@ export class Part07Beams {
     }
   }
 
+  /** Pre-allocates wide beam/portal buffers, `part04` background wings, and warms JIT cleanly. */
+  warmup(loW, scratchFb) {
+    const isWide = loW > SRC_W;
+    if (isWide) {
+      const dStride = loW + 1;
+      if (this.wideBufW !== loW || !this.wideBeamDelta) {
+        this.wideBufW = loW;
+        this.wideBeamDelta = new Int8Array(SRC_H * dStride);
+        this.widePortalMask = new Uint8Array(loW * SRC_H);
+        this.wideCanvas = new Uint32Array(loW * SRC_H);
+        const wideBg = getWideBg(this.bgPixels, 'part04', loW);
+        this.wideBgShifted = new Uint8Array(loW * SRC_H);
+        for (let i = 0; i < loW * SRC_H; i++) {
+          this.wideBgShifted[i] = BG_REMAP[wideBg[i] & 3] << 4;
+        }
+      }
+    }
+    const dstW = isWide ? loW : SRC_W;
+    if (scratchFb && scratchFb.length >= dstW * SRC_H) {
+      this.stepVbl(0x0D00);
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+    }
+    this.reset();
+  }
+
   _renderWide(outFb, width, loW, hires) {
     const dStride = loW + 1;
     if (this.wideBufW !== loW || !this.wideBeamDelta) {

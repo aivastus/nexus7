@@ -1813,7 +1813,7 @@ export function bootNexus7Demo(options) {
             engine.preparePart4();
           }
         }, 50);
-        if (widescreen && typeof engine.prepareWideStep === 'function') {
+        if (typeof engine.prepareWideStep === 'function') {
           setTimeout(function () {
             if (started && !engine.paused && engine.prevStage === 'part3_title') engine.prepareWideStep(1);
           }, 400);
@@ -1823,7 +1823,7 @@ export function bootNexus7Demo(options) {
           setTimeout(function () {
             if (started && !engine.paused && engine.prevStage === 'part3_title') {
               engine.prepareWideStep(3);
-              if (engine.part9 && engine.part9.wideBaseR) engine.prepareWideStep(0);
+              if (widescreen && engine.part9 && engine.part9.wideBaseR) engine.prepareWideStep(0);
               ensurePart13GlTextures();
             }
           }, 1200);
@@ -2229,25 +2229,35 @@ export function bootNexus7Demo(options) {
           function ifRoom(minRemainMs, fn) {
             if (!started && (START_PAUSE_MS - (nowMs() - t0)) > minRemainMs) fn();
           }
+          function logWarmStep(label, fn) {
+            var w0 = nowMs();
+            fn();
+            _n7Tel('WARM', label + ' ' + (nowMs() - w0).toFixed(1) + 'ms');
+          }
           setTimeout(function () {
-            ifRoom(600, function () { engine.preparePart4(); });
-          }, 150);
-          if (widescreen && typeof engine.prepareWideStep === 'function') {
+            ifRoom(600, function () { logWarmStep('part04', function () { engine.preparePart4(); }); });
+          }, 80);
+          if (typeof engine.prepareWideStep === 'function') {
             setTimeout(function () {
-              ifRoom(550, function () { engine.prepareWideStep(1); });
+              ifRoom(550, function () { logWarmStep('step1(p11+p5)', function () { engine.prepareWideStep(1); }); });
+            }, 250);
+            setTimeout(function () {
+              ifRoom(500, function () { logWarmStep('step2(p7+p13+p14)', function () { engine.prepareWideStep(2); }); });
             }, 450);
             setTimeout(function () {
-              ifRoom(500, function () { engine.prepareWideStep(2); });
-            }, 750);
-            setTimeout(function () {
-              ifRoom(450, function () { engine.prepareWideStep(3); });
-            }, 1050);
+              ifRoom(450, function () { logWarmStep('step3(p6+p8+p12)', function () { engine.prepareWideStep(3); }); });
+            }, 650);
+          }
+          if (widescreen) {
             setTimeout(function () {
               if (!started && (START_PAUSE_MS - (nowMs() - t0)) > 350) {
                 launchPart09WideWorker(false);
               }
-            }, 1350);
+            }, 850);
           }
+          setTimeout(function () {
+            ifRoom(350, function () { logWarmStep('p13gl-tex', function () { ensurePart13GlTextures(); }); });
+          }, 1050);
           // Pre-warm GPU texture upload / compositor path while still holding black screen
           var gpuWarmDelay = Math.max(50, (START_PAUSE_MS - 350) - (nowMs() - t0));
           setTimeout(function () {

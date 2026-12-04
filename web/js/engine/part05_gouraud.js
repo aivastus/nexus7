@@ -270,6 +270,26 @@ export class Part05Gouraud {
     }
   }
 
+  /** Pre-allocates wide backdrop buffers and JIT-warms both meshes without mutating state. */
+  warmup(loW, scratchFb) {
+    const dstW = loW > SRC_W ? loW : SRC_W;
+    if (loW > SRC_W && (!this.wideCanvas || this.wideBufW !== loW)) {
+      this.wideBufW = loW;
+      this.wideBgPixels = getWideBg(this.bgPixels, 'part04', loW);
+      this.wideBgCache = new Uint32Array(loW * SRC_H);
+      this.wideCanvas = new Uint32Array(loW * SRC_H);
+      this.cachedWideBgT = -1;
+    }
+    if (scratchFb) {
+      this.useMesh2 = false;
+      this.objCy = 128;
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+      this.useMesh2 = true;
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+    }
+    this.reset();
+  }
+
   render(outFb, width, height, alpha = 0) {
     const a = (alpha > 0 && alpha < 1 && this.hasPrevGouraud) ? alpha : 0;
     const pal = this.livePal;

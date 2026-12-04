@@ -396,6 +396,38 @@ export class Part08Void {
       }
     }
     this.wideBg = out;
+    if (!this.wideBoltsFb || this.wideBoltsW !== loW) {
+      this.wideBoltsW = loW;
+      this.wideBoltsFb = new Uint8Array(loW * SRC_H);
+    }
+  }
+
+  /**
+   * Pre-warms Part 08 Phase A ("SHADE CLUSTER") and Phase B ("USE YOUR PERCEPTION")
+   * buffers and JIT hot paths cleanly during pre-playback idle time.
+   */
+  warmup(loW, hires, scratchFb) {
+    const isWide = loW > SRC_W;
+    const dstW = isWide ? (hires ? (loW << 1) : loW) : (hires ? HIRES_W : SRC_W);
+    if (isWide) {
+      this.wideLoW = loW;
+      this._ensureWideBg(loW);
+    }
+    if (scratchFb && scratchFb.length >= dstW * SRC_H) {
+      this.activeDots = 7500;
+      this._projectWalk(0x1234, 0x5678, 0x9ABC);
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+      this.inPhaseB = true;
+      this.pbHidden = false;
+      this.pbRevealedLines = 6;
+      this.bolts[0].z = 12;
+      this._stepPhaseB(0x1301);
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+      this.pbHidden = true;
+      this.pbRevealedLines = 0;
+      this.render(scratchFb, dstW, SRC_H, 0.0);
+    }
+    this.reset();
   }
 
   _drawBoltLineW(fb, fbW, x0, y0, x1, y1, shade) {
@@ -416,7 +448,7 @@ export class Part08Void {
     }
   }
 
-  /** Liang-Barsky clips segment `(x0, y0)-(x1, y1)` against `[0..fbW-1] x [0..SRC_H-1]` and rasterizes. */
+  /** Liang-Barsky clips segment `(x0, y0)-(x1, y1)` against `[0..fbW-1] x [0..SRC_H-1]` and rasterizes without heap allocations. */
   _clipDrawBoltW(fb, fbW, x0, y0, x1, y1, shade) {
     const maxX = fbW - 1;
     const maxY = SRC_H - 1;
@@ -424,21 +456,24 @@ export class Part08Void {
     const dy = y1 - y0;
     let t0 = 0;
     let t1 = 1;
-    const p = [-dx, dx, -dy, dy];
-    const q = [x0, maxX - x0, y0, maxY - y0];
-    for (let i = 0; i < 4; i++) {
-      if (p[i] === 0) {
-        if (q[i] < 0) return;
-      } else {
-        const r = q[i] / p[i];
-        if (p[i] < 0) {
-          if (r > t1) return;
-          if (r > t0) t0 = r;
-        } else {
-          if (r < t0) return;
-          if (r < t1) t1 = r;
-        }
-      }
+    let r;
+    if (dx === 0) {
+      if (x0 < 0 || maxX - x0 < 0) return;
+    } else if (dx > 0) {
+      r = -x0 / -dx; if (r > t1) return; if (r > t0) t0 = r;
+      r = (maxX - x0) / dx; if (r < t0) return; if (r < t1) t1 = r;
+    } else {
+      r = -x0 / -dx; if (r < t0) return; if (r < t1) t1 = r;
+      r = (maxX - x0) / dx; if (r > t1) return; if (r > t0) t0 = r;
+    }
+    if (dy === 0) {
+      if (y0 < 0 || maxY - y0 < 0) return;
+    } else if (dy > 0) {
+      r = -y0 / -dy; if (r > t1) return; if (r > t0) t0 = r;
+      r = (maxY - y0) / dy; if (r < t0) return; if (r < t1) t1 = r;
+    } else {
+      r = -y0 / -dy; if (r < t0) return; if (r < t1) t1 = r;
+      r = (maxY - y0) / dy; if (r > t1) return; if (r > t0) t0 = r;
     }
     const cx0 = Math.round(x0 + t0 * dx);
     const cy0 = Math.round(y0 + t0 * dy);
@@ -570,15 +605,12 @@ export class Part08Void {
     const d6 = (a3 - az) & mask;
 
     const s4 = this.sin4k;
-    function sin(i) { return s4[i]; }
-    function cos(i) { return s4[1024 + i]; }
-
-    const vxX = (cos(d2) + cos(d1)) >> 1;
-    const vxY = (sin(d1) - sin(d2)) >> 1;
-    const vyX = (((cos(d4) + cos(d5) - cos(d3) - cos(d6)) >> 1) + sin(a4) - sin(a5)) >> 1;
-    const vyY = (((sin(d5) + sin(d3) - sin(d4) - sin(d6)) >> 1) + cos(a4) + cos(a5)) >> 1;
-    const vzX = (((sin(d4) + sin(d5) - sin(d3) - sin(d6)) >> 1) + cos(a5) - cos(a4)) >> 1;
-    const vzY = (((cos(d4) - cos(d5) - cos(d3) + cos(d6)) >> 1) + sin(a4) + sin(a5)) >> 1;
+    const vxX = (s4[1024 + d2] + s4[1024 + d1]) >> 1;
+    const vxY = (s4[d1] - s4[d2]) >> 1;
+    const vyX = (((s4[1024 + d4] + s4[1024 + d5] - s4[1024 + d3] - s4[1024 + d6]) >> 1) + s4[a4] - s4[a5]) >> 1;
+    const vyY = (((s4[d5] + s4[d3] - s4[d4] - s4[d6]) >> 1) + s4[1024 + a4] + s4[1024 + a5]) >> 1;
+    const vzX = (((s4[d4] + s4[d5] - s4[d3] - s4[d6]) >> 1) + s4[1024 + a5] - s4[1024 + a4]) >> 1;
+    const vzY = (((s4[1024 + d4] - s4[1024 + d5] - s4[1024 + d3] + s4[1024 + d6]) >> 1) + s4[a4] + s4[a5]) >> 1;
 
     let pxFp = (Math.imul(this.headX, vxX) + Math.imul(this.headY, vyX) + Math.imul(this.headZ, vzX) + 0x00300000) | 0;
     let pyFp = (Math.imul(this.headX, vxY) + Math.imul(this.headY, vyY) + Math.imul(this.headZ, vzY) + 0x00310000) | 0;

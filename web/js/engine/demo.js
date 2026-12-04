@@ -124,6 +124,15 @@ export class DemoEngine {
     this.lastSyncWord = 0;
     this.prevStage = ActiveStage.PART1_INTRO;
     this._fb43 = null;
+    this._warmScratch = null;
+    this._warmedStepsMask = 0;
+  }
+
+  _getWarmScratch(minLen) {
+    if (!this._warmScratch || this._warmScratch.length < minLen) {
+      this._warmScratch = new Uint32Array(minLen);
+    }
+    return this._warmScratch;
   }
 
   syncWord() {
@@ -501,37 +510,56 @@ export class DemoEngine {
    * @returns {boolean}
    */
   prepareWideStep(stepIdx) {
-    const loW = this.wideLoW;
-    if (loW <= 320) return true;
+    if ((this._warmedStepsMask & (1 << stepIdx)) !== 0) return true;
+    const loW = this.wideLoW > 320 ? this.wideLoW : 320;
+    const isWide = loW > 320;
     const padLo = (loW - 320) >>> 1;
+    const scratch = this._getWarmScratch(loW * 2 * 256);
     switch (stepIdx) {
       case 0:
+        if (!isWide) {
+          this._warmedStepsMask |= 1;
+          return true;
+        }
         if (!this.part9.stepWideTexBuild()) return false;
         this.part9._ensureWideBuffers(loW);
+        this._warmedStepsMask |= 1;
         return true;
       case 1:
-        this.part11._ensureWideRoomBg(loW, padLo);
-        getWideBg(this.part11.bg11b, 'part11b', loW);
+        this.part11.warmup(loW, padLo, scratch);
+        if (isWide) getWideBg(this.part11.bg11b, 'part11b', loW);
+        this.part5.warmup(loW, scratch);
+        this._warmedStepsMask |= 2;
         return true;
       case 2:
-        this.part14._ensureWideBuffers(loW);
-        this.part13._ensureWideBuffers(loW);
+        if (isWide) {
+          this.part14._ensureWideBuffers(loW);
+          this.part13._ensureWideBuffers(loW);
+        }
+        this.part7.warmup(loW, scratch);
+        this._warmedStepsMask |= 4;
         return true;
       case 3:
-        this.part8._ensureWideBg(loW);
-        this.part6._ensureMaskWide(loW, padLo, true);
-        this.part12._ensureWideBuffers(loW);
-        getWideBg(this.part4.bgPixels, 'part04', loW);
-        this.part2._ensureWideCols(loW >>> 2);
+        this.part8.warmup(loW, true, scratch);
+        this.part6.warmup(loW, isWide, scratch);
+        if (isWide) {
+          this.part12._ensureWideBuffers(loW);
+          getWideBg(this.part4.bgPixels, 'part04', loW);
+          this.part2._ensureWideCols(loW >>> 2);
+        }
+        this._warmedStepsMask |= 8;
         return true;
       default:
         return true;
     }
   }
 
-  /** Pre-warms Part 04 Golden-Ring Sphere caches & JIT while Nexus 7 Title sits idle. */
+  /** Pre-warms Part 04 Golden-Ring Sphere caches & JIT while Nexus 7 Title or blackout sits idle. */
   preparePart4() {
-    this.part4.warmup();
+    if ((this._warmedStepsMask & 16) !== 0) return;
+    const loW = this.wideLoW > 320 ? this.wideLoW : 320;
+    this.part4.warmup(this._getWarmScratch(loW * 2 * 256));
+    this._warmedStepsMask |= 16;
   }
 
   /** Pre-warms one slice (`0..16`) of Part 01 Opening Credits during the pre-playback hold. */

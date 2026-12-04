@@ -347,10 +347,10 @@ export class Part04Sphere {
   }
 
   /**
-   * Pre-warms Part 04 widescreen/4:3 backdrop caches and JIT-compiles the hot
-   * `_stampSphereRows` inner loop during Part 03 idle time without touching state.
+   * Pre-warms Part 04 widescreen/4:3 backdrop caches and JIT-compiles both `_stampSphereRows`
+   * and `render` into `scratchFb` without leaving mutated playback state.
    */
-  warmup() {
+  warmup(scratchFb) {
     const ww = this.wideLoW > SRC_W ? this.wideLoW : 0;
     const dstW = ww > SRC_W ? ww : SRC_W;
     if (ww > SRC_W) {
@@ -362,6 +362,10 @@ export class Part04Sphere {
     for (let i = 0; i < 4; i++) {
       this._stampSphereRows(scratch, dstW, (dstW - SPH_W) >> 1, 28, this.axisX, this.axisY, this.axisZ);
     }
+    if (scratchFb) {
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+    }
+    this.reset();
   }
 
   render(outFb, width, height, alpha = 0) {

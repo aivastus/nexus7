@@ -294,6 +294,11 @@ export class Part11Morph {
     this.wideRoomBg = null;
     this.wideRoomCanvas = null;
     this.cachedWideColorT = -1;
+    this._lampPx = new Int32Array(40);
+    this._lampPy = new Int32Array(40);
+    this._lampPz = new Int32Array(40);
+    this._lampVx = new Int32Array(40);
+    this._lampVy = new Int32Array(40);
     this.lastSphereD5 = 0;
     this.lastSphereCyOff = -33;
     this.lastColorT = 0;
@@ -715,11 +720,11 @@ export class Part11Morph {
     const cxScr = 165 + padLo + sc.dxOff;
     const cyScr = 128 + 32 + sc.dyOff;
 
-    const px = new Int32Array(40);
-    const py = new Int32Array(40);
-    const pz = new Int32Array(40);
-    const vx = new Int32Array(40);
-    const vy = new Int32Array(40);
+    const px = this._lampPx;
+    const py = this._lampPy;
+    const pz = this._lampPz;
+    const vx = this._lampVx;
+    const vy = this._lampVy;
 
     for (let i = 0; i < 40; i++) {
       const p = this.getNode(18 + i * 6);
@@ -1127,11 +1132,11 @@ export class Part11Morph {
     const cxScr = 165 + sc.dxOff;
     const cyScr = 128 + sc.dyOff;
 
-    const px = new Int32Array(40);
-    const py = new Int32Array(40);
-    const pz = new Int32Array(40);
-    const vx = new Int32Array(40);
-    const vy = new Int32Array(40);
+    const px = this._lampPx;
+    const py = this._lampPy;
+    const pz = this._lampPz;
+    const vx = this._lampVx;
+    const vy = this._lampVy;
 
     for (let i = 0; i < 40; i++) {
       const p = this.getNode(18 + i * 6);
@@ -1764,6 +1769,35 @@ export class Part11Morph {
         if (idx !== 0) dst[dstBase + sx] = banks[idx];
       }
     }
+  }
+
+  /** Pre-warms Part 11A room + Part 11B Celtic Swirl sphere (`tex90` and `tex11b` branches) without mutating playback state. */
+  warmup(loW, padLo, scratchFb) {
+    const isWide = loW > SRC_W;
+    const dstW = isWide ? loW : SRC_W;
+    if (isWide) {
+      this._ensureWideRoomBg(loW, padLo);
+      if (this.wideBufW !== loW || !this.wideCanvas) {
+        this.wideBufW = loW;
+        this.wideBg11b = getWideBg(this.bg11b, 'part11b', loW);
+        this.wideBg11bCache = new Uint32Array(loW * SRC_H);
+        this.wideCanvas = new Uint32Array(loW * SRC_H);
+        this.cachedWideColorT = -1;
+      }
+    }
+    this._ensureSpherePalette(0.5, !isWide);
+    this.dispRoll = 0;
+    this._ensureSphereSurface();
+    this.dispRoll = 32;
+    this._ensureSphereSurface();
+    if (scratchFb && scratchFb.length >= dstW * SRC_H) {
+      this.isSpherePhase = false;
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+      this.isSpherePhase = true;
+      this.render(scratchFb, dstW, SRC_H, 0.5);
+      this.getSphereSprite(0.5);
+    }
+    this.reset();
   }
 
   render(outFb, width, height, alpha = 0) {
