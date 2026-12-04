@@ -28,6 +28,7 @@
  */
 
 import { initFixedLut, packAbgr } from './fixed.js';
+import { getWideBg } from './wide_bg_wings.js';
 import { ModPlayer, PAL_VBL_HZ } from './mod_player.js';
 import { Part01Intro } from './part01_intro.js';
 import { Part02Voxel } from './part02_voxel.js';
@@ -450,6 +451,38 @@ export class DemoEngine {
   /** Enables/disables stateful 16:9 widescreen buffers (backwards-compatible wrapper). */
   setWidescreenHint(enabled) {
     this.setWideWidth(enabled ? 424 : 0);
+  }
+
+  /**
+   * Incrementally pre-warms lazy widescreen lookup/texture buffers in 4 small slices
+   * during the startup pause so stage transitions (notably Part 09 768×768 synth) never
+   * stall the main thread during playback.
+   * @param {number} stepIdx - `0..3`
+   */
+  prepareWideStep(stepIdx) {
+    const loW = this.wideLoW;
+    if (loW <= 320) return;
+    const padLo = (loW - 320) >>> 1;
+    switch (stepIdx) {
+      case 0:
+        this.part9._ensureWideBuffers(loW);
+        break;
+      case 1:
+        this.part11._ensureWideRoomBg(loW, padLo);
+        getWideBg(this.part11.bg11b, 'part11b', loW);
+        break;
+      case 2:
+        this.part14._ensureWideBuffers(loW);
+        this.part13._ensureWideBuffers(loW);
+        break;
+      case 3:
+        this.part8._ensureWideBg(loW);
+        this.part6._ensureMaskWide(loW, padLo);
+        this.part12._ensureWideBuffers(loW);
+        getWideBg(this.part4.bgPixels, 'part04', loW);
+        this.part2._ensureWideCols(loW >>> 2);
+        break;
+    }
   }
 
   /** Secretly updates the End Screen footer year in Roman numerals without interrupting playback. */

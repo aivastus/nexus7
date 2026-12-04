@@ -345,7 +345,7 @@ export function bootNexus7Demo(options) {
       antialias: false,
       depth: false,
       stencil: false,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
     };
     gl = canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts);
   } catch (_) {
@@ -644,6 +644,12 @@ export function bootNexus7Demo(options) {
             (32 * iosMirrorCanvas.height) / CANVAS_H
           );
         }
+      }
+    }
+
+    function presentExistingFrame() {
+      if (gl && glReady && glTexW > 0) {
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
     }
 
@@ -1172,8 +1178,8 @@ export function bootNexus7Demo(options) {
       // Flush hardware-clock-locked VBLs via PLL-smoothed AudioContext clock
       audio.pollVbls();
 
-      if (vblQueue.length > 12) {
-        vblQueue.splice(0, vblQueue.length - 4);
+      if (vblQueue.length > 32) {
+        vblQueue.splice(0, vblQueue.length - 8);
       }
       var steps = vblQueue.length;
       for (var i = 0; i < steps; i++) {
@@ -1187,6 +1193,7 @@ export function bootNexus7Demo(options) {
       var rawAlpha = typeof audio.getVblAlpha === 'function' ? audio.getVblAlpha() : 0;
 
       if (steps === 0 && !interp) {
+        presentExistingFrame();
         if (spriteSmooth) {
           updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
         }
@@ -1280,6 +1287,27 @@ export function bootNexus7Demo(options) {
       enterBestFullscreen();
       // Start wake-lock / TV hardware-pipeline MP4 synchronously inside user gesture
       requestWakeLock();
+
+      // Pre-warm lazy widescreen LUTs/textures & Part 1 JIT in spaced slices during the 5s start pause
+      // so zero stage transitions (especially Part 09 768×768 synth) ever stall TV/browser playback.
+      var warmStep = 0;
+      function scheduleNextWarmup() {
+        setTimeout(function () {
+          if (started) return;
+          if (warmStep < 4) {
+            if (widescreen && typeof engine.prepareWideStep === 'function') {
+              engine.prepareWideStep(warmStep);
+            }
+            warmStep++;
+            scheduleNextWarmup();
+          } else {
+            // Warm Part 01 renderer JIT offscreen without touching the black screen
+            var scratchFb = new Uint32Array(renderW * renderH);
+            engine.render(scratchFb, renderW, renderH, 0);
+          }
+        }, warmStep === 0 ? 150 : 250);
+      }
+      scheduleNextWarmup();
 
       audioInitPromise.then(function () {
         requestWakeLock();

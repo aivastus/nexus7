@@ -73,6 +73,8 @@ export class WebAudioDriver {
     this._lastRawCtxTime = -1;
     this._anchorCtxTime = 0;
     this._anchorPerfMs = 0;
+    this._pllLastPerfMs = 0;
+    this._pllTime = 0;
     this._lastSmoothTime = 0;
     this._lastVblAudioTime = 0;
     this.vblAlpha = 0;
@@ -232,7 +234,7 @@ export class WebAudioDriver {
       this._worker = w;
       var modCopy = new Uint8Array(this.modBytes.byteLength);
       modCopy.set(this.modBytes);
-      var initCount = 10;
+      var initCount = 12;
       this._workerInFlight = initCount;
       w.postMessage({
         type: 'init',
@@ -255,6 +257,8 @@ export class WebAudioDriver {
     this._lastRawCtxTime = -1;
     this._anchorCtxTime = 0;
     this._anchorPerfMs = perfNowMs();
+    this._pllLastPerfMs = this._anchorPerfMs;
+    this._pllTime = 0;
     this._lastSmoothTime = 0;
     this._lastVblAudioTime = 0;
     this.vblAlpha = 0;
@@ -381,24 +385,55 @@ export class WebAudioDriver {
   }
 
   /**
-   * Flushes scheduled VBL ticks using a sub-quantum PLL clock (`performance.now()` anchored on
-   * `AudioContext.currentTime` edges), unlocking 50/60/120 Hz visual pacing on LG ALSA (`23.4 Hz` step)!
+   * Flushes scheduled VBL ticks using a continuous drift-locked PLL clock (`performance.now()`
+   * phase-locked to `AudioContext.currentTime`), eliminating sawtooth ALSA quantum jitter on
+   * Smart TVs (e.g. 42.67 ms steps at 60 Hz) while staying sample-locked across the full demo.
    */
   pollVbls() {
     if (this.mode !== 'buffer' || !this.ctx || this.paused) return;
     var rawNow = this.ctx.currentTime;
     var pNow = perfNowMs();
-    if (rawNow !== this._lastRawCtxTime) {
+    var stepped = rawNow !== this._lastRawCtxTime;
+    if (stepped) {
       this._lastRawCtxTime = rawNow;
-      this._anchorCtxTime = rawNow;
-      this._anchorPerfMs = pNow;
     }
-    var elapsedSec = (pNow - this._anchorPerfMs) * 0.001;
-    if (elapsedSec < 0) elapsedSec = 0;
-    else if (elapsedSec > 0.065) elapsedSec = 0.065;
 
-    var smoothNow = this._anchorCtxTime + elapsedSec;
-    if (smoothNow < this._lastSmoothTime) smoothNow = this._lastSmoothTime;
+    var smoothNow;
+    if (rawNow <= 0) {
+      this._pllLastPerfMs = pNow;
+      this._pllTime = 0;
+      smoothNow = 0;
+    } else if (this._pllTime <= 0) {
+      this._pllTime = rawNow;
+      this._pllLastPerfMs = pNow;
+      smoothNow = rawNow;
+    } else {
+      var dtSec = (pNow - this._pllLastPerfMs) * 0.001;
+      if (dtSec < 0) dtSec = 0;
+      else if (dtSec > 0.1) dtSec = 0.1;
+      this._pllLastPerfMs = pNow;
+      smoothNow = this._pllTime + dtSec;
+
+      var err = smoothNow - rawNow;
+      if (err < -0.10 || err > 0.25) {
+        // Recover cleanly after tab suspension or audio output re-routing
+        smoothNow = rawNow;
+      } else {
+        if (stepped && err >= -0.02 && err <= 0.065) {
+          // Gently pull toward hardware clock midpoint right on ALSA quantum edge (never backwards)
+          var pull = (rawNow + 0.008 - smoothNow) * 0.06;
+          if (pull > 0) smoothNow += pull;
+          else if (smoothNow + pull >= this._lastSmoothTime) smoothNow += pull;
+        }
+        if (smoothNow < rawNow) {
+          smoothNow += Math.min(0.012, (rawNow - smoothNow) * 0.5);
+        } else if (smoothNow > rawNow + 0.068) {
+          smoothNow = Math.max(this._lastSmoothTime, rawNow + 0.068);
+        }
+      }
+      if (smoothNow < this._lastSmoothTime) smoothNow = this._lastSmoothTime;
+      this._pllTime = smoothNow;
+    }
     this._lastSmoothTime = smoothNow;
 
     var tl = this._vblTimeline;
@@ -472,8 +507,10 @@ export class WebAudioDriver {
     } else if (this.fallbackPlayer && this.ctx) {
       if (!this.paused) {
         this._anchorPerfMs = perfNowMs();
+        this._pllLastPerfMs = this._anchorPerfMs;
         this._lastRawCtxTime = this.ctx.currentTime;
         this._anchorCtxTime = this.ctx.currentTime;
+        this._pllTime = this.ctx.currentTime;
       }
     }
     if (this.ctx) {
