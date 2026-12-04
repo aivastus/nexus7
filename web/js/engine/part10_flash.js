@@ -55,22 +55,17 @@ export class Part10Flash {
     const tPix = this.topPix;
     const botPix = this.botPix;
 
-    // Native arbitrary-aspect widescreen: extend `#000033` midnight-blue Copper backdrop edge-to-edge!
+    // Native arbitrary-aspect widescreen: extend `#000033` midnight-blue Copper backdrop edge-to-edge,
+    // and extend the `#000000` black band (`cPal[0]`) cleanly screen-wide behind the framed preview (`sy = 73..179`)!
     const wt = resolveWideTarget(width, height, this.wideLoW);
     if (wt) {
       const hires = wt.hires;
       const padH = hires ? (wt.padLo << 1) : wt.padLo;
+      const bandBg = cPal[0];
       for (let sy = 0; sy < 256; sy++) {
         const dstBase = sy * width;
-        outFb.fill(bg, dstBase, dstBase + width);
-        if (sy >= 27 && sy < 46 && this.showTop) {
-          const row = (sy - 27) * 640;
-          if (hires) {
-            for (let tx = 0; tx < 640; tx++) outFb[dstBase + padH + tx] = bPal[tPix[row + tx] & 3];
-          } else {
-            for (let dx = 0; dx < 320; dx++) outFb[dstBase + padH + dx] = bPal[tPix[row + (dx << 1)] & 3];
-          }
-        } else if (sy >= 73 && sy < 180) {
+        if (sy >= 73 && sy < 180) {
+          outFb.fill(bandBg, dstBase, dstBase + width);
           const row = (sy - 73) * 320;
           if (hires) {
             for (let cx = 0, d = dstBase + padH; cx < 320; cx++, d += 2) {
@@ -79,6 +74,16 @@ export class Part10Flash {
             }
           } else {
             for (let cx = 0; cx < 320; cx++) outFb[dstBase + padH + cx] = cPal[cPix[row + cx] & 31];
+          }
+          continue;
+        }
+        outFb.fill(bg, dstBase, dstBase + width);
+        if (sy >= 27 && sy < 46 && this.showTop) {
+          const row = (sy - 27) * 640;
+          if (hires) {
+            for (let tx = 0; tx < 640; tx++) outFb[dstBase + padH + tx] = bPal[tPix[row + tx] & 3];
+          } else {
+            for (let dx = 0; dx < 320; dx++) outFb[dstBase + padH + dx] = bPal[tPix[row + (dx << 1)] & 3];
           }
         } else if (sy >= 209 && sy < 228 && this.showBot) {
           const row = (sy - 209) * 640;

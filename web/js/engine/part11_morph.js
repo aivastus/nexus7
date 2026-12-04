@@ -288,6 +288,10 @@ export class Part11Morph {
     this.wideBg11b = null;
     this.wideBg11bCache = null;
     this.wideCanvas = null;
+    this.wideRoomLoW = 0;
+    this.wideRoomSceneIdx = -1;
+    this.wideRoomBg = null;
+    this.wideRoomCanvas = null;
     this.cachedWideColorT = -1;
     this.lastSphereD5 = 0;
     this.lastSphereCyOff = -33;
@@ -340,6 +344,7 @@ export class Part11Morph {
     this.dispEfc = 0x52AC;
     this.cachedColorT = -1;
     this.cachedWideColorT = -1;
+    this.wideRoomSceneIdx = -1;
     this.lastSphereD5 = 0;
     this.lastSphereCyOff = -33;
     this.lastColorT = 0;
@@ -370,6 +375,331 @@ export class Part11Morph {
       this.renderRoomMesh(sc, true);
     }
     this.canvas.set(this.roomBg);
+    this.wideRoomSceneIdx = -1;
+  }
+
+  _drawGouraudTriBuf(dst, dstW, dstH, x0, y0, c0, x1, y1, c1, x2, y2, c2) {
+    let t;
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = c0; c0 = c1; c1 = t; }
+    if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; t = c1; c1 = c2; c2 = t; }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = c0; c0 = c1; c1 = t; }
+    if (y0 === y2) return;
+
+    const yStart = y0 > 0 ? y0 : 0;
+    const yEnd = y2 < dstH - 1 ? y2 : dstH - 1;
+    const dy02 = y2 - y0;
+    const dy01 = y1 - y0;
+    const dy12 = y2 - y1;
+    const pal = this.pal11a;
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const xa = x0 + divTrunc((x2 - x0) * (y - y0), dy02);
+      const ca = c0 + divTrunc((c2 - c0) * (y - y0), dy02);
+
+      let xb, cb;
+      if (y < y1 && dy01 > 0) {
+        xb = x0 + divTrunc((x1 - x0) * (y - y0), dy01);
+        cb = c0 + divTrunc((c1 - c0) * (y - y0), dy01);
+      } else if (dy12 > 0) {
+        xb = x1 + divTrunc((x2 - x1) * (y - y1), dy12);
+        cb = c1 + divTrunc((c2 - c1) * (y - y1), dy12);
+      } else {
+        xb = x1;
+        cb = c1;
+      }
+
+      let lx = xa, rx = xb, lc = ca, rc = cb;
+      if (lx > rx) { t = lx; lx = rx; rx = t; t = lc; lc = rc; rc = t; }
+      if (rx < 0 || lx >= dstW) continue;
+
+      const span = rx - lx > 1 ? rx - lx : 1;
+      const cx0 = lx > 0 ? lx : 0;
+      const cx1 = rx < dstW - 1 ? rx : dstW - 1;
+      const rowBase = y * dstW;
+
+      for (let x = cx0; x <= cx1; x++) {
+        const ci = clamp(lc + divTrunc((rc - lc) * (x - lx), span), 1, 31);
+        dst[rowBase + x] = pal[ci];
+      }
+    }
+  }
+
+  _drawFlatTriBuf(dst, dstW, dstH, x0, y0, x1, y1, x2, y2, col) {
+    let t;
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (y1 > y2) { t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (y0 === y2) return;
+
+    const yStart = Math.max(0, y0);
+    const yEnd = Math.min(dstH - 1, y2);
+    const dy02 = y2 - y0;
+    const dy01 = y1 - y0;
+    const dy12 = y2 - y1;
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const xa = x0 + divTrunc((x2 - x0) * (y - y0), dy02);
+      let xb;
+      if (y < y1 && dy01 > 0) {
+        xb = x0 + divTrunc((x1 - x0) * (y - y0), dy01);
+      } else if (dy12 > 0) {
+        xb = x1 + divTrunc((x2 - x1) * (y - y1), dy12);
+      } else {
+        xb = x1;
+      }
+      const lx = Math.max(0, Math.min(xa, xb));
+      const rx = Math.min(dstW - 1, Math.max(xa, xb));
+      if (lx <= rx) {
+        const rowBase = y * dstW;
+        dst.fill(col, rowBase + lx, rowBase + rx + 1);
+      }
+    }
+  }
+
+  /**
+   * Builds the full-screen `loW × 256` 3D Gouraud checkerboard room backdrop for the current scene,
+   * preserving the exact camera & lighting while extending the 50-unit checkerboard walls/floor
+   * around the original mesh so zero black margins ever appear at any aspect ratio!
+   */
+  _ensureWideRoomBg(loW, padLo) {
+    if (this.wideRoomBg && this.wideRoomLoW === loW && this.wideRoomSceneIdx === this.sceneIdx) {
+      return;
+    }
+    this.wideRoomLoW = loW;
+    this.wideRoomSceneIdx = this.sceneIdx;
+    if (!this.wideRoomBg || this.wideRoomBg.length !== loW * SRC_H) {
+      this.wideRoomBg = new Uint32Array(loW * SRC_H);
+      this.wideRoomCanvas = new Uint32Array(loW * SRC_H);
+    }
+    const dst = this.wideRoomBg;
+    dst.fill(this.pal11a[0]);
+
+    const sc = SCENES[this.sceneIdx];
+    const data = this.data11a;
+    const m = this.camMat;
+    const cxScr = 165 + padLo + sc.dxOff;
+    const cyScr = 128 + 32 + sc.dyOff;
+
+    const projectRawVert = (rawX, rawY, rawZ, tx, ty, tz) => {
+      const x0 = ((rawX * 0x164) >> 8) + tx;
+      const y0 = ((rawY * 0x164) >> 8) + 0x46 + ty;
+      const z0 = ((rawZ * 0x164) >> 8) + tz;
+      const xr = (x0 * m[0] + y0 * m[1] + z0 * m[2]) >> 8;
+      const yr = (x0 * m[3] + y0 * m[4] + z0 * m[5]) >> 8;
+      const zr = (x0 * m[6] + y0 * m[7] + z0 * m[8]) >> 8;
+      const denom = Math.max(64, zr + 0x5DC);
+      return {
+        xr: xr, yr: yr, zr: zr,
+        sx: cxScr + divTrunc(xr * sc.focal, denom),
+        sy: cyScr + divTrunc(yr * sc.focal, denom),
+      };
+    };
+
+    const renderMeshWithExt = (isMeshB) => {
+      const voff = isMeshB ? sc.meshBV : sc.meshAV;
+      const foff = isMeshB ? sc.meshBF : sc.meshAF;
+      if (voff < 0 || foff < 0) return;
+      const tx = isMeshB ? 0 : sc.extraDx;
+      const ty = isMeshB ? 0 : sc.extraDy;
+      const tz = isMeshB ? 0 : sc.extraDz;
+
+      const nvRaw = (readU32BE(data, voff) | 0) + 1;
+      const nv = nvRaw > MAX_ROOM_VERTS ? MAX_ROOM_VERTS : nvRaw;
+      const nfRaw = (readU32BE(data, foff) | 0) + 1;
+      const nq = Math.min(MAX_ROOM_QUADS, nfRaw >> 1);
+
+      const verts = [];
+      for (let i = 0; i < nv; i++) {
+        const offV = voff + 4 + i * 6;
+        verts.push(projectRawVert(
+          readI16BE(data, offV),
+          readI16BE(data, offV + 2),
+          readI16BE(data, offV + 4),
+          tx, ty, tz
+        ));
+      }
+
+      const quads = [];
+      for (let qi = 0; qi < nq; qi++) {
+        const offF = foff + 4 + qi * 8;
+        const v0 = verts[readU16BE(data, offF)];
+        const v1 = verts[readU16BE(data, offF + 2)];
+        const v2 = verts[readU16BE(data, offF + 4)];
+        const v3 = verts[readU16BE(data, offF + 6)];
+        quads.push({
+          v0: v0, v1: v1, v2: v2, v3: v3,
+          z: (v0.zr + v1.zr + v2.zr + v3.zr) >> 2,
+          chk: (qi & 1) !== 0 ? 4 : 0,
+        });
+      }
+
+      // Append outer 50-unit 3D checkerboard extension tiles around original `meshA` walls/floor!
+      if (!isMeshB) {
+        const pushExtQuad = (p0, p1, p2, p3, isDark) => {
+          const v0 = projectRawVert(p0[0], p0[1], p0[2], tx, ty, tz);
+          const v1 = projectRawVert(p1[0], p1[1], p1[2], tx, ty, tz);
+          const v2 = projectRawVert(p2[0], p2[1], p2[2], tx, ty, tz);
+          const v3 = projectRawVert(p3[0], p3[1], p3[2], tx, ty, tz);
+          quads.push({
+            v0: v0, v1: v1, v2: v2, v3: v3,
+            z: (v0.zr + v1.zr + v2.zr + v3.zr) >> 2,
+            chk: isDark ? 0 : 4,
+          });
+        };
+
+        if (this.sceneIdx === 0) {
+          // Scene 1 Floor (`y = 0`, original `x in [-325..325], z in [-125..225]`)
+          // Exact parity: ix = (x+325)/50, iz = (z+125)/50 -> chk=1 iff ((ix+iz)&1)!
+          for (let z = -375; z < 225; z += 50) {
+            const iz = Math.round((z + 125) / 50);
+            for (let x = -725; x < 725; x += 50) {
+              if (x >= -325 && x < 325 && z >= -125 && z < 225) continue;
+              const ix = Math.round((x + 325) / 50);
+              const parity = (ix + iz) & 1;
+              pushExtQuad([x, 0, z], [x + 50, 0, z], [x + 50, 0, z + 50], [x, 0, z + 50], parity === 0);
+            }
+          }
+          // Scene 1 Back Wall (`z = 225`, original `x in [-325..325], y in [-250..0]`)
+          // Matches exact staircase & right/left wall border parity!
+          for (let y = -450; y < 0; y += 50) {
+            const iy = Math.round((y + 250) / 50);
+            for (let x = -725; x < 725; x += 50) {
+              if (x >= -325 && x < 325 && y >= -250 && y < 0) continue;
+              const ix = Math.round((x + 325) / 50);
+              const parity = (ix + iy) & 1;
+              pushExtQuad([x, y, 225], [x + 50, y, 225], [x + 50, y + 50, 225], [x, y + 50, 225], parity === 0);
+            }
+          }
+        } else {
+          // Scenes 2 & 3 Back Wall (`Wall_4ED8` at `z = 0`, original `x in [-380..420], y in [-250..250]`)
+          for (let y = -400; y < 400; y += 50) {
+            const iy = y >= 200 ? 8 : Math.round((y + 250) / 50);
+            for (let x = -830; x < 870; x += 50) {
+              if (x >= -380 && x < 420 && y >= -250 && y < 250) continue;
+              const ix = Math.round((x + 180) / 50);
+              const parity = (ix + iy) & 1;
+              pushExtQuad([x, y, 0], [x + 50, y, 0], [x + 50, y + 50, 0], [x, y + 50, 0], parity === 0);
+            }
+          }
+        }
+      }
+
+      quads.sort(function (a, b) { return b.z - a.z; });
+      for (let qi = 0; qi < quads.length; qi++) {
+        const q = quads[qi];
+        const v0 = q.v0, v1 = q.v1, v2 = q.v2, v3 = q.v3;
+        const dx1 = v1.xr - v0.xr, dy1 = v1.yr - v0.yr;
+        const dx2 = v3.xr - v0.xr, dy2 = v3.yr - v0.yr;
+        const areaAbs = Math.abs(dx1 * dy2 - dy1 * dx2);
+        const baseShade = divTrunc(areaAbs * 15, 4450) + 12 + q.chk;
+
+        let r2 = (v0.xr * v0.xr + v0.yr * v0.yr + v0.zr * v0.zr) >> 14;
+        const c0 = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+        r2 = (v1.xr * v1.xr + v1.yr * v1.yr + v1.zr * v1.zr) >> 14;
+        const c1 = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+        r2 = (v2.xr * v2.xr + v2.yr * v2.yr + v2.zr * v2.zr) >> 14;
+        const c2 = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+        r2 = (v3.xr * v3.xr + v3.yr * v3.yr + v3.zr * v3.zr) >> 14;
+        const c3 = clamp((baseShade * (r2 < 32 ? 32 - r2 : 0)) >> 5, 1, 31);
+
+        this._drawGouraudTriBuf(dst, loW, SRC_H, v0.sx, v0.sy, c0, v1.sx, v1.sy, c1, v2.sx, v2.sy, c2);
+        this._drawGouraudTriBuf(dst, loW, SRC_H, v0.sx, v0.sy, c0, v2.sx, v2.sy, c2, v3.sx, v3.sy, c3);
+      }
+    };
+
+    renderMeshWithExt(false);
+    if (sc.meshBV >= 0 && sc.meshBF >= 0) {
+      renderMeshWithExt(true);
+    }
+  }
+
+  _renderWideLamp(outFb, width, loW, padLo, hires) {
+    this._ensureWideRoomBg(loW, padLo);
+    const wCanvas = this.wideRoomCanvas;
+    wCanvas.set(this.wideRoomBg);
+
+    const data = this.data11a;
+    const sc = SCENES[this.sceneIdx];
+    const m = this.camMat;
+    const cxScr = 165 + padLo + sc.dxOff;
+    const cyScr = 128 + 32 + sc.dyOff;
+
+    const px = new Int32Array(40);
+    const py = new Int32Array(40);
+    const pz = new Int32Array(40);
+    const vx = new Int32Array(40);
+    const vy = new Int32Array(40);
+
+    for (let i = 0; i < 40; i++) {
+      const p = this.getNode(18 + i * 6);
+      const xr = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2]) >> 8;
+      const yr = (p[0] * m[3] + p[1] * m[4] + p[2] * m[5]) >> 8;
+      const zr = (p[0] * m[6] + p[1] * m[7] + p[2] * m[8]) >> 8;
+
+      vx[i] = xr;
+      vy[i] = yr;
+      pz[i] = zr;
+      const denom = Math.max(64, zr + 0x5DC);
+      px[i] = cxScr + divTrunc(xr * sc.focal, denom);
+      py[i] = cyScr + divTrunc(yr * sc.focal, denom);
+    }
+
+    const drawList = [];
+    let foff = 0x3D00;
+    let fidx = 0;
+    while (drawList.length < 32 && fidx < 32) {
+      const grpCnt = readI16BE(data, foff);
+      foff += 2;
+      if (grpCnt < 0) break;
+      for (let fi = 0; fi <= grpCnt && fidx < 32; fi++) {
+        const v0 = readU16BE(data, foff + 2);
+        const v1 = readU16BE(data, foff + 4);
+        const v2 = readU16BE(data, foff + 6);
+        const v3 = readU16BE(data, foff + 8);
+        const normDiv = this.lampFaceNorm[fidx];
+        foff += 16;
+        fidx++;
+
+        if (v0 >= 40 || v1 >= 40 || v2 >= 40 || v3 >= 40) continue;
+        const crossScr = (px[v1] - px[v0]) * (py[v2] - py[v0]) - (py[v1] - py[v0]) * (px[v2] - px[v0]);
+        if (crossScr >= 0) continue;
+        const crossV = (vx[v1] - vx[v0]) * (vy[v2] - vy[v0]) - (vy[v1] - vy[v0]) * (vx[v2] - vx[v0]);
+        const shade = clamp(divTrunc(-crossV * 31, normDiv), 1, 31);
+
+        drawList.push({
+          x0: px[v0], x1: px[v1], x2: px[v2], x3: px[v3],
+          y0: py[v0], y1: py[v1], y2: py[v2], y3: py[v3],
+          z: (pz[v0] + pz[v1] + pz[v2] + pz[v3]) >> 2,
+          col: this.lampPal[shade],
+        });
+      }
+    }
+
+    for (let i = 1; i < drawList.length; i++) {
+      const key = drawList[i];
+      let j = i;
+      while (j > 0 && drawList[j - 1].z < key.z) {
+        drawList[j] = drawList[j - 1];
+        j--;
+      }
+      drawList[j] = key;
+    }
+
+    for (let i = 0; i < drawList.length; i++) {
+      const q = drawList[i];
+      this._drawFlatTriBuf(wCanvas, loW, SRC_H, q.x0, q.y0, q.x1, q.y1, q.x2, q.y2, q.col);
+      this._drawFlatTriBuf(wCanvas, loW, SRC_H, q.x0, q.y0, q.x2, q.y2, q.x3, q.y3, q.col);
+    }
+
+    if (!hires) {
+      outFb.set(wCanvas);
+    } else {
+      for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
+        const pxCol = wCanvas[i];
+        outFb[d] = pxCol;
+        outFb[d + 1] = pxCol;
+      }
+    }
   }
 
   renderRoomMesh(sc, isMeshB) {
@@ -1132,6 +1462,11 @@ export class Part11Morph {
     if (!this.isSpherePhase) {
       if (this.allScenesDone || this.sceneBlackVbls > 0) {
         outFb.fill(BLACK_ABGR, 0, width * height);
+        return;
+      }
+      const wtLamp = resolveWideTarget(width, height, this.wideLoW);
+      if (wtLamp) {
+        this._renderWideLamp(outFb, width, wtLamp.loW, wtLamp.padLo, wtLamp.hires);
         return;
       }
       if (width === SRC_W && height === SRC_H) {

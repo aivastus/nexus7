@@ -350,7 +350,7 @@ export class DemoEngine {
       this.part10.render(outFb, width, height);
       return;
     }
-    if (this.prevStage === ActiveStage.PART11_MORPH && this.part11.isSpherePhase) {
+    if (this.prevStage === ActiveStage.PART11_MORPH) {
       this.part11.render(outFb, width, height);
       return;
     }
