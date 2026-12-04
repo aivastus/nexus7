@@ -2,10 +2,11 @@
 """
 Local iPad / Smart TV LAN debug & deep-telemetry HTTP server for `work/` (port 80 by default).
 - `/` and `/index.html`: serves `work/nexus7-demo.html` with `Cache-Control: no-store`.
-- `/ios`, `/ios/<stage>`, `/lg`, `/lg/<stage>`, `/tv`, `/tv/<stage>`: serves debug launcher
-  with early error/boot/stage/performance telemetry (`GET|POST /log`) streamed both to
-  stdout and `/tmp/nexus7_tv_logs/telemetry.jsonl`.
+- `/ios`, `/ipad`, `/ipad5`, `/lg`, `/tv` (and `/<route>/<stage>`): serves debug launcher
+  with early error/boot/stage/performance telemetry (`GET|POST /log`) streamed to stdout,
+  `/tmp/nexus7_tv_logs/telemetry.jsonl`, and per-device `/tmp/nexus7_tv_logs/<ip>.jsonl`.
 - `/logs`: live plain-text tail of recorded telemetry events (`?n=200` / `?ip=...`).
+- `/devices`: live per-device summary of connected devices and their latest telemetry.
 """
 
 from collections import deque
@@ -22,7 +23,33 @@ LOG_DIR = Path("/tmp/nexus7_tv_logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "telemetry.jsonl"
 LOG_LOCK = threading.Lock()
-LOG_RING = deque(maxlen=400)
+LOG_RING = deque(maxlen=800)
+DEV_SUMMARY = {}
+
+
+def record_log(ip, seq, client_ts, msg):
+    now_iso = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    seq_tag = f"#{seq}" if seq else ""
+    line = f"[{now_iso} {ip}{seq_tag}] {msg}"
+    rec = {"ts": now_iso, "ip": ip, "seq": seq, "ct": client_ts, "msg": msg}
+    safe_ip = "".join(c if (c.isalnum() or c in ".-_") else "_" for c in str(ip))
+    dev_file = LOG_DIR / f"{safe_ip}.jsonl"
+    with LOG_LOCK:
+        LOG_RING.append((ip, line))
+        payload = json.dumps(rec) + "\n"
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+        with dev_file.open("a", encoding="utf-8") as dfh:
+            dfh.write(payload)
+        ds = DEV_SUMMARY.setdefault(ip, {"first": now_iso, "count": 0})
+        ds["last"] = now_iso
+        ds["count"] += 1
+        ds["last_msg"] = msg
+        if msg.startswith("UA: "):
+            ds["ua"] = msg[4:]
+        elif msg.startswith("CAPS "):
+            ds["caps"] = msg[5:]
+    print(f"[DEV-LOG] {line}", flush=True)
 
 EARLY_BEACON_JS = (
     "<script>"
@@ -62,18 +89,6 @@ EARLY_BEACON_JS = (
     "})();"
     "</script>"
 )
-
-
-def record_log(ip, seq, client_ts, msg):
-    now_iso = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
-    seq_tag = f"#{seq}" if seq else ""
-    line = f"[{now_iso} {ip}{seq_tag}] {msg}"
-    rec = {"ts": now_iso, "ip": ip, "seq": seq, "ct": client_ts, "msg": msg}
-    with LOG_LOCK:
-        LOG_RING.append((ip, line))
-        with LOG_FILE.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
-    print(f"[DEV-LOG] {line}", flush=True)
 
 
 class IosDebugHandler(SimpleHTTPRequestHandler):
@@ -135,7 +150,25 @@ class IosDebugHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        for prefix in ("/ios", "/lg", "/tv"):
+        if path == "/devices":
+            with LOG_LOCK:
+                out = []
+                for ip, ds in DEV_SUMMARY.items():
+                    out.append(
+                        f"=== {ip} (msgs={ds['count']}, first={ds['first']}, last={ds['last']}) ===\n"
+                        f"  UA:   {ds.get('ua', '?')}\n"
+                        f"  CAPS: {ds.get('caps', '?')}\n"
+                        f"  LAST: {ds.get('last_msg', '')}\n"
+                        f"  LOG:  /logs?ip={ip}"
+                    )
+            body = ("\n\n".join(out) + ("\n" if out else "(no devices recorded yet)\n")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        for prefix in ("/ios", "/ipad", "/ipad5", "/lg", "/tv"):
             if path == prefix or path.startswith(prefix + "/"):
                 sub = path[len(prefix):].strip("/")
                 part_js = ""
@@ -164,7 +197,7 @@ def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 80
     srv = ThreadingHTTPServer(("0.0.0.0", port), IosDebugHandler)
     print(
-        f"Serving Nexus 7 work/ on http://0.0.0.0:{port} (/ , /lg , /ios , /tv , /logs) -> {LOG_FILE}",
+        f"Serving Nexus 7 work/ on http://0.0.0.0:{port} (/ , /ipad , /ipad5 , /ios , /lg , /tv , /logs , /devices) -> {LOG_DIR}",
         flush=True,
     )
     srv.serve_forever()
