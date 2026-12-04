@@ -614,13 +614,13 @@ export class DemoEngine {
     }
   }
 
-  /** Returns true when the current stage needs HIRES (`640+` wide) playfield resolution. */
+  /** Returns true when the current stage has authentic Amiga HIRES (`640+` wide) detail. */
   isHiresStage() {
     switch (this.prevStage) {
       case ActiveStage.PART1_INTRO:
+      case ActiveStage.PART2_GLITCH:
       case ActiveStage.PART2_VOXEL:
       case ActiveStage.PART6_CRACK:
-        return this.wideLoW > 320;
       case ActiveStage.PART8_VOID:
       case ActiveStage.PART10_FLASH:
       case ActiveStage.PART14_END:
