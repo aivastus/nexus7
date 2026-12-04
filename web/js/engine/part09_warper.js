@@ -265,6 +265,8 @@ export class Part09Warper {
     this.displayOn = false;
     this.sprVisible = false;
     this.sprHx = -512;
+    this.prevSprVisible = false;
+    this.prevSprHx = -512;
   }
 
   _renderWarperFrame() {
@@ -471,6 +473,8 @@ export class Part09Warper {
   stepVbl(syncWord) {
     this.vRem--;
     if (syncWord >= 0x1400) this.displayOn = true;
+    this.prevSprVisible = this.sprVisible;
+    this.prevSprHx = this.sprHx;
     this._updateSprite();
 
     this.vbl++;
@@ -506,7 +510,14 @@ export class Part09Warper {
     }
   }
 
-  render(outFb, width, height) {
+  _interpSprHx(alpha) {
+    if (alpha > 0 && alpha < 1 && this.prevSprVisible && this.sprVisible) {
+      return Math.round(this.prevSprHx + (this.sprHx - this.prevSprHx) * alpha);
+    }
+    return this.sprHx;
+  }
+
+  render(outFb, width, height, alpha = 0) {
     if (!this.displayOn) {
       outFb.fill(BLACK_ABGR, 0, width * height);
       return;
@@ -570,7 +581,7 @@ export class Part09Warper {
       // Stamp `"MOTION BLUR"` HIRES sprite cleanly in the bottom-left corner (`hx = sprHx - 52` -> rests at `32`!)
       if (this.sprVisible && !this.suppressSprite) {
         const spr = this.spriteData;
-        const sprHx = this.sprHx - 52;
+        const sprHx = this._interpSprHx(alpha) - 52;
         if (sprHx < hiresW && sprHx + SPR_W > 0) {
           for (let sy = SPR_Y0; sy < SPR_Y0 + SPR_H; sy++) {
             const sprRow = (sy - SPR_Y0) * SPR_W;
@@ -642,7 +653,7 @@ export class Part09Warper {
 
     if (this.sprVisible && !this.suppressSprite) {
       const spr = this.spriteData;
-      const sprHx = this.sprHx;
+      const sprHx = this._interpSprHx(alpha);
       if (sprHx < 640 && sprHx + SPR_W > 0) {
         const dyStart = ((SPR_Y0 * height) / 256) | 0;
         const dyEnd = Math.min(height, (((SPR_Y0 + SPR_H) * height + 255) / 256) | 0);
@@ -667,9 +678,10 @@ export class Part09Warper {
   }
 
   /** Returns active HIRES 128×32 hardware sprite descriptor for GPU overlay compositing. */
-  getHardwareSprite() {
+  getHardwareSprite(alpha = 0) {
     if (!this.displayOn || !this.sprVisible) return null;
-    const hx = this.wideEnabled ? (this.sprHx - 52) : this.sprHx;
+    const baseHx = this._interpSprHx(alpha);
+    const hx = this.wideEnabled ? (baseHx - 52) : baseHx;
     const maxW = this.wideLoW > 320 ? (this.wideLoW << 1) : (this.wideEnabled ? 848 : 640);
     if (hx >= maxW || hx + SPR_W <= 0) return null;
     return {

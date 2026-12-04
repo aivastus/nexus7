@@ -616,6 +616,16 @@ export class Part14End {
     this.flyA1 = -539;
     this.flyA2 = -231;
     this.flyZ = 0x0078;
+    this.prevProjA0 = -385;
+    this.prevProjA1 = -539;
+    this.prevProjA2 = -231;
+    this.prevProjZ = 0x0078;
+    this.curProjA0 = -385;
+    this.curProjA1 = -539;
+    this.curProjA2 = -231;
+    this.curProjZ = 0x0078;
+    this.hasPrevFly = false;
+    this.flyProjDirty = false;
     this.flyPal.fill(BLACK_ABGR);
     for (let i = 1; i < 8; i++) this.flyPal[i] = this.flyRamp[20];
     this.flyCanvas.fill(BLACK_ABGR);
@@ -626,9 +636,37 @@ export class Part14End {
   }
 
   stepFlyVbl() {
-    let d0 = this.flyA0 & 0x0FFE;
-    let d1 = this.flyA1 & 0x0FFE;
-    let d2 = this.flyA2 & 0x0FFE;
+    if (!this.hasPrevFly) {
+      this.prevProjA0 = this.flyA0;
+      this.prevProjA1 = this.flyA1;
+      this.prevProjA2 = this.flyA2;
+      this.prevProjZ = this.flyZ;
+      this.hasPrevFly = true;
+    } else {
+      this.prevProjA0 = this.curProjA0;
+      this.prevProjA1 = this.curProjA1;
+      this.prevProjA2 = this.curProjA2;
+      this.prevProjZ = this.curProjZ;
+    }
+    this.curProjA0 = this.flyA0;
+    this.curProjA1 = this.flyA1;
+    this.curProjA2 = this.flyA2;
+    this.curProjZ = this.flyZ;
+    this.flyProjDirty = false;
+    this._projectFly(this.flyA0, this.flyA1, this.flyA2, this.flyZ);
+
+    if (this.flyZ < 0x0C80) {
+      this.flyA0 += 5;
+      this.flyA1 += 7;
+      this.flyA2 += 3;
+      this.flyZ += 0x28;
+    }
+  }
+
+  _projectFly(a0In, a1In, a2In, zIn) {
+    let d0 = a0In & 0x0FFE;
+    let d1 = a1In & 0x0FFE;
+    let d2 = a2In & 0x0FFE;
     const d7 = 0x0FFE;
 
     let d3 = (d0 - d1) & d7;
@@ -662,7 +700,7 @@ export class Part14End {
     for (let i = 0; i < 12; i++) {
       const v = this.flyVerts[i];
       const rz = (m6 * v[0] + m7 * v[1] + m8 * v[2]) >> 8;
-      const denom = Math.max(24, rz + this.flyZ);
+      const denom = Math.max(24, rz + zIn);
       const rx = (m0 * v[0] + m1 * v[1] + m2 * v[2]) >> 8;
       const ry = (m3 * v[0] + m4 * v[1] + m5 * v[2]) >> 8;
       pz[i] = rz;
@@ -712,16 +750,22 @@ export class Part14End {
     this.flyVisCount = visCount;
     this.flyDirty = true;
     this.wideFlyDirty = true;
-
-    if (this.flyZ < 0x0C80) {
-      this.flyA0 += 5;
-      this.flyA1 += 7;
-      this.flyA2 += 3;
-      this.flyZ += 0x28;
-    }
   }
 
-  renderFly(outFb, width, height) {
+  renderFly(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevFly && this.prevProjZ !== this.curProjZ) ? alpha : 0;
+    if (a > 0) {
+      this._projectFly(
+        Math.round(this.prevProjA0 + (this.curProjA0 - this.prevProjA0) * a),
+        Math.round(this.prevProjA1 + (this.curProjA1 - this.prevProjA1) * a),
+        Math.round(this.prevProjA2 + (this.curProjA2 - this.prevProjA2) * a),
+        Math.round(this.prevProjZ + (this.curProjZ - this.prevProjZ) * a)
+      );
+      this.flyProjDirty = true;
+    } else if (this.flyProjDirty) {
+      this.flyProjDirty = false;
+      this._projectFly(this.curProjA0, this.curProjA1, this.curProjA2, this.curProjZ);
+    }
     // Native arbitrary-aspect widescreen — unclipped 3D tumble!
     const wt = resolveWideTarget(width, height, this.wideLoW);
     if (wt) {

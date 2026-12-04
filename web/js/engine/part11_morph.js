@@ -283,6 +283,7 @@ export class Part11Morph {
     this.bgLive = new Uint32Array(4);
     this.bg11bCache = new Uint32Array(SRC_W * SRC_H);
     this.cachedColorT = -1;
+    this.cachedBg43ColorT = -1;
     this.wideLoW = 0;
     this.wideBufW = 0;
     this.wideBg11b = null;
@@ -343,10 +344,16 @@ export class Part11Morph {
     this.dispSv = 0;
     this.dispEfc = 0x52AC;
     this.cachedColorT = -1;
+    this.cachedBg43ColorT = -1;
     this.cachedWideColorT = -1;
     this.wideRoomSceneIdx = -1;
     this.lastSphereD5 = 0;
+    this.lastSphereCxOff = -32;
     this.lastSphereCyOff = -33;
+    this.prevSphereD5 = 0;
+    this.prevSphereCxOff = -32;
+    this.prevSphereCyOff = -33;
+    this.hasPrevSpherePos = false;
     this.lastColorT = 0;
     this.cachedDispRoll = -1;
     this.allScenesDone = false;
@@ -1172,7 +1179,7 @@ export class Part11Morph {
       }
       this.renderLampOverlay();
     } else {
-      this.renderTexturedSphere();
+      this._stepSphereVbl();
       this.sphereVbl++;
     }
   }
@@ -1309,50 +1316,18 @@ export class Part11Morph {
     }
   }
 
-  renderTexturedSphere() {
+  _stepSphereVbl() {
     const d5 = this.sphereVbl;
-    const colorT = d5 <= 0xE1 ? 0 : (d5 < 0x102 ? (d5 - 0xE1) * 4 : 128);
+    this.lastColorT = d5 <= 0xE1 ? 0 : (d5 < 0x102 ? (d5 - 0xE1) * 4 : 128);
 
-    const canvas = this.canvas;
-    const banks = this.banks;
-
-    // Rebuild 256-entry Phong banks & 320×256 nebula backdrop ONLY when `colorT` changes
-    // (static for VBL 0..225 and VBL 258..end — eliminates 82k lookups & 260 blends/frame!).
-    if (colorT !== this.cachedColorT) {
-      const bgLive = this.bgLive;
-      for (let i = 0; i < 4; i++) {
-        bgLive[i] = lerpAbgr(BLACK_ABGR, this.bg11bPal[i], colorT);
-      }
-      // `10d @ 0x1074`: `DIWSTRT = $2b81` (1 scanline above standard PAL `$2c` -> shift up by 1 row).
-      const bgCache = this.bg11bCache;
-      const bg11b = this.bg11b;
-      for (let sy = 0; sy < SRC_H; sy++) {
-        const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
-        const dstBase = sy * SRC_W;
-        const srcBase = srcY * SRC_W;
-        for (let sx = 0; sx < SRC_W; sx++) {
-          bgCache[dstBase + sx] = bgLive[bg11b[srcBase + sx] & 3];
-        }
-      }
-      for (let bank = 0; bank < 8; bank++) {
-        const bright = bank === 0 ? 0 : (128 - (7 - bank) * 18);
-        const bOff = bank * 32;
-        for (let c = 0; c < 32; c++) {
-          const base = lerpAbgr(this.pal11bSilver[c], this.pal11bColor[c], colorT);
-          const r = (abgrR(base) * bright) >>> 7;
-          const g = (abgrG(base) * bright) >>> 7;
-          const b = (abgrB(base) * bright) >>> 7;
-          banks[bOff + c] = packAbgr(r, g, b);
-        }
-      }
-      this.cachedColorT = colorT;
-    }
-    canvas.set(this.bg11bCache);
+    const oldD5 = this.lastSphereD5;
+    const oldCxOff = this.lastSphereCxOff;
+    const oldCyOff = this.lastSphereCyOff;
 
     // Exact 10d @ 0x0150..0x01b8 snappy ping-pong X + parabolic gravity Y bounce physics
     const xm = (d5 % 176) - 88;
     const xRaw = Math.abs(xm);
-    const cxOff = xRaw * 2 - 32;
+    this.lastSphereCxOff = xRaw * 2 - 32;
 
     const per = this.sphereYPer;
     const halfPer = per >>> 1;
@@ -1376,6 +1351,18 @@ export class Part11Morph {
       this.sphereSpinIdx++;
     }
     if (cyOffRaw > 0x102) cyOffRaw = 0x102;
+    this.lastSphereD5 = d5;
+    this.lastSphereCyOff = cyOffRaw - 1;
+    if (!this.hasPrevSpherePos) {
+      this.prevSphereD5 = this.lastSphereD5;
+      this.prevSphereCxOff = this.lastSphereCxOff;
+      this.prevSphereCyOff = this.lastSphereCyOff;
+      this.hasPrevSpherePos = true;
+    } else {
+      this.prevSphereD5 = oldD5;
+      this.prevSphereCxOff = oldCxOff;
+      this.prevSphereCyOff = oldCyOff;
+    }
 
     // Exact `10d @ 0x009a..0x01d0` VBL IRQ updates
     const rollVbl = this.sphereRoll & 0x7F;
@@ -1398,107 +1385,145 @@ export class Part11Morph {
       this.dispRoll = this.pendRoll; this.dispSu = this.pendSu; this.dispSv = this.pendSv; this.dispEfc = this.pendEfc;
       this.pendRoll = rollVbl; this.pendSu = sUVbl; this.pendSv = sVVbl; this.pendEfc = efcVbl;
     }
+  }
 
+  _ensureSpherePalette(colorT, needBg43) {
+    const banks = this.banks;
+    if (colorT !== this.cachedColorT) {
+      const bgLive = this.bgLive;
+      for (let i = 0; i < 4; i++) {
+        bgLive[i] = lerpAbgr(BLACK_ABGR, this.bg11bPal[i], colorT);
+      }
+      for (let bank = 0; bank < 8; bank++) {
+        const bright = bank === 0 ? 0 : (128 - (7 - bank) * 18);
+        const bOff = bank * 32;
+        for (let c = 0; c < 32; c++) {
+          const base = lerpAbgr(this.pal11bSilver[c], this.pal11bColor[c], colorT);
+          const r = (abgrR(base) * bright) >>> 7;
+          const g = (abgrG(base) * bright) >>> 7;
+          const b = (abgrB(base) * bright) >>> 7;
+          banks[bOff + c] = packAbgr(r, g, b);
+        }
+      }
+      this.cachedColorT = colorT;
+    }
+    if (needBg43 && colorT !== this.cachedBg43ColorT) {
+      // `10d @ 0x1074`: `DIWSTRT = $2b81` (1 scanline above standard PAL `$2c` -> shift up by 1 row).
+      const bgLive = this.bgLive;
+      const bgCache = this.bg11bCache;
+      const bg11b = this.bg11b;
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const srcY = sy + 1 < SRC_H ? sy + 1 : SRC_H - 1;
+        const dstBase = sy * SRC_W;
+        const srcBase = srcY * SRC_W;
+        for (let sx = 0; sx < SRC_W; sx++) {
+          bgCache[dstBase + sx] = bgLive[bg11b[srcBase + sx] & 3];
+        }
+      }
+      this.cachedBg43ColorT = colorT;
+    }
+  }
+
+  _ensureSphereSurface() {
     const rollCur = this.dispRoll;
     const sU = this.dispSu;
     const sV = this.dispSv;
     const efc = this.dispEfc;
+    if (rollCur === this.cachedDispRoll && sU === this.cachedDispSu &&
+        sV === this.cachedDispSv && efc === this.cachedDispEfc) {
+      return;
+    }
+    this.cachedDispRoll = rollCur;
+    this.cachedDispSu = sU;
+    this.cachedDispSv = sV;
+    this.cachedDispEfc = efc;
+
     const sphIdxCache = this.sphIdxCache;
     const sphMinX = this.sphMinX;
     const sphMaxX = this.sphMaxX;
+    const flip180 = (rollCur & 64) === 0;
+    const rot90 = (rollCur & 63) < 32;
+    const angIdx = (rollCur & 31) * 16;
+    const sinA = sinQ8(angIdx);
+    const cosA = cosQ8(angIdx);
 
-    // Recompute the 208×208 UV/texture/env palette-index disk ONLY when the
-    // 2-VBL double-buffered surface state actually changes (2× faster, 100% bit-exact!).
-    if (rollCur !== this.cachedDispRoll || sU !== this.cachedDispSu ||
-        sV !== this.cachedDispSv || efc !== this.cachedDispEfc) {
-      this.cachedDispRoll = rollCur;
-      this.cachedDispSu = sU;
-      this.cachedDispSv = sV;
-      this.cachedDispEfc = efc;
+    const baseTex = rot90 ? 0 : 64 * 128;
+    const d2Off = rot90
+      ? ((64 - sV) & 127) + (sU << 7)
+      : ((64 + sU) & 127) + (sV << 7);
+    const texSrc = rot90 ? this.tex90 : this.tex11b;
+    const sph11b = this.sph11b;
+    const sphU16 = this.sphU16;
+    const sphV16 = this.sphV16;
+    const envPairs = this.envPairs;
+    const envLen = envPairs.length;
 
-      const flip180 = (rollCur & 64) === 0;
-      const rot90 = (rollCur & 63) < 32;
-      const angIdx = (rollCur & 31) * 16;
-      const sinA = sinQ8(angIdx);
-      const cosA = cosQ8(angIdx);
+    for (let sy = 0; sy < 208; sy++) {
+      const xMin = sphMinX[sy];
+      const xMax = sphMaxX[sy];
+      if (xMin > xMax) continue;
+      const srow = sy * 256;
+      const cRow = sy * 208;
+      const topHalf = sy < 104;
+      const byTop = topHalf ? (sy >> 1) : (103 - (sy >> 1));
+      const uvRow = byTop * 104;
+      const useNeg = (!topHalf) !== flip180;
 
-      const baseTex = rot90 ? 0 : 64 * 128;
-      const d2Off = rot90
-        ? ((64 - sV) & 127) + (sU << 7)
-        : ((64 + sU) & 127) + (sV << 7);
-      const texSrc = rot90 ? this.tex90 : this.tex11b;
-      const sph11b = this.sph11b;
-      const sphU16 = this.sphU16;
-      const sphV16 = this.sphV16;
-      const envPairs = this.envPairs;
-      const envLen = envPairs.length;
-
-      for (let sy = 0; sy < 208; sy++) {
-        const xMin = sphMinX[sy];
-        const xMax = sphMaxX[sy];
-        if (xMin > xMax) continue;
-        const srow = sy * 256;
-        const cRow = sy * 208;
-        const topHalf = sy < 104;
-        const byTop = topHalf ? (sy >> 1) : (103 - (sy >> 1));
-        const uvRow = byTop * 104;
-        const useNeg = (!topHalf) !== flip180;
-
-        for (let sx = xMin; sx <= xMax; sx++) {
-          const shade = sph11b[srow + sx] & 7;
-          if (shade === 0) {
-            sphIdxCache[cRow + sx] = 0;
-            continue;
-          }
-          const bxTop = topHalf ? (sx >> 1) : (103 - (sx >> 1));
-          const uvU = sphU16[uvRow + bxTop];
-          let tv = 0;
-          let eb = 0;
-          if (uvU !== -32768) {
-            const uvV = sphV16[uvRow + bxTop];
-            const uRot = (uvU * cosA - uvV * sinA) >> 16;
-            const vRot = (uvU * sinA + uvV * cosA) >> 16;
-            const uvLin = (vRot << 7) + uRot;
-            const tidxI = useNeg
-              ? baseTex + d2Off - 129 - uvLin
-              : baseTex + d2Off + uvLin;
-            tv = texSrc[tidxI & 16383] & 15;
-
-            const eoff = (uvV >> 8) * 176 + (uvU >> 9);
-            const eidx = topHalf ? (efc + eoff) : (efc - 177 - eoff);
-            if (eidx >= 0 && eidx < envLen) {
-              eb = (envPairs[eidx] >>> (1 - (sx & 1))) & 1;
-            }
-          }
-          sphIdxCache[cRow + sx] = (shade << 5) | tv | (eb << 4);
+      for (let sx = xMin; sx <= xMax; sx++) {
+        const shade = sph11b[srow + sx] & 7;
+        if (shade === 0) {
+          sphIdxCache[cRow + sx] = 0;
+          continue;
         }
+        const bxTop = topHalf ? (sx >> 1) : (103 - (sx >> 1));
+        const uvU = sphU16[uvRow + bxTop];
+        let tv = 0;
+        let eb = 0;
+        if (uvU !== -32768) {
+          const uvV = sphV16[uvRow + bxTop];
+          const uRot = (uvU * cosA - uvV * sinA) >> 16;
+          const vRot = (uvU * sinA + uvV * cosA) >> 16;
+          const uvLin = (vRot << 7) + uRot;
+          const tidxI = useNeg
+            ? baseTex + d2Off - 129 - uvLin
+            : baseTex + d2Off + uvLin;
+          tv = texSrc[tidxI & 16383] & 15;
+
+          const eoff = (uvV >> 8) * 176 + (uvU >> 9);
+          const eidx = topHalf ? (efc + eoff) : (efc - 177 - eoff);
+          if (eidx >= 0 && eidx < envLen) {
+            eb = (envPairs[eidx] >>> (1 - (sx & 1))) & 1;
+          }
+        }
+        sphIdxCache[cRow + sx] = (shade << 5) | tv | (eb << 4);
       }
     }
+  }
 
-    // Stamp the cached 208×208 sphere disk at live 50 Hz Copper `(cxOff, cyOff)`
-    const cyOff = cyOffRaw - 1;
-    this.lastSphereD5 = d5;
-    this.lastSphereCyOff = cyOff;
-    this.lastColorT = colorT;
+  _stampSphereToBuf(dst, dstW, cxOff, cyOff) {
     const syStart = cyOff < 0 ? -cyOff : 0;
     const syEnd = cyOff + 208 > SRC_H ? SRC_H - cyOff : 208;
+    const sphMinX = this.sphMinX;
+    const sphMaxX = this.sphMaxX;
+    const sphIdxCache = this.sphIdxCache;
+    const banks = this.banks;
     for (let sy = syStart; sy < syEnd; sy++) {
       let x0 = sphMinX[sy];
       let x1 = sphMaxX[sy];
       if (x0 > x1) continue;
       if (x0 + cxOff < 0) x0 = -cxOff;
-      if (x1 + cxOff >= SRC_W) x1 = SRC_W - 1 - cxOff;
+      if (x1 + cxOff >= dstW) x1 = dstW - 1 - cxOff;
       if (x0 > x1) continue;
-      const dstBase = (sy + cyOff) * SRC_W + cxOff;
+      const dstBase = (sy + cyOff) * dstW + cxOff;
       const cRow = sy * 208;
       for (let sx = x0; sx <= x1; sx++) {
         const idx = sphIdxCache[cRow + sx];
-        if (idx !== 0) canvas[dstBase + sx] = banks[idx];
+        if (idx !== 0) dst[dstBase + sx] = banks[idx];
       }
     }
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
     const canvas = this.canvas;
     if (!this.isSpherePhase) {
       if (this.allScenesDone || this.sceneBlackVbls > 0) {
@@ -1533,9 +1558,12 @@ export class Part11Morph {
       return;
     }
 
+    const wt = resolveWideTarget(width, height, this.wideLoW);
+    this._ensureSpherePalette(this.lastColorT, !wt);
+    this._ensureSphereSurface();
+
     // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes) for Part 11B:
     // Full loW×256 AI-outpainted burgundy spiral nebula + sphere bouncing cleanly off both edges!
-    const wt = resolveWideTarget(width, height, this.wideLoW);
     if (wt) {
       const loW = wt.loW;
       if (this.wideBufW !== loW || !this.wideCanvas) {
@@ -1559,38 +1587,26 @@ export class Part11Morph {
         }
         this.cachedWideColorT = this.lastColorT;
       }
-      const wCanvas = this.wideCanvas;
-      wCanvas.set(this.wideBg11bCache);
 
       // Exact arbitrary-width ping-pong bounce (`disk [32..176]` hits x=0 and x=loW at 2 px/VBL!)
       const halfSpan = (loW - 144) >>> 1;
-      const xmW = (this.lastSphereD5 % (halfSpan * 2)) - halfSpan;
-      const cxOffW = Math.abs(xmW) * 2 - 32;
-      const cyOff = this.lastSphereCyOff;
-      const syStart = cyOff < 0 ? -cyOff : 0;
-      const syEnd = cyOff + 208 > SRC_H ? SRC_H - cyOff : 208;
-      const sphMinX = this.sphMinX;
-      const sphMaxX = this.sphMaxX;
-      const sphIdxCache = this.sphIdxCache;
-      const banks = this.banks;
-      for (let sy = syStart; sy < syEnd; sy++) {
-        let x0 = sphMinX[sy];
-        let x1 = sphMaxX[sy];
-        if (x0 > x1) continue;
-        if (x0 + cxOffW < 0) x0 = -cxOffW;
-        if (x1 + cxOffW >= loW) x1 = loW - 1 - cxOffW;
-        if (x0 > x1) continue;
-        const dstBase = (sy + cyOff) * loW + cxOffW;
-        const cRow = sy * 208;
-        for (let sx = x0; sx <= x1; sx++) {
-          const idx = sphIdxCache[cRow + sx];
-          if (idx !== 0) wCanvas[dstBase + sx] = banks[idx];
-        }
+      const a = (alpha > 0 && alpha < 1 && this.hasPrevSpherePos) ? alpha : 0;
+      const curCxW = Math.abs((this.lastSphereD5 % (halfSpan * 2)) - halfSpan) * 2 - 32;
+      let cxOffW = curCxW;
+      let cyOff = this.lastSphereCyOff;
+      if (a > 0) {
+        const prevCxW = Math.abs((this.prevSphereD5 % (halfSpan * 2)) - halfSpan) * 2 - 32;
+        cxOffW = Math.round(prevCxW + (curCxW - prevCxW) * a);
+        cyOff = Math.round(this.prevSphereCyOff + (this.lastSphereCyOff - this.prevSphereCyOff) * a);
       }
 
       if (!wt.hires) {
-        outFb.set(wCanvas);
+        outFb.set(this.wideBg11bCache);
+        this._stampSphereToBuf(outFb, loW, cxOffW, cyOff);
       } else {
+        const wCanvas = this.wideCanvas;
+        wCanvas.set(this.wideBg11bCache);
+        this._stampSphereToBuf(wCanvas, loW, cxOffW, cyOff);
         for (let i = 0, d = 0; i < loW * SRC_H; i++, d += 2) {
           const px = wCanvas[i];
           outFb[d] = px;
@@ -1600,10 +1616,23 @@ export class Part11Morph {
       return;
     }
 
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevSpherePos) ? alpha : 0;
+    const cxOff43 = a > 0
+      ? Math.round(this.prevSphereCxOff + (this.lastSphereCxOff - this.prevSphereCxOff) * a)
+      : this.lastSphereCxOff;
+    const cyOff43 = a > 0
+      ? Math.round(this.prevSphereCyOff + (this.lastSphereCyOff - this.prevSphereCyOff) * a)
+      : this.lastSphereCyOff;
+
     if (width === SRC_W && height === SRC_H) {
-      outFb.set(canvas);
+      outFb.set(this.bg11bCache);
+      this._stampSphereToBuf(outFb, SRC_W, cxOff43, cyOff43);
       return;
     }
+
+    canvas.set(this.bg11bCache);
+    this._stampSphereToBuf(canvas, SRC_W, cxOff43, cyOff43);
+
     if (width === 640 && height === SRC_H) {
       for (let y = 0; y < SRC_H; y++) {
         const srcBase = y * SRC_W;

@@ -313,9 +313,9 @@ export class DemoEngine {
    * effects with native widescreen math (e.g. Part 2 Voxel Landscape) draw edge-to-edge,
    * while fixed 4:3 artwork renders centered with crisp black pillarboxes (zero stretching).
    */
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
     if (this.prevStage === ActiveStage.PART2_VOXEL) {
-      this.part2.renderVoxel(outFb, width, height);
+      this.part2.renderVoxel(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART3_TITLE) {
@@ -323,11 +323,11 @@ export class DemoEngine {
       return;
     }
     if (this.prevStage === ActiveStage.PART4_SPHERE) {
-      this.part4.render(outFb, width, height);
+      this.part4.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART5_GOURAUD) {
-      this.part5.render(outFb, width, height);
+      this.part5.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART6_CRACK) {
@@ -335,15 +335,15 @@ export class DemoEngine {
       return;
     }
     if (this.prevStage === ActiveStage.PART7_BEAMS) {
-      this.part7.render(outFb, width, height);
+      this.part7.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART8_VOID) {
-      this.part8.render(outFb, width, height);
+      this.part8.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART9_WARPER) {
-      this.part9.render(outFb, width, height);
+      this.part9.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART10_FLASH) {
@@ -351,19 +351,19 @@ export class DemoEngine {
       return;
     }
     if (this.prevStage === ActiveStage.PART11_MORPH) {
-      this.part11.render(outFb, width, height);
+      this.part11.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART12_PLASMA) {
-      this.part12.render(outFb, width, height);
+      this.part12.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART13_SCROLLER) {
-      this.part13.render(outFb, width, height);
+      this.part13.render(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART14_FLY) {
-      this.part14.renderFly(outFb, width, height);
+      this.part14.renderFly(outFb, width, height, alpha);
       return;
     }
     if (this.prevStage === ActiveStage.PART14_END) {
@@ -371,7 +371,7 @@ export class DemoEngine {
       return;
     }
     if (width === 640 || width === 320) {
-      this._renderStage(outFb, width, height);
+      this._renderStage(outFb, width, height, alpha);
       return;
     }
 
@@ -383,7 +383,7 @@ export class DemoEngine {
       this._fb43 = new Uint32Array(need);
     }
     const coreFb = this._fb43;
-    this._renderStage(coreFb, coreW, height);
+    this._renderStage(coreFb, coreW, height, alpha);
 
     const padX = (width - coreW) >> 1;
     const rightStart = padX + coreW;
@@ -396,23 +396,23 @@ export class DemoEngine {
     }
   }
 
-  _renderStage(outFb, width, height) {
+  _renderStage(outFb, width, height, alpha = 0) {
     switch (this.prevStage) {
       case ActiveStage.PART1_INTRO: this.part1.render(outFb, width, height); break;
       case ActiveStage.PART2_GLITCH: this.part2.renderGlitch(this.part1, outFb, width, height); break;
-      case ActiveStage.PART2_VOXEL: this.part2.renderVoxel(outFb, width, height); break;
+      case ActiveStage.PART2_VOXEL: this.part2.renderVoxel(outFb, width, height, alpha); break;
       case ActiveStage.PART3_TITLE: this.part3.render(outFb, width, height); break;
-      case ActiveStage.PART4_SPHERE: this.part4.render(outFb, width, height); break;
-      case ActiveStage.PART5_GOURAUD: this.part5.render(outFb, width, height); break;
+      case ActiveStage.PART4_SPHERE: this.part4.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART5_GOURAUD: this.part5.render(outFb, width, height, alpha); break;
       case ActiveStage.PART6_CRACK: this.part6.render(outFb, width, height); break;
-      case ActiveStage.PART7_BEAMS: this.part7.render(outFb, width, height); break;
-      case ActiveStage.PART8_VOID: this.part8.render(outFb, width, height); break;
-      case ActiveStage.PART9_WARPER: this.part9.render(outFb, width, height); break;
+      case ActiveStage.PART7_BEAMS: this.part7.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART8_VOID: this.part8.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART9_WARPER: this.part9.render(outFb, width, height, alpha); break;
       case ActiveStage.PART10_FLASH: this.part10.render(outFb, width, height); break;
-      case ActiveStage.PART11_MORPH: this.part11.render(outFb, width, height); break;
-      case ActiveStage.PART12_PLASMA: this.part12.render(outFb, width, height); break;
-      case ActiveStage.PART13_SCROLLER: this.part13.render(outFb, width, height); break;
-      case ActiveStage.PART14_FLY: this.part14.renderFly(outFb, width, height); break;
+      case ActiveStage.PART11_MORPH: this.part11.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART12_PLASMA: this.part12.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART13_SCROLLER: this.part13.render(outFb, width, height, alpha); break;
+      case ActiveStage.PART14_FLY: this.part14.renderFly(outFb, width, height, alpha); break;
       case ActiveStage.PART14_END: this.part14.render(outFb, width, height); break;
     }
   }
@@ -457,10 +457,58 @@ export class DemoEngine {
     this.part14.setEasterEggYear(year);
   }
 
+  /** Returns true when the current stage has continuous 60/120 Hz sub-VBL motion. */
+  isInterpolatedStage() {
+    switch (this.prevStage) {
+      case ActiveStage.PART2_VOXEL:
+        return this.part2.hasPrevVoxel && !this.part2.flashWhite;
+      case ActiveStage.PART4_SPHERE:
+        return this.part4.hasPrevSphere;
+      case ActiveStage.PART5_GOURAUD:
+        return this.part5.hasPrevGouraud;
+      case ActiveStage.PART7_BEAMS:
+        return this.part7.hasPrevBeams;
+      case ActiveStage.PART8_VOID:
+        return !this.part8.inPhaseB && this.part8.hasPrevVoid;
+      case ActiveStage.PART9_WARPER:
+        return !this.part9.suppressSprite && this.part9.displayOn &&
+          this.part9.sprVisible && this.part9.prevSprVisible &&
+          this.part9.sprHx !== this.part9.prevSprHx;
+      case ActiveStage.PART11_MORPH:
+        return this.part11.isSpherePhase && this.part11.hasPrevSpherePos;
+      case ActiveStage.PART12_PLASMA:
+        return !this.part12.done && !this.part12.suppressSprite;
+      case ActiveStage.PART13_SCROLLER:
+        return this.part13.vbl > 4;
+      case ActiveStage.PART14_FLY:
+        return this.part14.hasPrevFly && this.part14.prevProjZ !== this.part14.curProjZ;
+      default:
+        return false;
+    }
+  }
+
+  /** Returns true when the current stage needs HIRES (`640+` wide) playfield resolution. */
+  isHiresStage() {
+    switch (this.prevStage) {
+      case ActiveStage.PART1_INTRO:
+      case ActiveStage.PART2_VOXEL:
+      case ActiveStage.PART8_VOID:
+      case ActiveStage.PART10_FLASH:
+      case ActiveStage.PART14_END:
+        return true;
+      case ActiveStage.PART9_WARPER:
+      case ActiveStage.PART12_PLASMA:
+        // LoRes playfield + HIRES GPU hardware sprite when `hwSpriteActive` is engaged!
+        return !this.part9.suppressSprite;
+      default:
+        return false;
+    }
+  }
+
   /** Returns active HIRES hardware sprite (`"MOTION BLUR"` / `"PLASMA ZOOM"`) for GPU overlay. */
-  getHardwareSprite() {
-    if (this.prevStage === ActiveStage.PART9_WARPER) return this.part9.getHardwareSprite();
-    if (this.prevStage === ActiveStage.PART12_PLASMA) return this.part12.getHardwareSprite();
+  getHardwareSprite(alpha = 0) {
+    if (this.prevStage === ActiveStage.PART9_WARPER) return this.part9.getHardwareSprite(alpha);
+    if (this.prevStage === ActiveStage.PART12_PLASMA) return this.part12.getHardwareSprite(alpha);
     return null;
   }
 }

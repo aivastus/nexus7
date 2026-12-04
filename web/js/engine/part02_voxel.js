@@ -136,6 +136,10 @@ export class Part02Voxel {
     this.camY = 0x01000000;
     this.dirX = 0;
     this.dirY = 0;
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
+    this.prevYawAcc = 0;
+    this.hasPrevVoxel = false;
     this.voxelVbl = 0;
     this.glitchVbl = 0;
     this.flashWhite = false;
@@ -238,10 +242,25 @@ export class Part02Voxel {
     const s2 = this.sin4k[(this.ang2 >>> 2) & 0x0FFF];
     const s3 = this.sin4k[(this.ang3 >>> 2) & 0x0FFF];
 
+    const oldCamX = this.camX;
+    const oldCamY = this.camY;
+    const oldYawAcc = this.yawAcc;
+
     this.camX = ((s0 << 7) + 0x01000000) | 0;
     this.camY = ((s1 << 7) + 0x01000000) | 0;
     this.yawAcc3 = (this.yawAcc3 + (((s2 + s3) | 0) >> 8)) | 0;
     this.yawAcc = divTrunc(this.yawAcc3, 3);
+
+    if (!this.hasPrevVoxel) {
+      this.prevCamX = this.camX;
+      this.prevCamY = this.camY;
+      this.prevYawAcc = this.yawAcc;
+      this.hasPrevVoxel = true;
+    } else {
+      this.prevCamX = oldCamX;
+      this.prevCamY = oldCamY;
+      this.prevYawAcc = oldYawAcc;
+    }
 
     const yawIdx = (this.yawAcc >>> 2) & 0x0FFF;
     this.dirX = this.sin4k[yawIdx];
@@ -516,7 +535,23 @@ export class Part02Voxel {
   }
 
   /** Renders the active 640×256 PAL crop (`x = 64..703`) or 16:9 `848×256` (`424×256`) + logo. */
-  renderVoxel(outFb, width, height) {
+  renderVoxel(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevVoxel && !this.flashWhite) ? alpha : 0;
+    const origCamX = this.camX;
+    const origCamY = this.camY;
+    const origDirX = this.dirX;
+    const origDirY = this.dirY;
+    if (a > 0) {
+      const interpYaw = (this.prevYawAcc + Math.round((this.yawAcc - this.prevYawAcc) * a)) | 0;
+      const yawIdx = (interpYaw >>> 2) & 0x0FFF;
+      this.camX = (this.prevCamX + Math.round((this.camX - this.prevCamX) * a)) | 0;
+      this.camY = (this.prevCamY + Math.round((this.camY - this.prevCamY) * a)) | 0;
+      this.dirX = this.sin4k[yawIdx];
+      this.dirY = this.sin4k[yawIdx + 1024];
+      this.voxelDirty = true;
+      this.wideDirty = true;
+    }
+
     const skyCol = this.livePal[31];
     const voxelCol = this.livePal[0];
     const pal = this.livePal;
@@ -531,6 +566,11 @@ export class Part02Voxel {
         this.wideDirty = false;
         this._buildWideRayFan(wCols);
         this._raycastWidePlane(wCols);
+      }
+      if (a > 0) {
+        this.camX = origCamX; this.camY = origCamY;
+        this.dirX = origDirX; this.dirY = origDirY;
+        this.voxelDirty = true; this.wideDirty = true;
       }
       const plane = this.widePlane;
       const logoXByte = wCols - LOGO_W_BYTES;
@@ -615,6 +655,11 @@ export class Part02Voxel {
       this.voxelDirty = false;
       this._buildRayFan();
       this._raycastVoxelPlane();
+    }
+    if (a > 0) {
+      this.camX = origCamX; this.camY = origCamY;
+      this.dirX = origDirX; this.dirY = origDirY;
+      this.voxelDirty = true; this.wideDirty = true;
     }
     const plane = this.voxelPlane;
 

@@ -331,6 +331,12 @@ export class Part08Void {
     this.palIdx = 0;
     this.dropSwapped = false;
     this.clusterY0 = 49;
+    this.prevAngX = 0;
+    this.prevAngY = 0;
+    this.prevAngZ = 0;
+    this.prevClusterY0 = 49;
+    this.hasPrevVoid = false;
+    this.walkInterpActive = false;
     this.inPhaseB = false;
     this.pbRevealedLines = 0;
     this.pbHidden = false;
@@ -463,6 +469,11 @@ export class Part08Void {
       return;
     }
 
+    const oldAngX = this.angX;
+    const oldAngY = this.angY;
+    const oldAngZ = this.angZ;
+    const oldClusterY0 = this.clusterY0;
+
     this.vbl++;
     this.angX = (this.angX + 0x13) & 0xFFFF;
     this.angY = (this.angY + 0x48) & 0xFFFF;
@@ -477,6 +488,19 @@ export class Part08Void {
     const yStartHw = Math.min(0x12C, 0x5D + drop);
     this.clusterY0 = yStartHw - 0x2C;
 
+    if (!this.hasPrevVoid || this.vbl === 1 || this.clusterY0 < oldClusterY0) {
+      this.prevAngX = this.angX;
+      this.prevAngY = this.angY;
+      this.prevAngZ = this.angZ;
+      this.prevClusterY0 = this.clusterY0;
+      this.hasPrevVoid = true;
+    } else {
+      this.prevAngX = oldAngX;
+      this.prevAngY = oldAngY;
+      this.prevAngZ = oldAngZ;
+      this.prevClusterY0 = oldClusterY0;
+    }
+
     if (yStartHw === 0x12C && !this.dropSwapped) {
       this.activeDots = 0;
       this.palIdx = (this.palIdx + 1) & 3;
@@ -489,14 +513,19 @@ export class Part08Void {
       this.activeDots = Math.min(MAX_ACTIVE_DOTS, this.activeDots + 100);
     }
 
+    this.walkInterpActive = false;
+    this._projectWalk(this.angX, this.angY, this.angZ);
+  }
+
+  _projectWalk(angX, angY, angZ) {
     const density = this.density;
     density.fill(0);
 
     // Exact zero-multiply trig-identity 3D projection (`08_part @ 0x03fe..0x04ec`)
     const mask = SIN4K_LEN - 1;
-    const ax = (this.angX >>> 2) & mask;
-    const ay = (this.angY >>> 2) & mask;
-    const az = (this.angZ >>> 2) & mask;
+    const ax = (angX >>> 2) & mask;
+    const ay = (angY >>> 2) & mask;
+    const az = (angZ >>> 2) & mask;
 
     const a3 = (ax - ay) & mask;
     const a4 = (ax + az) & mask;
@@ -619,10 +648,26 @@ export class Part08Void {
     }
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
     if (this.inPhaseB) {
       this._renderPhaseB(outFb, width, height);
       return;
+    }
+
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevVoid) ? alpha : 0;
+    if (a > 0) {
+      const dax = ((this.angX - this.prevAngX) << 16) >> 16;
+      const day = ((this.angY - this.prevAngY) << 16) >> 16;
+      const daz = ((this.angZ - this.prevAngZ) << 16) >> 16;
+      this._projectWalk(
+        (this.prevAngX + Math.round(dax * a)) & 0xFFFF,
+        (this.prevAngY + Math.round(day * a)) & 0xFFFF,
+        (this.prevAngZ + Math.round(daz * a)) & 0xFFFF
+      );
+      this.walkInterpActive = true;
+    } else if (this.walkInterpActive) {
+      this.walkInterpActive = false;
+      this._projectWalk(this.angX, this.angY, this.angZ);
     }
 
     const fadeStep = this.vbl < 16 ? this.vbl : 16;
@@ -630,9 +675,14 @@ export class Part08Void {
     const bgLive = this.bgLive;
     for (let i = 0; i < 4; i++) bgLive[i] = fadeFromWhiteAbgr(this.bgPal[i], fadeStep);
 
-    const slideRem = this.vbl < 350 ? 350 - this.vbl : 0;
-    const capXSlide = Math.min(344, (slideRem * slideRem) >>> 4);
-    const clY0 = this.clusterY0;
+    const vblF = a > 0 && this.vbl > 0 ? (this.vbl - 1 + a) : this.vbl;
+    const slideRem = vblF < 350 ? Math.max(0, 350 - vblF) : 0;
+    const capXSlide = a > 0
+      ? Math.min(344, Math.round((slideRem * slideRem) / 16))
+      : Math.min(344, (slideRem * slideRem) >>> 4);
+    const clY0 = a > 0
+      ? Math.round(this.prevClusterY0 + (this.clusterY0 - this.prevClusterY0) * a)
+      : this.clusterY0;
     const capRaw = this.capRaw;
     const density = this.density;
 

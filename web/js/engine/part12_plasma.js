@@ -114,6 +114,14 @@ function spriteXPos(vbl) {
   return hx;
 }
 
+function spriteXPosInterp(vbl, alpha) {
+  const cur = spriteXPos(vbl);
+  if (cur === null || !(alpha > 0 && alpha < 1) || vbl <= 0) return cur;
+  const prev = spriteXPos(vbl - 1);
+  if (prev === null || prev === cur) return cur;
+  return Math.round(prev + (cur - prev) * alpha);
+}
+
 export class Part12Plasma {
   /** @param {Record<string, Uint8Array>} assets */
   constructor(assets) {
@@ -492,7 +500,7 @@ export class Part12Plasma {
     this.stepPlasmaGrid();
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
     if (this.done) {
       outFb.fill(BLACK_ABGR, 0, width * height);
       return;
@@ -526,7 +534,7 @@ export class Part12Plasma {
         wRowOrder[i] = 85 - wBot[42 - i];
         wRowOrder[43 + i] = wBot[i];
       }
-      const sprXOpt = this.suppressSprite ? null : spriteXPos(this.vbl);
+      const sprXOpt = this.suppressSprite ? null : spriteXPosInterp(this.vbl, alpha);
       const hasSpr = sprXOpt !== null;
       const sprX = hasSpr ? sprXOpt : 0;
       const sprRaw = this.sprRaw;
@@ -606,7 +614,7 @@ export class Part12Plasma {
       rowOrder[43 + i] = botRows[i];
     }
 
-    const sprXOpt = this.suppressSprite ? null : spriteXPos(this.vbl);
+    const sprXOpt = this.suppressSprite ? null : spriteXPosInterp(this.vbl, alpha);
     const hasSpr = sprXOpt !== null;
     const sprX = hasSpr ? sprXOpt : 0;
     const sprRaw = this.sprRaw;
@@ -696,9 +704,9 @@ export class Part12Plasma {
   }
 
   /** Returns active HIRES 128×32 hardware sprite descriptor for GPU overlay compositing. */
-  getHardwareSprite() {
+  getHardwareSprite(alpha = 0) {
     if (this.done) return null;
-    const hx = spriteXPos(this.vbl);
+    const hx = spriteXPosInterp(this.vbl, alpha);
     if (hx === null || hx >= 640 || hx + 128 <= 0) return null;
     return {
       pixels: this.sprRaw,

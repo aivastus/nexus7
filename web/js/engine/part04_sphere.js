@@ -130,9 +130,23 @@ export class Part04Sphere {
     this.axisX = initAx[0];
     this.axisY = initAx[1];
     this.axisZ = initAx[2];
+    this.prevDispX = this.dispX;
+    this.prevWideDispX = this.wideDispX;
+    this.prevDispY = this.dispY;
+    this.prevAxisX = this.axisX;
+    this.prevAxisY = this.axisY;
+    this.prevAxisZ = this.axisZ;
+    this.hasPrevSphere = false;
   }
 
   stepVbl() {
+    const oldDispX = this.dispX;
+    const oldWideDispX = this.wideDispX;
+    const oldDispY = this.dispY;
+    const oldAxisX = this.axisX;
+    const oldAxisY = this.axisY;
+    const oldAxisZ = this.axisZ;
+
     // 1. Background 50-VBL fade-in (`0246..0318`)
     if (this.fadeVbl <= 50) {
       this._updateBgFade();
@@ -147,6 +161,23 @@ export class Part04Sphere {
     this.axisX = this.axisRing[rdIdx][0];
     this.axisY = this.axisRing[rdIdx][1];
     this.axisZ = this.axisRing[rdIdx][2];
+
+    if (!this.hasPrevSphere) {
+      this.prevDispX = this.dispX;
+      this.prevWideDispX = this.wideDispX;
+      this.prevDispY = this.dispY;
+      this.prevAxisX = this.axisX;
+      this.prevAxisY = this.axisY;
+      this.prevAxisZ = this.axisZ;
+      this.hasPrevSphere = true;
+    } else {
+      this.prevDispX = oldDispX;
+      this.prevWideDispX = oldWideDispX;
+      this.prevDispY = oldDispY;
+      this.prevAxisX = oldAxisX;
+      this.prevAxisY = oldAxisY;
+      this.prevAxisZ = oldAxisZ;
+    }
 
     // 3. Exact `0x072e..0x073e` x_raw shift register (`$06e6 -> $06ea -> $06ec`)
     this.xD2 = this.xD1;
@@ -229,7 +260,13 @@ export class Part04Sphere {
     return [ax, ay, az];
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevSphere) ? alpha : 0;
+    const curDispY = a > 0 ? Math.round(this.prevDispY + (this.dispY - this.prevDispY) * a) : this.dispY;
+    const curAxisX = a > 0 ? Math.round(this.prevAxisX + (this.axisX - this.prevAxisX) * a) : this.axisX;
+    const curAxisY = a > 0 ? Math.round(this.prevAxisY + (this.axisY - this.prevAxisY) * a) : this.axisY;
+    const curAxisZ = a > 0 ? Math.round(this.prevAxisZ + (this.axisZ - this.prevAxisZ) * a) : this.axisZ;
+
     // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes):
     // Full loW×256 nebula backdrop + golden hollow sphere bouncing off both edges!
     const wt = resolveWideTarget(width, height, this.wideLoW);
@@ -247,11 +284,13 @@ export class Part04Sphere {
         wCanvas[i] = bgPal[wBg[i]];
       }
 
-      const leftX = this.wideDispX;
-      const topY = this.dispY - 100;
-      const ax = this.axisX;
-      const ay = this.axisY;
-      const az = this.axisZ;
+      const leftX = a > 0
+        ? Math.round(this.prevWideDispX + (this.wideDispX - this.prevWideDispX) * a)
+        : this.wideDispX;
+      const topY = curDispY - 100;
+      const ax = curAxisX;
+      const ay = curAxisY;
+      const az = curAxisZ;
       const dzLut = this.dzLut;
       const shadeArr = this.sphereShade;
       const frontPal = this.frontPal;
@@ -305,11 +344,11 @@ export class Part04Sphere {
       canvas[i] = bgPal[bgPx[i]];
     }
 
-    const leftX = this.dispX - 0x02E3;
-    const topY = this.dispY - 100;
-    const ax = this.axisX;
-    const ay = this.axisY;
-    const az = this.axisZ;
+    const leftX = (a > 0 ? Math.round(this.prevDispX + (this.dispX - this.prevDispX) * a) : this.dispX) - 0x02E3;
+    const topY = curDispY - 100;
+    const ax = curAxisX;
+    const ay = curAxisY;
+    const az = curAxisZ;
     const dzLut = this.dzLut;
     const shadeArr = this.sphereShade;
     const frontPal = this.frontPal;

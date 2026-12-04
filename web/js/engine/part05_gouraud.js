@@ -155,6 +155,14 @@ export class Part05Gouraud {
     this.objCx = 30;
     this.objCy = -128;
     this.useMesh2 = false;
+    this.hasPrevGouraud = false;
+    this.prevAng0 = 0;
+    this.prevAng1 = 0;
+    this.prevLightX = 0;
+    this.prevLightY = 0;
+    this.prevObjCx = 30;
+    this.prevObjCy = -128;
+    this.prevUseMesh2 = false;
     this.pulseTimer = 150;
     this.pulseIdx = PULSE_CURVE.length - 1;
     this.prng[0] = 0x1029;
@@ -179,6 +187,14 @@ export class Part05Gouraud {
   }
 
   stepVbl() {
+    const oldAng0 = this.ang0;
+    const oldAng1 = this.ang1;
+    const oldLightX = this.lightX;
+    const oldLightY = this.lightY;
+    const oldObjCx = this.objCx;
+    const oldObjCy = this.objCy;
+    const oldUseMesh2 = this.useMesh2;
+
     // 1. Exact split 50Hz VBL (+12/+6) + main-loop (+9/+15) rotation cadence
     this.ang0 = (this.ang0 + 12) & 0xFFFF;
     this.ang1 = (this.ang1 + 6) & 0xFFFF;
@@ -202,6 +218,25 @@ export class Part05Gouraud {
     const pSeg = POS_SPLINE[pSegIdx];
     this.objCx = (evalHermite1D(pSeg[0][0], pSeg[1][0], pSeg[2][0], pSeg[3][0], pStep) - 130) + 160;
     this.objCy = (evalHermite1D(pSeg[0][1], pSeg[1][1], pSeg[2][1], pSeg[3][1], pStep) - 256) + 128;
+
+    if (!this.hasPrevGouraud || this.useMesh2 !== oldUseMesh2) {
+      this.prevAng0 = this.ang0;
+      this.prevAng1 = this.ang1;
+      this.prevLightX = this.lightX;
+      this.prevLightY = this.lightY;
+      this.prevObjCx = this.objCx;
+      this.prevObjCy = this.objCy;
+      this.prevUseMesh2 = this.useMesh2;
+      this.hasPrevGouraud = true;
+    } else {
+      this.prevAng0 = oldAng0;
+      this.prevAng1 = oldAng1;
+      this.prevLightX = oldLightX;
+      this.prevLightY = oldLightY;
+      this.prevObjCx = oldObjCx;
+      this.prevObjCy = oldObjCy;
+      this.prevUseMesh2 = oldUseMesh2;
+    }
 
     // 4. Periodic negative-luminance pulse strobe (`5f3c..5f5c` + `5cb0`)
     if (this.pulseTimer > 0) {
@@ -235,7 +270,8 @@ export class Part05Gouraud {
     }
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevGouraud) ? alpha : 0;
     const pal = this.livePal;
     const curT = PULSE_CURVE[this.pulseIdx];
     const wt = resolveWideTarget(width, height, this.wideLoW);
@@ -284,12 +320,20 @@ export class Part05Gouraud {
     const nVerts = this.useMesh2 ? 233 : 120;
     const nFaces = this.useMesh2 ? 463 : 240;
 
-    const a0Idx = (this.ang0 & 0xFFE) >>> 1;
-    const a1Idx = (this.ang1 & 0xFFE) >>> 1;
+    const iAng0 = a > 0
+      ? (this.prevAng0 + Math.round((((this.ang0 - this.prevAng0) << 16) >> 16) * a)) & 0xFFFF
+      : this.ang0;
+    const iAng1 = a > 0
+      ? (this.prevAng1 + Math.round((((this.ang1 - this.prevAng1) << 16) >> 16) * a)) & 0xFFFF
+      : this.ang1;
+    const a0Idx = (iAng0 & 0xFFE) >>> 1;
+    const a1Idx = (iAng1 & 0xFFE) >>> 1;
     const s0 = sinQ8(a0Idx), c0 = cosQ8(a0Idx);
     const s1 = sinQ8(a1Idx), c1 = cosQ8(a1Idx);
-    const lx = this.lightX, ly = this.lightY;
-    const cx = this.objCx + cxOff, cy = this.objCy;
+    const lx = a > 0 ? Math.round(this.prevLightX + (this.lightX - this.prevLightX) * a) : this.lightX;
+    const ly = a > 0 ? Math.round(this.prevLightY + (this.lightY - this.prevLightY) * a) : this.lightY;
+    const cx = (a > 0 ? Math.round(this.prevObjCx + (this.objCx - this.prevObjCx) * a) : this.objCx) + cxOff;
+    const cy = a > 0 ? Math.round(this.prevObjCy + (this.objCy - this.prevObjCy) * a) : this.objCy;
 
     const pSx = this.projSx, pSy = this.projSy, pZ = this.projZ, pSh = this.projShade;
 

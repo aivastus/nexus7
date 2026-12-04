@@ -487,12 +487,16 @@ export class Part13Scroller {
     this.wideDirty = true;
   }
 
-  _rebuildWideFrame() {
+  _rebuildWideFrame(alpha = 0) {
     this.wideDirty = false;
     const loW = this.wBufLoW;
     const frameH = this.wFrameH;
     const fxOff = this.wFxOff;
     const fyOff = this.wFyOff;
+    const back = (alpha > 0 && alpha < 1 && this.vbl > 4) ? (1 - alpha) : 0;
+    const ox = back > 0 ? Math.round(this.velX * back) : 0;
+    const oy = back > 0 ? Math.round(this.velY * back) : 0;
+    const oz = back > 0 ? Math.round(this.velZ * back) : 0;
     const mask = this.wideMask;
     mask.fill(0);
     const sx = this.sxScratch;
@@ -505,13 +509,13 @@ export class Part13Scroller {
         if (c.count < 3) continue;
         let ok = true;
         for (let pi = 0; pi < c.count; pi++) {
-          const denom = (c.z[pi] >> 8) + 128;
+          const denom = ((c.z[pi] - oz) >> 8) + 128;
           if (denom <= 1) {
             ok = false;
             break;
           }
-          sx[pi] = divTrunc(c.x[pi], denom) + 176 + fxOff;
-          sy[pi] = divTrunc(c.y[pi], denom) + 48 + fyOff;
+          sx[pi] = divTrunc(c.x[pi] - ox, denom) + 176 + fxOff;
+          sy[pi] = divTrunc(c.y[pi] - oy, denom) + 48 + fyOff;
         }
         if (ok) {
           this.drawFilledPolyW(mask, loW, frameH, sx, sy, c.count);
@@ -546,9 +550,13 @@ export class Part13Scroller {
     }
   }
 
-  _rebuildFrame() {
+  _rebuildFrame(alpha = 0) {
     this.dirty = false;
     // 3. Project & XOR-fill all active 3D contours onto 352×96 bitplane 5
+    const back = (alpha > 0 && alpha < 1 && this.vbl > 4) ? (1 - alpha) : 0;
+    const ox = back > 0 ? Math.round(this.velX * back) : 0;
+    const oy = back > 0 ? Math.round(this.velY * back) : 0;
+    const oz = back > 0 ? Math.round(this.velZ * back) : 0;
     this.mask.fill(0);
     const sx = this.sxScratch;
     const sy = this.syScratch;
@@ -560,13 +568,13 @@ export class Part13Scroller {
         if (c.count < 3) continue;
         let ok = true;
         for (let pi = 0; pi < c.count; pi++) {
-          const denom = (c.z[pi] >> 8) + 128;
+          const denom = ((c.z[pi] - oz) >> 8) + 128;
           if (denom <= 1) {
             ok = false;
             break;
           }
-          sx[pi] = divTrunc(c.x[pi], denom) + 176;
-          sy[pi] = divTrunc(c.y[pi], denom) + 48;
+          sx[pi] = divTrunc(c.x[pi] - ox, denom) + 176;
+          sy[pi] = divTrunc(c.y[pi] - oy, denom) + 48;
         }
         if (ok) {
           this.drawFilledPoly(sx, sy, c.count);
@@ -599,7 +607,8 @@ export class Part13Scroller {
     }
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.vbl > 4) ? alpha : 0;
     // Native arbitrary-aspect widescreen 3D extruded chrome scroller
     const wt = resolveWideTarget(width, height, this.wideLoW);
     if (wt) {
@@ -607,7 +616,10 @@ export class Part13Scroller {
       this.wideEnabled = true;
       this.wideLoW = loW;
       this._ensureWideBuffers(loW);
-      if (this.wideDirty) this._rebuildWideFrame();
+      if (this.wideDirty || a > 0) {
+        this._rebuildWideFrame(a);
+        if (a > 0) this.wideDirty = true;
+      }
       const pal = this.pal;
       const wFb = this.wideFb;
       const frameH = this.wFrameH;
@@ -654,7 +666,10 @@ export class Part13Scroller {
       return;
     }
 
-    if (this.dirty) this._rebuildFrame();
+    if (this.dirty || a > 0) {
+      this._rebuildFrame(a);
+      if (a > 0) this.dirty = true;
+    }
     const pal = this.pal;
     const fb96 = this.fb96;
     const lastRow = (FRAME_H - 1) * FRAME_W;

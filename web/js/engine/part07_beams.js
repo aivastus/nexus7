@@ -111,6 +111,15 @@ export class Part07Beams {
     const wPad = this.wideLoW > SRC_W ? ((this.wideLoW - SRC_W) >>> 1) : 52;
     this.wideSphCx = INIT_CX + wPad;
     this.drawWideCx = INIT_CX + wPad;
+    this.prevAngX = 0;
+    this.prevAngY = 0;
+    this.prevAngZ = 0;
+    this.prevDrawCx = INIT_CX;
+    this.prevDrawWideCx = this.drawWideCx;
+    this.prevDrawCy = INIT_CY;
+    this.prevDrawScale = INIT_SCALE;
+    this.hasPrevBeams = false;
+    this.rotInterpDirty = false;
     this.beamDelta.fill(0);
     this.portalMask.fill(0);
     this.canvas.fill(packAbgr(255, 255, 255));
@@ -119,6 +128,14 @@ export class Part07Beams {
   }
 
   stepVbl() {
+    const oldDrawCx = this.drawCx;
+    const oldDrawWideCx = this.drawWideCx;
+    const oldDrawCy = this.drawCy;
+    const oldDrawScale = this.drawScale;
+    const oldAngX = this.angX;
+    const oldAngY = this.angY;
+    const oldAngZ = this.angZ;
+
     this.drawCx = this.sphCx;
     this.drawWideCx = this.wideSphCx;
     this.drawCy = this.sphCy;
@@ -131,6 +148,26 @@ export class Part07Beams {
     this.angZ = (this.angZ + vel[2]) & 0xFFFF;
     this.phaseTick = (this.phaseTick + 1) % (0xE1 * 4);
 
+    if (!this.hasPrevBeams) {
+      this.prevDrawCx = this.drawCx;
+      this.prevDrawWideCx = this.drawWideCx;
+      this.prevDrawCy = this.drawCy;
+      this.prevDrawScale = this.drawScale;
+      this.prevAngX = this.angX;
+      this.prevAngY = this.angY;
+      this.prevAngZ = this.angZ;
+      this.hasPrevBeams = true;
+    } else {
+      this.prevDrawCx = oldDrawCx;
+      this.prevDrawWideCx = oldDrawWideCx;
+      this.prevDrawCy = oldDrawCy;
+      this.prevDrawScale = oldDrawScale;
+      this.prevAngX = oldAngX;
+      this.prevAngY = oldAngY;
+      this.prevAngZ = oldAngZ;
+    }
+
+    this.rotInterpDirty = false;
     this._updateRotation();
     this._updatePalette();
 
@@ -156,10 +193,10 @@ export class Part07Beams {
     this.vblTick = (this.vblTick + 1) >>> 0;
   }
 
-  _updateRotation() {
-    const a = (this.angX & 0xFFE) >>> 1;
-    const b = (this.angY & 0xFFE) >>> 1;
-    const c = (this.angZ & 0xFFE) >>> 1;
+  _updateRotation(angX = this.angX, angY = this.angY, angZ = this.angZ) {
+    const a = (angX & 0xFFE) >>> 1;
+    const b = (angY & 0xFFE) >>> 1;
+    const c = (angZ & 0xFFE) >>> 1;
 
     const a3 = a - b, a4 = a + c, a5 = a - c;
     const d0 = a + b, d1 = b - c, d2 = b + c;
@@ -221,11 +258,40 @@ export class Part07Beams {
     this.wingPal4[3] = live[6];
   }
 
-  render(outFb, width, height) {
+  render(outFb, width, height, alpha = 0) {
+    const a = (alpha > 0 && alpha < 1 && this.hasPrevBeams) ? alpha : 0;
+    const origDrawCx = this.drawCx;
+    const origDrawWideCx = this.drawWideCx;
+    const origDrawCy = this.drawCy;
+    const origDrawScale = this.drawScale;
+
+    if (a > 0) {
+      const dax = ((this.angX - this.prevAngX) << 16) >> 16;
+      const day = ((this.angY - this.prevAngY) << 16) >> 16;
+      const daz = ((this.angZ - this.prevAngZ) << 16) >> 16;
+      this._updateRotation(
+        (this.prevAngX + Math.round(dax * a)) & 0xFFFF,
+        (this.prevAngY + Math.round(day * a)) & 0xFFFF,
+        (this.prevAngZ + Math.round(daz * a)) & 0xFFFF
+      );
+      this.drawCx = Math.round(this.prevDrawCx + (this.drawCx - this.prevDrawCx) * a);
+      this.drawWideCx = Math.round(this.prevDrawWideCx + (this.drawWideCx - this.prevDrawWideCx) * a);
+      this.drawCy = Math.round(this.prevDrawCy + (this.drawCy - this.prevDrawCy) * a);
+      this.drawScale = Math.round(this.prevDrawScale + (this.drawScale - this.prevDrawScale) * a);
+      this.rotInterpDirty = true;
+    } else if (this.rotInterpDirty) {
+      this.rotInterpDirty = false;
+      this._updateRotation();
+    }
+
     // Native arbitrary-aspect widescreen (`loW * 2 × 256` HIRES / `loW × 256` LoRes):
     const wt = resolveWideTarget(width, height, this.wideLoW);
     if (wt) {
       this._renderWide(outFb, width, wt.loW, wt.hires);
+      if (a > 0) {
+        this.drawCx = origDrawCx; this.drawWideCx = origDrawWideCx;
+        this.drawCy = origDrawCy; this.drawScale = origDrawScale;
+      }
       return;
     }
 
@@ -412,13 +478,23 @@ export class Part07Beams {
       beamDelta[dRow + SRC_W] = 0;
     }
 
-    if (direct320) return;
+    if (direct320) {
+      if (a > 0) {
+        this.drawCx = origDrawCx; this.drawWideCx = origDrawWideCx;
+        this.drawCy = origDrawCy; this.drawScale = origDrawScale;
+      }
+      return;
+    }
     const canvas = this.canvas;
     if (width === 640 && height === SRC_H) {
       for (let i = 0, d = 0; i < SRC_W * SRC_H; i++, d += 2) {
         const px = canvas[i];
         outFb[d] = px;
         outFb[d + 1] = px;
+      }
+      if (a > 0) {
+        this.drawCx = origDrawCx; this.drawWideCx = origDrawWideCx;
+        this.drawCy = origDrawCy; this.drawScale = origDrawScale;
       }
       return;
     }
@@ -433,6 +509,10 @@ export class Part07Beams {
         outFb[dstBase + dx] = canvas[srcBase + (sxFp >>> 16)];
         sxFp = (sxFp + stepX) >>> 0;
       }
+    }
+    if (a > 0) {
+      this.drawCx = origDrawCx; this.drawWideCx = origDrawWideCx;
+      this.drawCy = origDrawCy; this.drawScale = origDrawScale;
     }
   }
 
@@ -643,33 +723,111 @@ export class Part07Beams {
     const wBgShifted = this.wideBgShifted;
     const pal64 = this.livePal64;
 
-    for (let y = 0; y < SRC_H; y++) {
-      const dy = y - cyB;
-      const rem = sphR2 - dy * dy;
-      const rowBase = y * loW;
-      const dRow = y * dStride;
-      const dstBase = y * width;
-      let bc = 0;
+    if (!hires) {
+      for (let y = 0; y < SRC_H; y++) {
+        const dy = y - cyB;
+        const rem = sphR2 - dy * dy;
+        const rowBase = y * loW;
+        const dRow = y * dStride;
+        let bc = 0;
 
-      const half = rem >= 0 ? Math.floor(Math.sqrt(rem)) : -1;
-      const sx0 = rem >= 0 ? (cxB - half > 0 ? cxB - half : 0) : loW;
-      const sx1 = rem >= 0 ? (cxB + half < loW - 1 ? cxB + half : loW - 1) : -1;
-      for (let wx = 0; wx < loW; wx++) {
-        const d = wDelta[dRow + wx];
-        if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
-        const idx = rowBase + wx;
-        const p = portalMask[idx];
-        if (p !== 0) portalMask[idx] = 0;
-        const sphBit = (wx >= sx0 && wx <= sx1) ? 8 : 0;
-        const c = pal64[wBgShifted[idx] | sphBit | ((bc < 3 ? bc : 3) << 1) | p];
-        if (hires) {
-          const o = dstBase + (wx << 1);
-          outFb[o] = c; outFb[o + 1] = c;
+        if (rem < 0) {
+          for (let wx = 0; wx < loW; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            outFb[idx] = pal64[wBgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
+          }
         } else {
-          outFb[dstBase + wx] = c;
+          const half = Math.floor(Math.sqrt(rem));
+          const sx0 = cxB - half > 0 ? cxB - half : 0;
+          const sx1 = cxB + half < loW - 1 ? cxB + half : loW - 1;
+          for (let wx = 0; wx < sx0; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            outFb[idx] = pal64[wBgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
+          }
+          for (let wx = sx0; wx <= sx1; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            outFb[idx] = pal64[wBgShifted[idx] | 8 | ((bc < 3 ? bc : 3) << 1) | p];
+          }
+          for (let wx = sx1 + 1; wx < loW; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            outFb[idx] = pal64[wBgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
+          }
         }
+        wDelta[dRow + loW] = 0;
       }
-      wDelta[dRow + loW] = 0;
+    } else {
+      for (let y = 0; y < SRC_H; y++) {
+        const dy = y - cyB;
+        const rem = sphR2 - dy * dy;
+        const rowBase = y * loW;
+        const dRow = y * dStride;
+        const dstBase = y * width;
+        let bc = 0;
+
+        if (rem < 0) {
+          for (let wx = 0; wx < loW; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            const c = pal64[wBgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
+            const o = dstBase + (wx << 1);
+            outFb[o] = c; outFb[o + 1] = c;
+          }
+        } else {
+          const half = Math.floor(Math.sqrt(rem));
+          const sx0 = cxB - half > 0 ? cxB - half : 0;
+          const sx1 = cxB + half < loW - 1 ? cxB + half : loW - 1;
+          for (let wx = 0; wx < sx0; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            const c = pal64[wBgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
+            const o = dstBase + (wx << 1);
+            outFb[o] = c; outFb[o + 1] = c;
+          }
+          for (let wx = sx0; wx <= sx1; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            const c = pal64[wBgShifted[idx] | 8 | ((bc < 3 ? bc : 3) << 1) | p];
+            const o = dstBase + (wx << 1);
+            outFb[o] = c; outFb[o + 1] = c;
+          }
+          for (let wx = sx1 + 1; wx < loW; wx++) {
+            const d = wDelta[dRow + wx];
+            if (d !== 0) { bc += d; wDelta[dRow + wx] = 0; }
+            const idx = rowBase + wx;
+            const p = portalMask[idx];
+            if (p !== 0) portalMask[idx] = 0;
+            const c = pal64[wBgShifted[idx] | ((bc < 3 ? bc : 3) << 1) | p];
+            const o = dstBase + (wx << 1);
+            outFb[o] = c; outFb[o + 1] = c;
+          }
+        }
+        wDelta[dRow + loW] = 0;
+      }
     }
   }
 }

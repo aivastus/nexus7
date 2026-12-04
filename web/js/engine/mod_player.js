@@ -502,13 +502,7 @@ export class ModPlayer {
   }
 }
 
-/**
- * Generates self-contained source code for a Web Audio `AudioWorkletProcessor`
- * wrapping `ModPlayer`. Works identically in both modular ES dev mode and the
- * single-file self-contained JS bundle (loaded via an inline `Blob` URL).
- * @returns {string}
- */
-export function buildModPlayerWorkletCode() {
+function buildModPlayerPreamble() {
   var vibArr = [];
   for (var i = 0; i < VIBRATO_SINE.length; i++) vibArr.push(VIBRATO_SINE[i]);
   var modSrc = ModPlayer.toString();
@@ -531,6 +525,73 @@ export function buildModPlayerWorkletCode() {
     makeChannel.toString(),
     modSrc,
     protoLines.join('\n'),
+  ];
+}
+
+/**
+ * Generates self-contained source code for an off-thread `Worker` that pre-renders
+ * stereo PCM chunks for `AudioBufferSourceNode` streaming (eliminates main-thread synthesis stalls).
+ * @returns {string}
+ */
+export function buildModWorkerCode() {
+  return buildModPlayerPreamble().concat([
+    'var player = null;',
+    'var curGen = 0;',
+    'function produceChunk(chunkVbls) {',
+    '  if (!player) return;',
+    '  var frames = player.samplesPerTick * chunkVbls;',
+    '  var outL = new Float32Array(frames);',
+    '  var outR = new Float32Array(frames);',
+    '  var swList = new Int32Array(chunkVbls);',
+    '  var idx = 0;',
+    '  player.renderStereoF32(outL, outR, function (sw) {',
+    '    if (idx < chunkVbls) swList[idx++] = sw;',
+    '  });',
+    '  self.postMessage({',
+    "    type: 'chunk', gen: curGen, vbls: idx, frames: frames,",
+    '    lBuf: outL.buffer, rBuf: outR.buffer, swBuf: swList.buffer',
+    '  }, [outL.buffer, outR.buffer, swList.buffer]);',
+    '}',
+    'self.onmessage = function (ev) {',
+    '  var msg = ev.data;',
+    '  if (!msg) return;',
+    "  if (msg.type === 'init') {",
+    '    player = new ModPlayer(new Uint8Array(msg.modBuffer), msg.sampleRate);',
+    '    curGen = msg.gen | 0;',
+    "    if (typeof msg.pos === 'number') player.seek(msg.pos, msg.row || 0);",
+    '    if (msg.skipVbls > 0) {',
+    '      var dL = new Float32Array(player.samplesPerTick * msg.skipVbls);',
+    '      var dR = new Float32Array(dL.length);',
+    '      player.renderStereoF32(dL, dR);',
+    '    }',
+    '    var n = msg.count || 0;',
+    '    for (var i = 0; i < n; i++) produceChunk(msg.chunkVbls || 10);',
+    "  } else if (msg.type === 'seek' && player) {",
+    '    curGen = msg.gen | 0;',
+    '    player.seek(msg.pos, msg.row || 0);',
+    '    if (msg.skipVbls > 0) {',
+    '      var dL2 = new Float32Array(player.samplesPerTick * msg.skipVbls);',
+    '      var dR2 = new Float32Array(dL2.length);',
+    '      player.renderStereoF32(dL2, dR2);',
+    '    }',
+    '    var n2 = msg.count || 0;',
+    '    for (var j = 0; j < n2; j++) produceChunk(msg.chunkVbls || 10);',
+    "  } else if (msg.type === 'more' && player && (msg.gen | 0) === curGen) {",
+    '    var n3 = msg.count || 1;',
+    '    for (var k = 0; k < n3; k++) produceChunk(msg.chunkVbls || 10);',
+    '  }',
+    '};',
+  ]).join('\n');
+}
+
+/**
+ * Generates self-contained source code for a Web Audio `AudioWorkletProcessor`
+ * wrapping `ModPlayer`. Works identically in both modular ES dev mode and the
+ * single-file self-contained JS bundle (loaded via an inline `Blob` URL).
+ * @returns {string}
+ */
+export function buildModPlayerWorkletCode() {
+  return buildModPlayerPreamble().concat([
     'class Nexus7ModWorklet extends AudioWorkletProcessor {',
     '  constructor() {',
     '    super();',
@@ -573,5 +634,5 @@ export function buildModPlayerWorkletCode() {
     '  }',
     '}',
     "registerProcessor('nexus7-mod-worklet', Nexus7ModWorklet);",
-  ].join('\n');
+  ]).join('\n');
 }

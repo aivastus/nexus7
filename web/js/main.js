@@ -236,13 +236,122 @@ export function bootNexus7Demo(options) {
 
   var renderW = CANVAS_W;
   var renderH = CANVAS_H;
-  canvas.width = renderW;
-  canvas.height = renderH;
-  var ctx2d = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
-  var imgData = ctx2d.createImageData(renderW, renderH);
-  var fb32 = new Uint32Array(imgData.data.buffer);
+  var backingW = CANVAS_W;
+  var fb32 = new Uint32Array(renderW * renderH);
+  var fb8 = new Uint8Array(fb32.buffer);
   fb32.fill(BLACK_PIXEL);
-  ctx2d.putImageData(imgData, 0, 0);
+
+  var gl = null;
+  var glProg = null;
+  var glTex = null;
+  var glVbo = null;
+  var glTexW = 0;
+  var glTexH = 0;
+  var glReady = false;
+  var ctx2d = null;
+  var imgData = null;
+
+  function setupGlResources() {
+    if (!gl) return false;
+    try {
+      var vsSrc =
+        'attribute vec2 a_pos;' +
+        'varying vec2 v_uv;' +
+        'void main() {' +
+        '  v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);' +
+        '  gl_Position = vec4(a_pos, 0.0, 1.0);' +
+        '}';
+      var fsSrc =
+        'precision mediump float;' +
+        'uniform sampler2D u_tex;' +
+        'varying vec2 v_uv;' +
+        'void main() {' +
+        '  gl_FragColor = texture2D(u_tex, v_uv);' +
+        '}';
+      function compileShader(type, src) {
+        var sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      }
+      var vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+      var fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+      if (!vs || !fs) return false;
+      var prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return false;
+
+      var vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      var loc = gl.getAttribLocation(prog, 'a_pos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      var tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      gl.useProgram(prog);
+      gl.uniform1i(gl.getUniformLocation(prog, 'u_tex'), 0);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+
+      glProg = prog;
+      glTex = tex;
+      glVbo = vbo;
+      glTexW = 0;
+      glTexH = 0;
+      glReady = true;
+      return true;
+    } catch (_) {
+      glReady = false;
+      return false;
+    }
+  }
+
+  canvas.width = backingW;
+  canvas.height = renderH;
+  try {
+    var glOpts = {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: true,
+    };
+    gl = canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts);
+  } catch (_) {
+    gl = null;
+  }
+  if (gl && !setupGlResources()) {
+    gl = null;
+  }
+  if (gl) {
+    canvas.addEventListener('webglcontextlost', function (ev) {
+      ev.preventDefault();
+      glReady = false;
+    });
+    canvas.addEventListener('webglcontextrestored', function () {
+      setupGlResources();
+    });
+  } else {
+    ctx2d = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+    imgData = ctx2d.createImageData(renderW, renderH);
+    fb32 = new Uint32Array(imgData.data.buffer);
+    fb8 = new Uint8Array(fb32.buffer);
+    fb32.fill(BLACK_PIXEL);
+    ctx2d.putImageData(imgData, 0, 0);
+  }
 
   // Authentic AGA Lisa-style GPU hardware-sprite layer (`128×32` HIRES overlay):
   // engaged automatically when low-end CPUs drop the playfield to `320×256` LoRes
@@ -265,20 +374,38 @@ export function bootNexus7Demo(options) {
   var sprLastStageW = 0;
   var hwSpriteActive = false;
 
-  function setRenderWidth(newW) {
+  function setRenderWidth(newW, newBackingW) {
+    var wantBacking = newBackingW || newW;
+    if (gl) {
+      if (canvas.width !== wantBacking || canvas.height !== renderH) {
+        backingW = wantBacking;
+        canvas.width = backingW;
+        canvas.height = renderH;
+        gl.viewport(0, 0, backingW, renderH);
+      }
+      if (renderW !== newW) {
+        renderW = newW;
+        fb32 = new Uint32Array(renderW * renderH);
+        fb8 = new Uint8Array(fb32.buffer);
+        fb32.fill(BLACK_PIXEL);
+      }
+      return;
+    }
     if (renderW === newW) return;
     renderW = newW;
+    backingW = newW;
     canvas.width = renderW;
     canvas.height = renderH;
     imgData = ctx2d.createImageData(renderW, renderH);
     fb32 = new Uint32Array(imgData.data.buffer);
+    fb8 = new Uint8Array(fb32.buffer);
     fb32.fill(BLACK_PIXEL);
   }
 
   var iosMirrorCanvas = null;
   var iosMirrorCtx = null;
 
-  function applyAspectMode(useWide, targetHiresW, targetAr) {
+  function applyAspectMode(useWide, targetHiresW, targetAr, wantHiresStage) {
     widescreen = !!useWide;
     if (targetHiresW && targetHiresW >= 656) {
       wideHiresW = targetHiresW;
@@ -290,10 +417,10 @@ export function bootNexus7Demo(options) {
       if (widescreen) stage.classList.add('n7-wide');
       else stage.classList.remove('n7-wide');
     }
-    var targetW = widescreen
-      ? (lowResMode ? (wideHiresW >>> 1) : wideHiresW)
-      : (lowResMode ? (CANVAS_W >>> 1) : CANVAS_W);
-    setRenderWidth(targetW);
+    var useHires = !lowResMode && (wantHiresStage !== undefined ? !!wantHiresStage : true);
+    var fullW = widescreen ? wideHiresW : CANVAS_W;
+    var targetW = useHires ? fullW : (fullW >>> 1);
+    setRenderWidth(targetW, fullW);
     if (iosMirrorCanvas) {
       var mw = widescreen ? wideHiresW : CANVAS_W;
       var mh = 480;
@@ -326,6 +453,17 @@ export function bootNexus7Demo(options) {
   var baseUrl = options.assetsBaseUrl || '../assets/';
   return loadAllAssets(baseUrl).then(function (assets) {
     var engine = new DemoEngine(assets);
+    if (gl && sprCanvas && sprFb32) {
+      hwSpriteActive = true;
+      engine.setHardwareSpriteMode(true);
+    }
+    function syncRenderWidthForStage() {
+      var fullW = widescreen ? wideHiresW : CANVAS_W;
+      var useHires = !lowResMode && engine.isHiresStage();
+      var wantW = useHires ? fullW : (fullW >>> 1);
+      setRenderWidth(wantW, fullW);
+    }
+    syncRenderWidthForStage();
     var vblQueue = [];
     var audio = new WebAudioDriver(assets['nexus7.mod'], function (sw) {
       vblQueue.push(sw);
@@ -368,8 +506,8 @@ export function bootNexus7Demo(options) {
 
     var initSpec = computeDisplayWideSpec();
     if (initSpec) {
-      applyAspectMode(true, initSpec.hiresW, initSpec.ar);
-      engine.setWideWidth(wideHiresW >>> 1);
+      engine.setWideWidth(initSpec.hiresW >>> 1);
+      applyAspectMode(true, initSpec.hiresW, initSpec.ar, engine.isHiresStage());
     }
 
     var userToggledAspect = false;
@@ -381,12 +519,12 @@ export function bootNexus7Demo(options) {
       }
       if (!widescreen && userToggledAspect) return;
       if (!widescreen || spec.hiresW !== wideHiresW || Math.abs(spec.ar - wideAr) > 0.02) {
-        applyAspectMode(true, spec.hiresW, spec.ar);
-        engine.setWideWidth(wideHiresW >>> 1);
+        engine.setWideWidth(spec.hiresW >>> 1);
+        applyAspectMode(true, spec.hiresW, spec.ar, engine.isHiresStage());
         if (started) {
           engine.render(fb32, renderW, renderH);
           presentFrame();
-          updateHardwareSprite();
+          updateHardwareSprite(0);
         }
         if (hudVisible) updateHud();
       } else {
@@ -431,10 +569,32 @@ export function bootNexus7Demo(options) {
     }
 
     function presentFrame() {
-      ctx2d.putImageData(imgData, 0, 0);
+      if (gl && glReady) {
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        if (glTexW !== renderW || glTexH !== renderH) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, renderW, renderH, 0, gl.RGBA, gl.UNSIGNED_BYTE, fb8);
+          glTexW = renderW;
+          glTexH = renderH;
+        } else {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, renderW, renderH, gl.RGBA, gl.UNSIGNED_BYTE, fb8);
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      } else if (ctx2d && imgData) {
+        ctx2d.putImageData(imgData, 0, 0);
+      }
       if (iosMirrorCtx && iosMirrorCanvas) {
         iosMirrorCtx.imageSmoothingEnabled = false;
         iosMirrorCtx.drawImage(canvas, 0, 0, iosMirrorCanvas.width, iosMirrorCanvas.height);
+        if (hwSpriteActive && sprShowing && sprCanvas && sprLastHx > -99999) {
+          var baseW = widescreen ? wideHiresW : CANVAS_W;
+          iosMirrorCtx.drawImage(
+            sprCanvas,
+            (sprLastHx * iosMirrorCanvas.width) / baseW,
+            (sprLastY * iosMirrorCanvas.height) / CANVAS_H,
+            (128 * iosMirrorCanvas.width) / baseW,
+            (32 * iosMirrorCanvas.height) / CANVAS_H
+          );
+        }
       }
     }
 
@@ -485,10 +645,12 @@ export function bootNexus7Demo(options) {
     var tvWakeHttpUrl = options.wakeVideoUrl || (SCRIPT_DIR ? (SCRIPT_DIR + 'wake.mp4') : 'wake.mp4');
     var prevLoopStage = '';
     var endWakeDisabled = false;
-    var endScreensaverTriggered = false;
+    var endInScreensaver = false;
+    var endAlternateYear = false;
     var endStageEnteredMs = 0;
     var endPrevRafMs = 0;
     var endThrottledFrames = 0;
+    var endNormalFrames = 0;
     var endLastUserActivityMs = nowMs();
 
     /**
@@ -528,12 +690,14 @@ export function bootNexus7Demo(options) {
             var parsed = JSON.parse(msg);
             if (parsed && parsed.state === 'Active') {
               if (endWakeDisabled) {
-                activateEndYearEasterEgg();
+                toggleEndYearOnScreensaverStart();
               }
               b.call(
                 'luna://com.webos.service.tvpower/power/responseScreenSaverRequest',
                 JSON.stringify({ clientName: 'nexus7', ack: !!endWakeDisabled, timestamp: parsed.timestamp })
               );
+            } else if (parsed && parsed.state) {
+              onEndScreensaverExit();
             }
           } catch (_) {}
         };
@@ -672,14 +836,28 @@ export function bootNexus7Demo(options) {
       wakeLock = null;
     }
 
-    function activateEndYearEasterEgg() {
-      if (!endWakeDisabled || endScreensaverTriggered) return;
+    function toggleEndYearOnScreensaverStart() {
+      if (!endWakeDisabled || endInScreensaver) return;
       if (engine.prevStage !== 'part14_end') return;
-      endScreensaverTriggered = true;
-      var yr = (typeof Date !== 'undefined') ? new Date().getFullYear() : 2026;
+      endInScreensaver = true;
+      endNormalFrames = 0;
+      endAlternateYear = !endAlternateYear;
+      var yr = endAlternateYear
+        ? ((typeof Date !== 'undefined') ? new Date().getFullYear() : 2026)
+        : 1994;
       engine.setEndScreenEasterEggYear(yr);
       engine.render(fb32, renderW, renderH);
       presentFrame();
+    }
+
+    function onEndScreensaverExit() {
+      if (!endInScreensaver) return;
+      endInScreensaver = false;
+      endThrottledFrames = 0;
+      endNormalFrames = 0;
+      var t = nowMs();
+      endStageEnteredMs = t;
+      endLastUserActivityMs = t;
     }
 
     function syncStageWakePolicy(forceStageReset) {
@@ -688,20 +866,24 @@ export function bootNexus7Demo(options) {
       prevLoopStage = st;
       if (st === 'part14_end') {
         // End screen reached: release screensaver preventors so the TV OLED screensaver
-        // can start normally (and silently trigger the Roman-year easter egg!).
+        // can start normally and silently toggle between MCMXCIV and current Roman year!
         endWakeDisabled = true;
-        endScreensaverTriggered = false;
+        endInScreensaver = false;
+        endAlternateYear = false;
         endStageEnteredMs = nowMs();
         endPrevRafMs = endStageEnteredMs;
         endThrottledFrames = 0;
+        endNormalFrames = 0;
         releaseWakeLock();
         setTvWakePaused(true);
         teardownTvWakeVideo();
       } else {
         var wasDisabled = endWakeDisabled;
         endWakeDisabled = false;
-        endScreensaverTriggered = false;
+        endInScreensaver = false;
+        endAlternateYear = false;
         endThrottledFrames = 0;
+        endNormalFrames = 0;
         if (wasDisabled && (starting || started) && !engine.paused) {
           requestWakeLock();
         }
@@ -728,23 +910,30 @@ export function bootNexus7Demo(options) {
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
-        if (endWakeDisabled && !endScreensaverTriggered && (nowMs() - endStageEnteredMs) >= 4000) {
-          activateEndYearEasterEgg();
+        if (endWakeDisabled && !endInScreensaver && (nowMs() - endStageEnteredMs) >= 4000) {
+          toggleEndYearOnScreensaverStart();
         }
-      } else if (document.visibilityState === 'visible' && (starting || started) && !engine.paused && !endWakeDisabled) {
-        requestWakeLock();
+      } else if (document.visibilityState === 'visible') {
+        onEndScreensaverExit();
+        if ((starting || started) && !engine.paused && !endWakeDisabled) {
+          requestWakeLock();
+        }
       }
+    });
+
+    window.addEventListener('focus', function () {
+      onEndScreensaverExit();
     });
 
     window.addEventListener('blur', function () {
       var tNow = nowMs();
       if (
         endWakeDisabled &&
-        !endScreensaverTriggered &&
+        !endInScreensaver &&
         (tNow - endStageEnteredMs) >= 12000 &&
         (tNow - endLastUserActivityMs) >= 12000
       ) {
-        activateEndYearEasterEgg();
+        toggleEndYearOnScreensaverStart();
       }
     });
 
@@ -768,10 +957,12 @@ export function bootNexus7Demo(options) {
 
     window.addEventListener('mousemove', function () {
       endLastUserActivityMs = nowMs();
+      onEndScreensaverExit();
       if (starting || started) showCursorBriefly();
     });
     window.addEventListener('mousedown', function () {
       endLastUserActivityMs = nowMs();
+      onEndScreensaverExit();
       if ((starting || started) && !hudVisible) hideCursorNow();
     });
 
@@ -818,16 +1009,17 @@ export function bootNexus7Demo(options) {
       userToggledAspect = true;
       if (!widescreen) {
         var spec = computeDisplayWideSpec();
-        applyAspectMode(true, spec ? spec.hiresW : CANVAS_WIDE_W, spec ? spec.ar : (16 / 9));
-        engine.setWideWidth(wideHiresW >>> 1);
+        var wideHi = spec ? spec.hiresW : CANVAS_WIDE_W;
+        engine.setWideWidth(wideHi >>> 1);
+        applyAspectMode(true, wideHi, spec ? spec.ar : (16 / 9), engine.isHiresStage());
       } else {
-        applyAspectMode(false);
         engine.setWideWidth(0);
+        applyAspectMode(false, undefined, undefined, engine.isHiresStage());
       }
       if (started) {
         engine.render(fb32, renderW, renderH);
         presentFrame();
-        updateHardwareSprite();
+        updateHardwareSprite(0);
       } else {
         fb32.fill(BLACK_PIXEL);
         presentFrame();
@@ -840,8 +1032,10 @@ export function bootNexus7Demo(options) {
       var target = engine.jumpToStage(id);
       if (started) audio.seek(target.pos, target.row);
       syncStageWakePolicy(true);
+      syncRenderWidthForStage();
       engine.render(fb32, renderW, renderH);
       presentFrame();
+      updateHardwareSprite(0);
       updateHud();
     }
 
@@ -895,29 +1089,39 @@ export function bootNexus7Demo(options) {
       if (!started || engine.paused) return;
 
       syncStageWakePolicy(false);
-      if (endWakeDisabled && !endScreensaverTriggered) {
+      if (endWakeDisabled) {
         var rNow = nowMs();
         var rGap = endPrevRafMs ? (rNow - endPrevRafMs) : 0;
         endPrevRafMs = rNow;
-        if ((rNow - endStageEnteredMs) >= 8000) {
-          if (rGap >= 700) {
-            endThrottledFrames++;
-            if (endThrottledFrames >= 3 || rGap >= 4000) {
-              activateEndYearEasterEgg();
+        if (!endInScreensaver) {
+          if ((rNow - endStageEnteredMs) >= 8000) {
+            if (rGap >= 700) {
+              endThrottledFrames++;
+              if (endThrottledFrames >= 3 || rGap >= 4000) {
+                toggleEndYearOnScreensaverStart();
+              }
+            } else {
+              endThrottledFrames = 0;
+              if ((rNow - Math.max(endStageEnteredMs, endLastUserActivityMs)) >= 135000) {
+                toggleEndYearOnScreensaverStart();
+              }
+            }
+          }
+        } else {
+          // Recover once screensaver stops throttling rAF (so the next screensaver toggles back!)
+          if (rGap > 0 && rGap < 250 && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+            endNormalFrames++;
+            if (endNormalFrames >= 5) {
+              onEndScreensaverExit();
             }
           } else {
-            endThrottledFrames = 0;
-            if ((rNow - Math.max(endStageEnteredMs, endLastUserActivityMs)) >= 135000) {
-              activateEndYearEasterEgg();
-            }
+            endNormalFrames = 0;
           }
         }
       }
 
-      // Flush hardware-clock-locked VBLs when running on AudioBuffer fallback
+      // Flush hardware-clock-locked VBLs via PLL-smoothed AudioContext clock
       audio.pollVbls();
-
-      if (vblQueue.length === 0) return;
 
       if (vblQueue.length > 12) {
         vblQueue.splice(0, vblQueue.length - 4);
@@ -928,10 +1132,25 @@ export function bootNexus7Demo(options) {
       }
       vblQueue.length = 0;
 
+      var interp = engine.isInterpolatedStage();
+      var spriteSmooth = hwSpriteActive &&
+        (engine.prevStage === 'part9_warper' || engine.prevStage === 'part12_plasma');
+      var rawAlpha = typeof audio.getVblAlpha === 'function' ? audio.getVblAlpha() : 0;
+
+      if (steps === 0 && !interp) {
+        if (spriteSmooth) {
+          updateHardwareSprite(rawAlpha > 0.0001 ? rawAlpha : 0.0001);
+        }
+        return;
+      }
+
+      syncRenderWidthForStage();
+      var alpha = interp ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0;
+
       var r0 = nowMs();
-      engine.render(fb32, renderW, renderH);
+      engine.render(fb32, renderW, renderH, alpha);
       presentFrame();
-      updateHardwareSprite();
+      updateHardwareSprite((alpha > 0 || spriteSmooth) ? (rawAlpha > 0.0001 ? rawAlpha : 0.0001) : 0);
       var rMs = nowMs() - r0;
 
       // Adaptive low-CPU guard (never triggers on modern devices or fast 4-core TVs):
@@ -941,7 +1160,7 @@ export function bootNexus7Demo(options) {
         slowFrames++;
         if (slowFrames >= 8) {
           lowResMode = true;
-          applyAspectMode(widescreen);
+          applyAspectMode(widescreen, undefined, undefined, false);
           if (sprCanvas && sprFb32) {
             hwSpriteActive = true;
             engine.setHardwareSpriteMode(true);
@@ -952,12 +1171,12 @@ export function bootNexus7Demo(options) {
         slowFrames = 0;
       }
 
-      if (hudVisible) updateHud();
+      if (hudVisible && steps > 0) updateHud();
     }
 
-    function updateHardwareSprite() {
+    function updateHardwareSprite(alpha) {
       if (!hwSpriteActive || !sprCanvas || !sprFb32) return;
-      var sp = engine.getHardwareSprite();
+      var sp = engine.getHardwareSprite(alpha || 0);
       if (!sp) {
         if (sprShowing) {
           sprCanvas.style.display = 'none';
@@ -1022,8 +1241,10 @@ export function bootNexus7Demo(options) {
             audio.setPaused(false);
           }
           started = true;
+          syncRenderWidthForStage();
           engine.render(fb32, renderW, renderH);
           presentFrame();
+          updateHardwareSprite(0);
           if (hudVisible) updateHud();
           if (!rafId) rafId = _raf(renderLoop);
         }, waitMs);
@@ -1044,6 +1265,7 @@ export function bootNexus7Demo(options) {
     startBtn.addEventListener('click', function (e) { e.stopPropagation(); startDemo(); });
     document.addEventListener('touchend', function () {
       endLastUserActivityMs = nowMs();
+      onEndScreensaverExit();
       if (starting || started) {
         audio.unlock();
       }
@@ -1064,6 +1286,7 @@ export function bootNexus7Demo(options) {
 
     window.addEventListener('keydown', function (ev) {
       endLastUserActivityMs = nowMs();
+      onEndScreensaverExit();
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       var code = ev.code || '';
       var kc = ev.keyCode || 0;

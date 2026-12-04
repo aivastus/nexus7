@@ -13,15 +13,21 @@
  *      exact 50.000 Hz!
  */
 
-import { ModPlayer, PAL_VBL_HZ, buildModPlayerWorkletCode } from './engine/mod_player.js';
+import { ModPlayer, PAL_VBL_HZ, buildModPlayerWorkletCode, buildModWorkerCode } from './engine/mod_player.js';
 
 var _G = typeof globalThis !== 'undefined'
   ? globalThis
   : (typeof window !== 'undefined' ? window : self);
 
-var CHUNK_VBLS = 25;         // 0.50 s per pre-rendered AudioBuffer (exact 25 PAL VBLs)
-var LOOKAHEAD_SEC = 2.5;     // Keep 2.5 s of native audio queued ahead of ctx.currentTime
+var CHUNK_VBLS = 10;         // 0.20 s chunks (fast pre-roll + snappy Worker streaming)
+var LOOKAHEAD_SEC = 2.0;     // Keep 2.0 s of native audio queued ahead of ctx.currentTime
 var VBL_PERIOD_SEC = 1.0 / PAL_VBL_HZ;
+
+function perfNowMs() {
+  return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+    ? performance.now()
+    : Date.now();
+}
 
 function isSmartTvBrowser() {
   var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
@@ -52,11 +58,25 @@ export class WebAudioDriver {
     this.muted = false;
     this._blobUrl = null;
 
-    // Lookahead AudioBufferSourceNode scheduler state (iOS 9 / file:// fallback)
+    // Lookahead AudioBufferSourceNode scheduler state (Smart TV / iOS 9 / file:// fallback)
     this._activeSources = [];
     this._vblTimeline = [];
     this._nextChunkTime = 0;
     this._schedTimer = 0;
+
+    // Off-thread Worker pre-render queue & PLL clock interpolation (unlocks 50/60/120 Hz!)
+    this._worker = null;
+    this._workerBlobUrl = null;
+    this._workerGen = 1;
+    this._workerQueue = [];
+    this._workerInFlight = 0;
+    this._lastRawCtxTime = -1;
+    this._anchorCtxTime = 0;
+    this._anchorPerfMs = 0;
+    this._lastSmoothTime = 0;
+    this._lastVblAudioTime = 0;
+    this.vblAlpha = 0;
+    this._wClockMs = 0;
   }
 
   /**
@@ -162,6 +182,15 @@ export class WebAudioDriver {
         var msg = ev.data;
         if (msg && msg.type === 'vbls' && !self.paused) {
           var list = msg.syncWords;
+          var pNow = perfNowMs();
+          if (self._wClockMs === 0) {
+            self._wClockMs = pNow;
+          } else {
+            self._wClockMs += list.length * 20.0;
+            var err = pNow - self._wClockMs;
+            if (err > 60 || err < -60) self._wClockMs = pNow;
+            else self._wClockMs += err * 0.15;
+          }
           for (var i = 0; i < list.length; i++) {
             self.onVbl(list[i]);
           }
@@ -180,23 +209,79 @@ export class WebAudioDriver {
     });
   }
 
+  _initModWorker(pos, row, skipVbls) {
+    if (this._worker || typeof Worker !== 'function' || typeof Blob === 'undefined' || typeof URL === 'undefined') return;
+    try {
+      var wCode = buildModWorkerCode();
+      var wBlob = new Blob([wCode], { type: 'application/javascript' });
+      this._workerBlobUrl = URL.createObjectURL(wBlob);
+      var w = new Worker(this._workerBlobUrl);
+      var self = this;
+      w.onmessage = function (ev) {
+        var m = ev.data;
+        if (!m || m.type !== 'chunk') return;
+        if ((m.gen | 0) !== (self._workerGen | 0)) return;
+        if (self._workerInFlight > 0) self._workerInFlight--;
+        self._workerQueue.push(m);
+      };
+      w.onerror = function () {
+        try { w.terminate(); } catch (_) {}
+        self._worker = null;
+        self._workerInFlight = 0;
+      };
+      this._worker = w;
+      var modCopy = new Uint8Array(this.modBytes.byteLength);
+      modCopy.set(this.modBytes);
+      var initCount = 10;
+      this._workerInFlight = initCount;
+      w.postMessage({
+        type: 'init',
+        gen: this._workerGen,
+        modBuffer: modCopy.buffer,
+        sampleRate: this.ctx.sampleRate,
+        pos: pos,
+        row: row,
+        skipVbls: skipVbls,
+        chunkVbls: CHUNK_VBLS,
+        count: initCount,
+      }, [modCopy.buffer]);
+    } catch (_) {
+      this._worker = null;
+      this._workerInFlight = 0;
+    }
+  }
+
+  _resetClockPll() {
+    this._lastRawCtxTime = -1;
+    this._anchorCtxTime = 0;
+    this._anchorPerfMs = perfNowMs();
+    this._lastSmoothTime = 0;
+    this._lastVblAudioTime = 0;
+    this.vblAlpha = 0;
+    this._wClockMs = 0;
+  }
+
   _initBufferScheduler(pos, row, delaySec) {
     var self = this;
     var player = new ModPlayer(this.modBytes, this.ctx.sampleRate);
     player.seek(pos, row);
     this.fallbackPlayer = player;
     this._clearScheduledBuffers();
+    this._resetClockPll();
 
-    // Schedule first audio chunk directly at `currentTime + delaySec` inside the
-    // tap gesture so iOS 9 Safari locks in the hardware audio session immediately!
+    // Pre-roll 1 tiny 5-VBL chunk synchronously in tap gesture to lock iOS/TV hardware audio,
+    // and stream all remaining 10-VBL chunks off-thread from our Blob Worker!
     this.paused = false;
-    this._nextChunkTime = this.ctx.currentTime + Math.max(0.05, delaySec || 0);
+    var firstDelay = Math.max(0.05, delaySec || 0);
+    this._nextChunkTime = this.ctx.currentTime + firstDelay;
+    this._scheduleSingleSyncChunk(10);
+    this._initModWorker(pos, row, 10);
     this._pumpBufferQueue();
 
     if (this._schedTimer) clearInterval(this._schedTimer);
     this._schedTimer = setInterval(function () {
       self._pumpBufferQueue();
-    }, 200);
+    }, 120);
   }
 
   _clearScheduledBuffers() {
@@ -208,6 +293,49 @@ export class WebAudioDriver {
     }
     this._activeSources.length = 0;
     this._vblTimeline.length = 0;
+    this._workerQueue.length = 0;
+  }
+
+  _schedulePcmChunk(outL, outR, swList, vblCount, frames) {
+    var chunkStart = this._nextChunkTime;
+    var audioBuf = this.ctx.createBuffer(2, frames, this.ctx.sampleRate);
+    audioBuf.getChannelData(0).set(outL);
+    audioBuf.getChannelData(1).set(outR);
+
+    var timeline = this._vblTimeline;
+    var tickSec = (frames / CHUNK_VBLS) / this.ctx.sampleRate;
+    var tickBase = CHUNK_VBLS > vblCount ? (CHUNK_VBLS - vblCount) : 0;
+    for (var i = 0; i < vblCount; i++) {
+      timeline.push({ time: chunkStart + (i + tickBase) * tickSec, sw: swList[i] });
+    }
+
+    var src = this.ctx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(this.gainNode);
+    var self = this;
+    src.onended = function () {
+      var idx = self._activeSources.indexOf(src);
+      if (idx >= 0) self._activeSources.splice(idx, 1);
+    };
+    if (typeof src.start === 'function') src.start(chunkStart);
+    else if (typeof src.noteOn === 'function') src.noteOn(chunkStart);
+    this._activeSources.push(src);
+
+    this._nextChunkTime = chunkStart + frames / this.ctx.sampleRate;
+  }
+
+  _scheduleSingleSyncChunk(vblCount) {
+    if (!this.ctx || !this.fallbackPlayer) return;
+    var player = this.fallbackPlayer;
+    var chunkFrames = player.samplesPerTick * vblCount;
+    var outL = new Float32Array(chunkFrames);
+    var outR = new Float32Array(chunkFrames);
+    var swList = new Int32Array(vblCount);
+    var vblIdx = 0;
+    player.renderStereoF32(outL, outR, function (sw) {
+      if (vblIdx < vblCount) swList[vblIdx++] = sw;
+    });
+    this._schedulePcmChunk(outL, outR, swList, vblIdx, chunkFrames);
   }
 
   _pumpBufferQueue() {
@@ -215,83 +343,122 @@ export class WebAudioDriver {
     if (!this.ctx || !this.fallbackPlayer || this.paused) return;
 
     var now = this.ctx.currentTime;
-    // Recover cleanly if tab was backgrounded
     if (this._nextChunkTime < now - 0.1) {
       this._nextChunkTime = now + 0.05;
     }
 
-    var player = this.fallbackPlayer;
-    var chunkFrames = player.samplesPerTick * CHUNK_VBLS;
-    var chunkDur = chunkFrames / this.ctx.sampleRate;
     var targetHorizon = now + LOOKAHEAD_SEC;
-    // Always schedule 1 chunk immediately on initial pre-roll so iOS 9 locks
-    // the hardware audio session synchronously inside the tap gesture.
-    if (this._activeSources.length === 0 && targetHorizon <= this._nextChunkTime) {
-      targetHorizon = this._nextChunkTime + 0.01;
+    if (this._worker) {
+      while (this._nextChunkTime < targetHorizon && this._workerQueue.length > 0) {
+        var msg = this._workerQueue.shift();
+        this._schedulePcmChunk(
+          new Float32Array(msg.lBuf),
+          new Float32Array(msg.rBuf),
+          new Int32Array(msg.swBuf),
+          msg.vbls,
+          msg.frames
+        );
+        // Keep fallbackPlayer in sync only if Worker dies
+      }
+      var desiredQueued = 8;
+      var deficit = desiredQueued - (this._workerQueue.length + this._workerInFlight);
+      if (deficit > 0) {
+        this._workerInFlight += deficit;
+        this._worker.postMessage({
+          type: 'more',
+          gen: this._workerGen,
+          chunkVbls: CHUNK_VBLS,
+          count: deficit,
+        });
+      }
+      return;
     }
 
-    // Limit to at most 2 chunks per pump call so scheduling stays snappy (~15 ms)
-    var built = 0;
-    while (this._nextChunkTime < targetHorizon && built < 2) {
-      var chunkStart = this._nextChunkTime;
-      var audioBuf = this.ctx.createBuffer(2, chunkFrames, this.ctx.sampleRate);
-      var outL = audioBuf.getChannelData(0);
-      var outR = audioBuf.getChannelData(1);
-
-      var vblIdx = 0;
-      var timeline = this._vblTimeline;
-      player.renderStereoF32(outL, outR, function (sw) {
-        timeline.push({ time: chunkStart + vblIdx * VBL_PERIOD_SEC, sw: sw });
-        vblIdx++;
-      });
-
-      var src = this.ctx.createBufferSource();
-      src.buffer = audioBuf;
-      src.connect(this.gainNode);
-      var self = this;
-      src.onended = function () {
-        var idx = self._activeSources.indexOf(src);
-        if (idx >= 0) self._activeSources.splice(idx, 1);
-      };
-      if (typeof src.start === 'function') src.start(chunkStart);
-      else if (typeof src.noteOn === 'function') src.noteOn(chunkStart);
-      this._activeSources.push(src);
-
-      this._nextChunkTime = chunkStart + chunkDur;
-      built++;
+    // Main-thread fallback (when Web Workers are unavailable): limit to 1 chunk of 10 VBLs (< 3 ms)
+    if (this._nextChunkTime < targetHorizon) {
+      this._scheduleSingleSyncChunk(CHUNK_VBLS);
     }
   }
 
   /**
-   * Flushes any scheduled VBL ticks whose hardware `AudioContext.currentTime`
-   * has arrived (no-op in `AudioWorklet` mode where ticks arrive via port).
+   * Flushes scheduled VBL ticks using a sub-quantum PLL clock (`performance.now()` anchored on
+   * `AudioContext.currentTime` edges), unlocking 50/60/120 Hz visual pacing on LG ALSA (`23.4 Hz` step)!
    */
   pollVbls() {
     if (this.mode !== 'buffer' || !this.ctx || this.paused) return;
-    var now = this.ctx.currentTime;
+    var rawNow = this.ctx.currentTime;
+    var pNow = perfNowMs();
+    if (rawNow !== this._lastRawCtxTime) {
+      this._lastRawCtxTime = rawNow;
+      this._anchorCtxTime = rawNow;
+      this._anchorPerfMs = pNow;
+    }
+    var elapsedSec = (pNow - this._anchorPerfMs) * 0.001;
+    if (elapsedSec < 0) elapsedSec = 0;
+    else if (elapsedSec > 0.065) elapsedSec = 0.065;
+
+    var smoothNow = this._anchorCtxTime + elapsedSec;
+    if (smoothNow < this._lastSmoothTime) smoothNow = this._lastSmoothTime;
+    this._lastSmoothTime = smoothNow;
+
     var tl = this._vblTimeline;
     var flushed = 0;
-    while (flushed < tl.length && tl[flushed].time <= now) {
+    while (flushed < tl.length && tl[flushed].time <= smoothNow) {
+      this._lastVblAudioTime = tl[flushed].time;
       this.onVbl(tl[flushed].sw);
       flushed++;
     }
     if (flushed > 0) {
       tl.splice(0, flushed);
     }
-    if (this._nextChunkTime < now + LOOKAHEAD_SEC) {
+    if (this._lastVblAudioTime > 0) {
+      var a = (smoothNow - this._lastVblAudioTime) / VBL_PERIOD_SEC;
+      this.vblAlpha = a < 0 ? 0 : (a > 0.999 ? 0.999 : a);
+    } else {
+      this.vblAlpha = 0;
+    }
+    if (this._nextChunkTime < rawNow + LOOKAHEAD_SEC) {
       this._pumpBufferQueue();
     }
+  }
+
+  /** Returns continuous sub-VBL fraction `alpha ∈ [0, 1)` between the last and next 50 Hz PAL VBL. */
+  getVblAlpha() {
+    if (this.paused) return 0;
+    if (this.mode === 'buffer') return this.vblAlpha;
+    if (this.mode === 'worklet' && this._wClockMs > 0) {
+      var wa = (perfNowMs() - this._wClockMs) / 20.0;
+      return wa < 0 ? 0 : (wa > 0.999 ? 0.999 : wa);
+    }
+    return 0;
   }
 
   seek(pos, row) {
     if (row === undefined) row = 0;
     if (this.workletNode) {
+      this._wClockMs = 0;
       this.workletNode.port.postMessage({ type: 'seek', pos: pos, row: row });
     } else if (this.fallbackPlayer) {
+      this._workerGen++;
+      this._workerInFlight = 0;
       this._clearScheduledBuffers();
+      this._resetClockPll();
       this.fallbackPlayer.seek(pos, row);
       if (!this.paused && this.ctx) {
         this._nextChunkTime = this.ctx.currentTime + 0.05;
+        this._scheduleSingleSyncChunk(10);
+        if (this._worker) {
+          this._workerInFlight = 8;
+          this._worker.postMessage({
+            type: 'seek',
+            gen: this._workerGen,
+            pos: pos,
+            row: row,
+            skipVbls: 10,
+            chunkVbls: CHUNK_VBLS,
+            count: 8,
+          });
+        }
         this._pumpBufferQueue();
       }
     }
@@ -300,13 +467,13 @@ export class WebAudioDriver {
   setPaused(paused) {
     this.paused = !!paused;
     if (this.workletNode) {
+      this._wClockMs = 0;
       this.workletNode.port.postMessage({ type: 'pause', paused: this.paused });
     } else if (this.fallbackPlayer && this.ctx) {
-      if (this.paused) {
-        this._clearScheduledBuffers();
-      } else {
-        this._nextChunkTime = this.ctx.currentTime + 0.05;
-        this._pumpBufferQueue();
+      if (!this.paused) {
+        this._anchorPerfMs = perfNowMs();
+        this._lastRawCtxTime = this.ctx.currentTime;
+        this._anchorCtxTime = this.ctx.currentTime;
       }
     }
     if (this.ctx) {
@@ -340,6 +507,14 @@ export class WebAudioDriver {
     if (this.workletNode) {
       this.workletNode.disconnect();
       this.workletNode = null;
+    }
+    if (this._worker) {
+      try { this._worker.terminate(); } catch (_) {}
+      this._worker = null;
+    }
+    if (this._workerBlobUrl) {
+      URL.revokeObjectURL(this._workerBlobUrl);
+      this._workerBlobUrl = null;
     }
     if (this._blobUrl) {
       URL.revokeObjectURL(this._blobUrl);
