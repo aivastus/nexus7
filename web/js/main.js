@@ -303,9 +303,11 @@ export function bootNexus7Demo(options) {
     var hasIosVideoFs = !reqFsFn && typeof HTMLVideoElement !== 'undefined' &&
       typeof HTMLVideoElement.prototype.webkitEnterFullscreen === 'function' &&
       typeof canvas.captureStream === 'function';
+    var isTouchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
 
     // Automatically engage respectful 16:9 widescreen (`848×256`) on widescreen displays
-    // (16:9 TVs, laptops, ultrawides, AND widescreen iPhones even when opened in portrait so
+    // (16:9 TVs, laptops, ultrawides, AND widescreen phones even when opened in portrait so
     // rotating to landscape immediately fills the screen!) while keeping 4:3 displays (iPad) 4:3.
     var initVw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 640);
     var initVh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 480);
@@ -313,13 +315,32 @@ export function bootNexus7Demo(options) {
     var scrH = (typeof window.screen !== 'undefined' && window.screen.height) ? window.screen.height : initVh;
     var scrLong = Math.max(scrW, scrH);
     var scrShort = Math.min(scrW, scrH);
-    var initWide = hasIosVideoFs
+    var initWide = (hasIosVideoFs || isTouchDevice)
       ? (scrShort > 0 && (scrLong / scrShort) >= 1.48)
       : (initVh > 0 && (initVw / initVh) >= 1.48);
     if (initWide) {
       applyAspectMode(true);
       engine.setWidescreenHint(true);
     }
+
+    var userToggledAspect = false;
+    function syncAutoWidescreenOnResize() {
+      if (userToggledAspect || widescreen) return;
+      var vw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0);
+      var vh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
+      if (vh > 0 && (vw / vh) >= 1.48) {
+        applyAspectMode(true);
+        engine.setWidescreenHint(true);
+        if (started) {
+          engine.render(fb32, renderW, renderH);
+          presentFrame();
+          updateHardwareSprite();
+        }
+        if (hudVisible) updateHud();
+      }
+    }
+    window.addEventListener('resize', syncAutoWidescreenOnResize);
+    window.addEventListener('orientationchange', syncAutoWidescreenOnResize);
 
     // iPhone Safari does not expose `Element.requestFullscreen()` on `<div>`/`<canvas>`,
     // only `HTMLVideoElement.webkitEnterFullscreen()`. Pre-arm a muted offscreen mirror
@@ -648,6 +669,7 @@ export function bootNexus7Demo(options) {
     }
 
     function toggleWidescreen() {
+      userToggledAspect = true;
       applyAspectMode(!widescreen);
       engine.setWidescreenHint(widescreen);
       if (started) {
