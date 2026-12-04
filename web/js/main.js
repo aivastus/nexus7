@@ -490,7 +490,12 @@ export function bootNexus7Demo(options) {
     startBtn.disabled = false;
 
     var reqFsFn = root.requestFullscreen || root.webkitRequestFullscreen || null;
-    var hasIosVideoFs = !reqFsFn && typeof HTMLVideoElement !== 'undefined' &&
+    var isStandalonePwa = (typeof navigator !== 'undefined' && navigator.standalone === true) ||
+      (typeof window.matchMedia === 'function' && (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches
+      ));
+    var hasIosVideoFs = !reqFsFn && !isStandalonePwa && typeof HTMLVideoElement !== 'undefined' &&
       typeof HTMLVideoElement.prototype.webkitEnterFullscreen === 'function' &&
       typeof canvas.captureStream === 'function';
     var isTouchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
