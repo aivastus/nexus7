@@ -54,10 +54,11 @@ const MAX_CONTOURS = 4;
 const MAX_PTS = 24;
 const MAX_SLOTS = 64;
 const BLACK_ABGR = packAbgr(0, 0, 0);
-const FLAT_REF_T = 22;
-const FLAT_SPACING_K = 6.45;
-const FLAT_SPEED_PX = 6.75;
-const FLAT_SPACE_PX = 52.0;
+const FLAT_REF_T = 24;
+const FLAT_SPACING_K = 5.5;
+const FLAT_SPEED_PX = 5.75;
+const FLAT_SPACE_PX = 48.0;
+const FLAT_SLOPE = -0.15346;
 
 function sByte(byteOff) {
   return sinQ8((byteOff & 0x0FFF) >> 1);
@@ -357,7 +358,7 @@ export class Part13Scroller {
     this._ensureRibbonBounds();
     const fxOff = (loW - FRAME_W) >> 1; // maps 4:3 active fx=16..335 cleanly into center of loW
     const extraR = Math.max(0, (loW - fxOff) - 335);
-    const fyOff = Math.min(48, Math.max(8, Math.ceil(extraR * 0.12) + 4));
+    const fyOff = Math.min(64, Math.max(20, Math.ceil(extraR * 0.16) + 20));
     const frameH = Math.min(256 - (96 - fyOff), FRAME_H + fyOff * 2);
     this.wBufLoW = loW;
     this.wFrameH = frameH;
@@ -387,11 +388,12 @@ export class Part13Scroller {
     for (let wy = 0; wy < frameH; wy++) {
       const fy = wy - fyOff;
       const rowOff = wy * loW;
-      let v = (fy - 2.0) / 43.0;
-      if (v < 0) v = 0;
-      if (v > 1) v = 1;
       for (let wx = 0; wx < loW; wx++) {
         const fx = wx - fxOff;
+        const topFy = 30.3 - 0.15346 * fx;
+        let v = (fy - topFy) / 43.2;
+        if (v < 0) v = 0;
+        if (v > 1) v = 1;
         let srcX;
         if (fx >= 0 && fx <= R_MAX) {
           srcX = fx;
@@ -775,6 +777,7 @@ export class Part13Scroller {
       const fGlyph = (this.flatMode && slot.flatGi >= 0) ? this.glyphs[slot.flatGi] : null;
       const numC = fGlyph ? fGlyph.numContours : slot.numContours;
       const flatXOff = fGlyph ? (slot.flatX + flatShiftX) : 0;
+      const flatYOff = fGlyph ? ((flatXOff - halfW) * FLAT_SLOPE) : 0;
       for (let ci = 0; ci < numC; ci++) {
         let n;
         if (fGlyph) {
@@ -783,7 +786,7 @@ export class Part13Scroller {
           if (n < 3) continue;
           for (let pi = 0; pi < n; pi++) {
             sxArr[pi] = fc.px[pi] + flatXOff;
-            syArr[pi] = fc.py[pi];
+            syArr[pi] = fc.py[pi] + flatYOff;
           }
         } else {
           const c = slot.contours[ci];
@@ -859,18 +862,20 @@ export class Part13Scroller {
     const sx = this.sxScratch;
     const sy = this.syScratch;
     let slotIdx = this.head;
+    const halfLoW = loW * 0.5;
     while (slotIdx !== this.tail) {
       const slot = this.slots[slotIdx];
       const fGlyph = (this.flatMode && slot.flatGi >= 0) ? this.glyphs[slot.flatGi] : null;
       const numC = fGlyph ? fGlyph.numContours : slot.numContours;
       const flatXOff = fGlyph ? (slot.flatX + flatShiftX) : 0;
+      const flatYOff = fGlyph ? ((flatXOff - halfLoW) * FLAT_SLOPE) : 0;
       for (let ci = 0; ci < numC; ci++) {
         if (fGlyph) {
           const fc = fGlyph.flatContours[ci];
           if (fc.count < 3) continue;
           for (let pi = 0; pi < fc.count; pi++) {
             sx[pi] = Math.round(fc.px[pi] + flatXOff);
-            sy[pi] = Math.round(fc.py[pi] - 96.0 + fyOff);
+            sy[pi] = Math.round(fc.py[pi] + flatYOff - 96.0 + fyOff);
           }
           this.drawFilledPolyW(mask, loW, frameH, sx, sy, fc.count);
         } else {
