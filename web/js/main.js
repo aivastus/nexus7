@@ -19,7 +19,7 @@ import { packAbgr } from './engine/fixed.js';
 import { loadAllAssets } from './assets.js';
 import { DemoEngine, STAGE_MENU } from './engine/demo.js';
 import { buildPart09WideWorkerCode } from './engine/part09_warper.js';
-import { WebAudioDriver } from './audio_driver.js';
+import { WebAudioDriver, isSmartTvBrowser } from './audio_driver.js';
 
 var _G = typeof globalThis !== 'undefined'
   ? globalThis
@@ -724,6 +724,9 @@ export function bootNexus7Demo(options) {
     var audio = new WebAudioDriver(assets['nexus7.mod'], function (sw) {
       vblQueue.push(sw);
     });
+    audio.onAudioEvent = function (tag, detail) {
+      _n7Tel(tag, detail);
+    };
 
     var gpuLabel = '';
     if (gl) {
@@ -1126,7 +1129,7 @@ export function bootNexus7Demo(options) {
     }
 
     function respawnTvWakeVideo() {
-      if (iosVideo) return;
+      if (iosVideo || !isSmartTvBrowser()) return;
       try {
         var v = document.createElement('video');
         // Never trigger fullscreen QuickTime on legacy iOS 7–9 lacking `playsInline`
@@ -1194,7 +1197,7 @@ export function bootNexus7Demo(options) {
     }
 
     function startTvWakeVideo() {
-      if (iosVideo) return;
+      if (iosVideo || !isSmartTvBrowser()) return;
       initWebOsBridgeWake();
       if (tvWakeActive) return;
       tvWakeActive = true;
@@ -1311,14 +1314,15 @@ export function bootNexus7Demo(options) {
             wakeLock = wl;
             wakeLock.addEventListener('release', function () { wakeLock = null; });
           }, function () {
-            startTvWakeVideo();
+            if (isSmartTvBrowser()) startTvWakeVideo();
           });
           return;
         } catch (_) {}
       }
       // Smart TVs (e.g. LG CX OLED webOS 5.0) lack `navigator.wakeLock`:
-      // run our 55-second fresh `uMediaServer` MP4 Blob-URL pulse while active.
-      startTvWakeVideo();
+      // run our 55-second fresh `uMediaServer` HTTP MP4 pulse ONLY on Smart TVs
+      // so iPad/iOS over HTTP never runs a competing 48 kHz AAC `<video>` track!
+      if (isSmartTvBrowser()) startTvWakeVideo();
     }
 
     document.addEventListener('visibilitychange', function () {
@@ -1723,7 +1727,8 @@ export function bootNexus7Demo(options) {
           'ms max=' + dbgStgMaxMs.toFixed(1) + 'ms gapMax=' + Math.round(dbgStgMaxGap) +
           'ms vbls=' + dbgStgSteps + ' drops=' + dbgStgDrops +
           ' | now=' + renderW + 'x' + renderH + (widescreen ? (' W:' + (wideHiresW >>> 1)) : ' 4:3') +
-          (audS ? (' aud=' + audS.mode + '/' + audS.state + ' q=' + audS.qLen + ' lead=' + audS.leadMs + 'ms') : ''));
+          (audS ? (' aud=' + audS.mode + '/' + audS.state + ' c=' + audS.chunkVbls + ' x=' + audS.xfade +
+            ' q=' + audS.qLen + ' lead=' + audS.leadMs + 'ms und=' + audS.underruns + ' fb=' + audS.syncFb + ' clk=' + audS.clkJumps) : ''));
         dbgStgName = stg;
         dbgStgStartMs = dbgNow;
         dbgStgFrames = 0;
@@ -1778,8 +1783,10 @@ export function bootNexus7Demo(options) {
       if (lowResMode) rPath += '-LO';
       var aud = typeof audio.getDebugStats === 'function' ? audio.getDebugStats() : null;
       var audStr = aud
-        ? (aud.mode + '/' + Math.round(aud.sr / 1000) + 'k q=' + aud.qLen + ' lead=' + aud.leadMs + 'ms' +
-           (aud.hasWk ? (' wk=' + aud.wkIn + '+' + aud.wkQ) : ''))
+        ? (aud.mode + '/' + Math.round(aud.sr / 1000) + 'k c=' + aud.chunkVbls + ' x=' + aud.xfade +
+           ' q=' + aud.qLen + ' lead=' + aud.leadMs + 'ms' +
+           (aud.hasWk ? (' wk=' + aud.wkIn + '+' + aud.wkQ) : '') +
+           ' und=' + aud.underruns + ' fb=' + aud.syncFb + ' clk=' + aud.clkJumps)
         : (audio.mode || 'init');
 
       if (!dbgLastTelemMs || (dbgNow - dbgLastTelemMs) >= 2000) {
@@ -2278,7 +2285,8 @@ export function bootNexus7Demo(options) {
       audioInitPromise.then(function () {
         var audInfo = typeof audio.getDebugStats === 'function' ? audio.getDebugStats() : null;
         _n7Tel('AUDIO', 'ready in ' + (nowMs() - t0).toFixed(0) + 'ms mode=' + audio.mode +
-          (audInfo ? (' sr=' + audInfo.sr + ' bl=' + audInfo.baseLatMs + 'ms wk=' + (audInfo.hasWk ? 1 : 0)) : ''));
+          (audInfo ? (' sr=' + audInfo.sr + ' bl=' + audInfo.baseLatMs + 'ms wk=' + (audInfo.hasWk ? 1 : 0) +
+            ' c=' + audInfo.chunkVbls + ' x=' + audInfo.xfade) : ''));
         requestWakeLock();
         schedulePrePlaybackWarmups();
         var waitMs = Math.max(0, START_PAUSE_MS - (nowMs() - t0));

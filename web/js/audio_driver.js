@@ -4,13 +4,12 @@
  * Drives the 4-channel Paula ProTracker player (`ModPlayer`) via:
  *   1. **Primary (Modern HTTPS / localhost)**: `AudioWorkletNode` instantiated
  *      from an inline `Blob` URL running on the dedicated real-time audio thread.
- *   2. **Fallback (iOS 9–14 Safari & `file://` origins)**: Lookahead
- *      `AudioBufferSourceNode` scheduler queueing 0.5 s stereo chunks ~1.5 s
- *      ahead into native C++ CoreAudio / OS mixer threads. Because audio plays
- *      off the main thread in native hardware buffers, music stays 100% crisp
- *      and crackle-free even on a 2011 iPad 2 (iOS 9.3.5) when heavy 3D frames
- *      take > 25 ms — while `pollVbls()` locks visuals to `ctx.currentTime` at
- *      exact 50.000 Hz!
+ *   2. **Fallback (iOS Safari / Smart TV / `http://` origins)**: Quantum-aligned
+ *      lookahead `AudioBufferSourceNode` scheduler queueing 1.28 s stereo chunks
+ *      ~2.6 s ahead into native C++ CoreAudio / OS mixer threads with seamless
+ *      32-sample overlap-add crossfades. Because audio plays off the main
+ *      thread in native hardware buffers, music stays crisp and glitch-free
+ *      while `pollVbls()` locks visuals to `ctx.currentTime` at exact 50.000 Hz!
  */
 
 import { ModPlayer, PAL_VBL_HZ, buildModPlayerWorkletCode, buildModWorkerCode } from './engine/mod_player.js';
@@ -19,8 +18,11 @@ var _G = typeof globalThis !== 'undefined'
   ? globalThis
   : (typeof window !== 'undefined' ? window : self);
 
-var CHUNK_VBLS = 10;         // 0.20 s chunks (fast pre-roll + snappy Worker streaming)
-var LOOKAHEAD_SEC = 2.0;     // Keep 2.0 s of native audio queued ahead of ctx.currentTime
+var CHUNK_VBLS = 64;         // 1.28 s chunks: exact 128-frame render quanta at BOTH 44.1 kHz (56448 = 441*128) and 48 kHz (61440 = 480*128)!
+var LOOKAHEAD_SEC = 2.6;     // Keep 2.6 s of native audio queued ahead of ctx.currentTime
+var RENDER_QUANTUM = 128;    // Standard Web Audio API render quantum in sample frames
+var XFADE_FRAMES = 32;       // 0.72 ms zero-latency partition-of-unity crossfade at chunk seams
+var DESIRED_WORKER_QUEUE = 4;
 var VBL_PERIOD_SEC = 1.0 / PAL_VBL_HZ;
 
 function perfNowMs() {
@@ -29,7 +31,7 @@ function perfNowMs() {
     : Date.now();
 }
 
-function isSmartTvBrowser() {
+export function isSmartTvBrowser() {
   var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
   return /(NetCast|Web0S|webOS|Tizen|SmartTV|SMART-TV|BRAVIA|HbbTV|Viera|CrKey)/i.test(ua);
 }
@@ -58,11 +60,22 @@ export class WebAudioDriver {
     this.muted = false;
     this._blobUrl = null;
 
-    // Lookahead AudioBufferSourceNode scheduler state (Smart TV / iOS 9 / file:// fallback)
+    // Lookahead AudioBufferSourceNode scheduler state (Smart TV / iOS / http:// fallback)
     this._activeSources = [];
     this._vblTimeline = [];
     this._nextChunkTime = 0;
+    this._schedSamplePos = 0;
+    this._stagedChunk = null;
+    this._nextChunkApplyFadeIn = false;
     this._schedTimer = 0;
+    this.onAudioEvent = null;
+    this._dbgChunksScheduled = 0;
+    this._dbgUnderruns = 0;
+    this._dbgLastLateMs = 0;
+    this._dbgSyncFallbacks = 0;
+    this._dbgClockJumps = 0;
+    this._dbgStateEvents = 0;
+    this._dbgLastSeenState = '';
 
     // Off-thread Worker pre-render queue & PLL clock interpolation (unlocks 50/60/120 Hz!)
     this._worker = null;
@@ -108,9 +121,10 @@ export class WebAudioDriver {
       : Promise.resolve();
 
     // Emit a 1-sample silent buffer directly to `destination` inside the tap
-    // gesture — the classic iOS 9 Safari WebKit unlock sequence.
+    // gesture — using the context's native sample rate so CoreAudio doesn't configure SRC first.
     try {
-      var buf = this.ctx.createBuffer(1, 1, 22050);
+      var unlockSr = (this.ctx && this.ctx.sampleRate) ? this.ctx.sampleRate : 44100;
+      var buf = this.ctx.createBuffer(1, 1, unlockSr);
       var src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.ctx.destination);
@@ -242,7 +256,13 @@ export class WebAudioDriver {
         if (!m || m.type !== 'chunk') return;
         if ((m.gen | 0) !== (self._workerGen | 0)) return;
         if (self._workerInFlight > 0) self._workerInFlight--;
+        m.l = new Float32Array(m.lBuf);
+        m.r = new Float32Array(m.rBuf);
+        m.sw = new Int32Array(m.swBuf);
         self._workerQueue.push(m);
+        if (self.mode === 'buffer' && !self.paused) {
+          self._pumpBufferQueue();
+        }
       };
       w.onerror = function () {
         try { w.terminate(); } catch (_) {}
@@ -252,7 +272,7 @@ export class WebAudioDriver {
       this._worker = w;
       var modCopy = new Uint8Array(this.modBytes.byteLength);
       modCopy.set(this.modBytes);
-      var initCount = 12;
+      var initCount = DESIRED_WORKER_QUEUE;
       this._workerInFlight = initCount;
       w.postMessage({
         type: 'init',
@@ -289,6 +309,14 @@ export class WebAudioDriver {
     this._wAlpha = 0;
   }
 
+  _alignOriginSample(delaySec) {
+    var sr = this.ctx.sampleRate;
+    var targetSec = this.ctx.currentTime + Math.max(0.05, delaySec || 0);
+    var q = Math.ceil((targetSec * sr) / RENDER_QUANTUM) * RENDER_QUANTUM;
+    this._schedSamplePos = q;
+    this._nextChunkTime = (q + 1e-5) / sr;
+  }
+
   _initBufferScheduler(pos, row, delaySec) {
     var self = this;
     var player = new ModPlayer(this.modBytes, this.ctx.sampleRate);
@@ -296,15 +324,37 @@ export class WebAudioDriver {
     this.fallbackPlayer = player;
     this._clearScheduledBuffers();
     this._resetClockPll();
+    this._dbgChunksScheduled = 0;
+    this._dbgUnderruns = 0;
+    this._dbgLastLateMs = 0;
+    this._dbgSyncFallbacks = 0;
+    this._dbgClockJumps = 0;
+    this._dbgStateEvents = 0;
+    this._dbgLastSeenState = this.ctx.state || '';
 
-    // Pre-roll two 10-VBL chunks (0.40 s) synchronously in tap gesture to lock iOS/TV hardware audio,
-    // and stream all remaining 10-VBL chunks off-thread from our Blob Worker!
+    // Pre-roll quantum-aligned 64-VBL (1.28 s) chunk synchronously during user gesture,
+    // and stream remaining chunks off-thread from our Blob Worker with 32-sample crossfades.
     this.paused = false;
-    var firstDelay = Math.max(0.05, delaySec || 0);
-    this._nextChunkTime = this.ctx.currentTime + firstDelay;
+    var effectiveDelay = Math.max(0.05, delaySec || 0);
+    this._alignOriginSample(effectiveDelay);
     this._scheduleSingleSyncChunk(CHUNK_VBLS);
-    this._scheduleSingleSyncChunk(CHUNK_VBLS);
-    this._initModWorker(pos, row, CHUNK_VBLS * 2);
+    this._initModWorker(pos, row, CHUNK_VBLS);
+    if (!this._worker || effectiveDelay < 0.15) {
+      this._scheduleSingleSyncChunk(CHUNK_VBLS);
+      if (this._worker) {
+        this._workerGen++;
+        this._workerInFlight = DESIRED_WORKER_QUEUE;
+        this._worker.postMessage({
+          type: 'seek',
+          gen: this._workerGen,
+          pos: pos,
+          row: row,
+          skipVbls: CHUNK_VBLS * 2,
+          chunkVbls: CHUNK_VBLS,
+          count: DESIRED_WORKER_QUEUE,
+        });
+      }
+    }
     this._pumpBufferQueue();
 
     if (this._schedTimer) clearInterval(this._schedTimer);
@@ -323,19 +373,44 @@ export class WebAudioDriver {
     this._activeSources.length = 0;
     this._vblTimeline.length = 0;
     this._workerQueue.length = 0;
+    this._stagedChunk = null;
+    this._nextChunkApplyFadeIn = false;
   }
 
-  _schedulePcmChunk(outL, outR, swList, vblCount, frames) {
-    var chunkStart = this._nextChunkTime;
-    var audioBuf = this.ctx.createBuffer(2, frames, this.ctx.sampleRate);
-    audioBuf.getChannelData(0).set(outL);
-    audioBuf.getChannelData(1).set(outR);
+  _commitChunkToCtx(chunk, nextL, nextR) {
+    var sr = this.ctx.sampleRate;
+    var chunkStart = (chunk.samplePos + 1e-5) / sr;
+    var hasTail = !!(nextL && nextR && nextL.length >= XFADE_FRAMES);
+    var fadeIn = !!chunk.applyFadeIn;
+    var bufFrames = chunk.frames + (hasTail ? XFADE_FRAMES : 0);
+    var audioBuf = this.ctx.createBuffer(2, bufFrames, sr);
+    var ch0 = audioBuf.getChannelData(0);
+    var ch1 = audioBuf.getChannelData(1);
+    ch0.set(chunk.outL, 0);
+    ch1.set(chunk.outR, 0);
+    if (fadeIn) {
+      var fiLen = chunk.frames < XFADE_FRAMES ? chunk.frames : XFADE_FRAMES;
+      for (var i = 0; i < fiLen; i++) {
+        var wIn = i / XFADE_FRAMES;
+        ch0[i] *= wIn;
+        ch1[i] *= wIn;
+      }
+    }
+    if (hasTail) {
+      var base = chunk.frames;
+      for (var j = 0; j < XFADE_FRAMES; j++) {
+        var wOut = 1.0 - (j / XFADE_FRAMES);
+        ch0[base + j] = nextL[j] * wOut;
+        ch1[base + j] = nextR[j] * wOut;
+      }
+    }
+    this._nextChunkApplyFadeIn = hasTail;
 
     var timeline = this._vblTimeline;
-    var tickSec = (frames / CHUNK_VBLS) / this.ctx.sampleRate;
-    var tickBase = CHUNK_VBLS > vblCount ? (CHUNK_VBLS - vblCount) : 0;
-    for (var i = 0; i < vblCount; i++) {
-      timeline.push({ time: chunkStart + (i + tickBase) * tickSec, sw: swList[i] });
+    var tickSec = (chunk.frames / CHUNK_VBLS) / sr;
+    var tickBase = CHUNK_VBLS > chunk.vblCount ? (CHUNK_VBLS - chunk.vblCount) : 0;
+    for (var k = 0; k < chunk.vblCount; k++) {
+      timeline.push({ time: chunkStart + (k + tickBase) * tickSec, sw: chunk.swList[k] });
     }
 
     var src = this.ctx.createBufferSource();
@@ -349,8 +424,42 @@ export class WebAudioDriver {
     if (typeof src.start === 'function') src.start(chunkStart);
     else if (typeof src.noteOn === 'function') src.noteOn(chunkStart);
     this._activeSources.push(src);
+    this._dbgChunksScheduled++;
+  }
 
-    this._nextChunkTime = chunkStart + frames / this.ctx.sampleRate;
+  _schedulePcmChunk(outL, outR, swList, vblCount, frames) {
+    var sr = this.ctx.sampleRate;
+    var samplePos = this._schedSamplePos;
+    this._schedSamplePos = samplePos + frames;
+    this._nextChunkTime = (this._schedSamplePos + 1e-5) / sr;
+
+    if (this._stagedChunk) {
+      var prev = this._stagedChunk;
+      this._stagedChunk = null;
+      this._commitChunkToCtx(prev, outL, outR);
+    }
+
+    this._stagedChunk = {
+      outL: outL,
+      outR: outR,
+      swList: swList,
+      vblCount: vblCount,
+      frames: frames,
+      samplePos: samplePos,
+      applyFadeIn: this._nextChunkApplyFadeIn,
+    };
+  }
+
+  _flushStagedWithQueuePeek() {
+    if (!this._stagedChunk) return false;
+    if (this._workerQueue.length > 0) {
+      var peek = this._workerQueue[0];
+      var s = this._stagedChunk;
+      this._stagedChunk = null;
+      this._commitChunkToCtx(s, peek.l, peek.r);
+      return true;
+    }
+    return false;
   }
 
   _scheduleSingleSyncChunk(vblCount) {
@@ -371,26 +480,51 @@ export class WebAudioDriver {
     if (this.mode !== 'buffer' && !this.fallbackPlayer) return;
     if (!this.ctx || !this.fallbackPlayer || this.paused) return;
 
+    var sr = this.ctx.sampleRate;
     var now = this.ctx.currentTime;
-    if (this._nextChunkTime < now - 0.1) {
-      this._nextChunkTime = now + 0.05;
+    var curSt = this.ctx.state || '';
+    if (curSt !== this._dbgLastSeenState) {
+      this._dbgLastSeenState = curSt;
+      this._dbgStateEvents++;
+      if (typeof this.onAudioEvent === 'function') {
+        this.onAudioEvent('AUDSTATE', 'state=' + curSt + ' t=' + now.toFixed(3));
+      }
     }
+
+    var schedEndSec = this._schedSamplePos / sr;
+    if (schedEndSec < now - 0.05) {
+      this._dbgUnderruns++;
+      this._dbgLastLateMs = Math.round((now - schedEndSec) * 1000);
+      if (this._stagedChunk && (this._stagedChunk.samplePos / sr) < now - 0.05) {
+        this._stagedChunk = null;
+        this._nextChunkApplyFadeIn = false;
+      }
+      var snapQ = Math.ceil(((now + 0.06) * sr) / RENDER_QUANTUM) * RENDER_QUANTUM;
+      this._schedSamplePos = snapQ;
+      this._nextChunkTime = (snapQ + 1e-5) / sr;
+      if (typeof this.onAudioEvent === 'function') {
+        this.onAudioEvent('AUDGLITCH', 'underrun=' + this._dbgUnderruns + ' lateMs=' + this._dbgLastLateMs);
+      }
+    }
+
+    // Flush staged chunk immediately once its successor is already sitting in _workerQueue
+    this._flushStagedWithQueuePeek();
 
     var targetHorizon = now + LOOKAHEAD_SEC;
     if (this._worker) {
-      while (this._nextChunkTime < targetHorizon && this._workerQueue.length > 0) {
+      while ((this._schedSamplePos / sr) < targetHorizon && this._workerQueue.length > 0) {
         var msg = this._workerQueue.shift();
-        this._schedulePcmChunk(
-          new Float32Array(msg.lBuf),
-          new Float32Array(msg.rBuf),
-          new Int32Array(msg.swBuf),
-          msg.vbls,
-          msg.frames
-        );
-        // Keep fallbackPlayer in sync only if Worker dies
+        this._schedulePcmChunk(msg.l, msg.r, msg.sw, msg.vbls, msg.frames);
       }
-      var desiredQueued = 8;
-      var deficit = desiredQueued - (this._workerQueue.length + this._workerInFlight);
+      this._flushStagedWithQueuePeek();
+      // Safety deadline: never hold a staged chunk past 60 ms before its scheduled hardware time
+      if (this._stagedChunk && ((this._stagedChunk.samplePos / sr) - now) < 0.06) {
+        var deadlineChunk = this._stagedChunk;
+        this._stagedChunk = null;
+        this._dbgSyncFallbacks++;
+        this._commitChunkToCtx(deadlineChunk, null, null);
+      }
+      var deficit = DESIRED_WORKER_QUEUE - (this._workerQueue.length + this._workerInFlight);
       if (deficit > 0) {
         this._workerInFlight += deficit;
         this._worker.postMessage({
@@ -403,9 +537,15 @@ export class WebAudioDriver {
       return;
     }
 
-    // Main-thread fallback (when Web Workers are unavailable): limit to 1 chunk of 10 VBLs (< 3 ms)
-    if (this._nextChunkTime < targetHorizon) {
+    // Main-thread fallback (when Web Workers are unavailable)
+    if ((this._schedSamplePos / sr) < targetHorizon) {
+      this._dbgSyncFallbacks++;
       this._scheduleSingleSyncChunk(CHUNK_VBLS);
+    }
+    if (this._stagedChunk && ((this._stagedChunk.samplePos / sr) - now) < 0.06) {
+      var fbChunk = this._stagedChunk;
+      this._stagedChunk = null;
+      this._commitChunkToCtx(fbChunk, null, null);
     }
   }
 
@@ -483,6 +623,7 @@ export class WebAudioDriver {
       var err = smoothNow - rawNow;
       if (err < -0.10 || err > 0.25) {
         // Recover cleanly after tab suspension or audio output re-routing
+        this._dbgClockJumps++;
         smoothNow = rawNow;
       } else {
         if (stepped && err >= -0.02 && err <= 0.065) {
@@ -518,7 +659,9 @@ export class WebAudioDriver {
     } else {
       this.vblAlpha = 0;
     }
-    if (this._nextChunkTime < rawNow + LOOKAHEAD_SEC) {
+    var sr = this.ctx.sampleRate || 44100;
+    var committedEndSec = (this._stagedChunk ? this._stagedChunk.samplePos : this._schedSamplePos) / sr;
+    if (committedEndSec < rawNow + LOOKAHEAD_SEC || (this._stagedChunk && this._workerQueue.length > 0)) {
       this._pumpBufferQueue();
     }
   }
@@ -543,7 +686,9 @@ export class WebAudioDriver {
     var leadMs = 0;
     var qLen = 0;
     if (this.mode === 'buffer' && this.ctx) {
-      leadMs = Math.round((this._nextChunkTime - this.ctx.currentTime) * 1000);
+      var effSr = sr || 44100;
+      var committedEnd = (this._stagedChunk ? this._stagedChunk.samplePos : this._schedSamplePos) / effSr;
+      leadMs = Math.round((committedEnd - this.ctx.currentTime) * 1000);
       qLen = this._vblTimeline.length;
     } else if (this.mode === 'worklet') {
       qLen = this._wVblTimeline.length;
@@ -559,6 +704,14 @@ export class WebAudioDriver {
       wkIn: this._workerInFlight | 0,
       wkQ: this._workerQueue.length,
       hasWk: !!this._worker,
+      chunkVbls: CHUNK_VBLS,
+      xfade: XFADE_FRAMES,
+      chunks: this._dbgChunksScheduled | 0,
+      underruns: this._dbgUnderruns | 0,
+      lateMs: this._dbgLastLateMs | 0,
+      syncFb: this._dbgSyncFallbacks | 0,
+      clkJumps: this._dbgClockJumps | 0,
+      stateEv: this._dbgStateEvents | 0,
     };
   }
 
@@ -579,19 +732,22 @@ export class WebAudioDriver {
       this._resetClockPll();
       this.fallbackPlayer.seek(pos, row);
       if (!this.paused && this.ctx) {
-        this._nextChunkTime = this.ctx.currentTime + 0.05;
-        this._scheduleSingleSyncChunk(10);
+        this._alignOriginSample(0.08);
+        this._nextChunkApplyFadeIn = true;
+        this._scheduleSingleSyncChunk(CHUNK_VBLS);
         if (this._worker) {
-          this._workerInFlight = 8;
+          this._workerInFlight = DESIRED_WORKER_QUEUE;
           this._worker.postMessage({
             type: 'seek',
             gen: this._workerGen,
             pos: pos,
             row: row,
-            skipVbls: 10,
+            skipVbls: CHUNK_VBLS,
             chunkVbls: CHUNK_VBLS,
-            count: 8,
+            count: DESIRED_WORKER_QUEUE,
           });
+        } else {
+          this._scheduleSingleSyncChunk(CHUNK_VBLS);
         }
         this._pumpBufferQueue();
       }
