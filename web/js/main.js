@@ -1379,10 +1379,16 @@ export function bootNexus7Demo(options) {
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
+        if (isIosDevice() && typeof audio.setBackgroundFade === 'function') {
+          audio.setBackgroundFade(true);
+        }
         if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS) {
           activateEndYearEasterEgg('visibility-hidden');
         }
       } else if (document.visibilityState === 'visible') {
+        if (isIosDevice() && typeof audio.setBackgroundFade === 'function') {
+          audio.setBackgroundFade(false);
+        }
         if ((starting || started) && !engine.paused && !endWakeDisabled) {
           requestWakeLock();
         }
@@ -1390,6 +1396,9 @@ export function bootNexus7Demo(options) {
     });
 
     window.addEventListener('pagehide', function () {
+      if (typeof audio.setBackgroundFade === 'function') {
+        audio.setBackgroundFade(true);
+      }
       if (endWakeDisabled && !endYearActivated && (Date.now() - endStageEnteredWallMs) >= END_EASTEREGG_MIN_MS) {
         activateEndYearEasterEgg('pagehide');
       }
