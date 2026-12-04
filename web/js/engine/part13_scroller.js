@@ -54,6 +54,10 @@ const MAX_CONTOURS = 4;
 const MAX_PTS = 24;
 const MAX_SLOTS = 64;
 const BLACK_ABGR = packAbgr(0, 0, 0);
+const FLAT_REF_T = 33;
+const FLAT_SPACING_K = 7.2;
+const FLAT_SPEED_PX = 5.95;
+const FLAT_SPACE_PX = 64.0;
 
 function sByte(byteOff) {
   return sinQ8((byteOff & 0x0FFF) >> 1);
@@ -204,6 +208,55 @@ export class Part13Scroller {
         xRaw = readI16LE(vfontRaw, wi * 2);
         wi++;
         if (xRaw < 0) break;
+      }
+    }
+
+    let trimLen = this.scrolltext.length;
+    while (trimLen > 0 && this.scrolltext[trimLen - 1] === 32) {
+      trimLen--;
+    }
+    this.flatTextLen = trimLen;
+
+    // Pre-project canonical 3D beveled glyphs at mid-flight depth `FLAT_REF_T` for
+    // constant-speed widescreen scrolling (preserving full 3D chrome bevels without
+    // right-to-left perspective speedup or width-dependent tempo jumps).
+    let flatGlobalMinX = 1e9;
+    for (let g = 0; g < MAX_GLYPHS; g++) {
+      const glyph = this.glyphs[g];
+      const fContours = new Array(glyph.numContours);
+      let gMaxX = -1e9;
+      for (let ci = 0; ci < glyph.numContours; ci++) {
+        const c = glyph.contours[ci];
+        const px = new Float32Array(c.count);
+        const py = new Float32Array(c.count);
+        for (let pi = 0; pi < c.count; pi++) {
+          const cx = c.x[pi] + FLAT_REF_T * this.velX;
+          const cy = c.y[pi] + FLAT_REF_T * this.velY;
+          const cz = c.z[pi] + FLAT_REF_T * this.velZ;
+          const d = cz / 256.0 + 128.0;
+          const sx = cx / d;
+          const sy = cy / d + 144.0;
+          px[pi] = sx;
+          py[pi] = sy;
+          if (sx < flatGlobalMinX) flatGlobalMinX = sx;
+          if (sx > gMaxX) gMaxX = sx;
+        }
+        fContours[ci] = { px: px, py: py, count: c.count };
+      }
+      glyph.flatContours = fContours;
+      glyph.flatMaxPx = gMaxX;
+      glyph.flatAdvPx = glyph.widthVbls * FLAT_SPACING_K;
+    }
+    if (flatGlobalMinX < 1e8) {
+      for (let g = 0; g < MAX_GLYPHS; g++) {
+        const glyph = this.glyphs[g];
+        glyph.flatMaxPx -= flatGlobalMinX;
+        for (let ci = 0; ci < glyph.numContours; ci++) {
+          const fc = glyph.flatContours[ci];
+          for (let pi = 0; pi < fc.count; pi++) {
+            fc.px[pi] -= flatGlobalMinX;
+          }
+        }
       }
     }
 
@@ -370,7 +423,15 @@ export class Part13Scroller {
     this.prevFrameIdx = 2;
     this.slots = [];
     for (let si = 0; si < MAX_SLOTS; si++) {
-      this.slots.push({ contours: [], numContours: 0, timer: 0, spawnedNext: false });
+      this.slots.push({
+        contours: [],
+        numContours: 0,
+        timer: 0,
+        spawnedNext: false,
+        flatGi: -1,
+        flatX: 0,
+        flatMaxPx: 0,
+      });
     }
     this.head = 0;
     this.tail = 1;
@@ -378,6 +439,11 @@ export class Part13Scroller {
     this.slots[0].timer = 1;
     this.textPos = 0;
     this.finished = false;
+    this.scrollExited = false;
+    this.flatMode = false;
+    this.flatNextX = 0;
+    this.flatAllSpawned = false;
+    this.flatIdlePause = 0;
     this._stepVelX = this.velX;
     this._stepVelY = this.velY;
     this._stepVelZ = this.velZ;
@@ -495,22 +561,87 @@ export class Part13Scroller {
     this.prevFrameIdx = this.frameIdx;
     this.frameIdx = (this.frameIdx + 1) & (NUM_FRAMES - 1);
 
-    // 2. Step all active 3D characters & spawn/retire (width-compensated scroll speed in widescreen
-    //    so longer diagonal travel finishes clearing the screen cleanly before Flying 3D Triangle)
+    // 2. Step active characters & spawn/retire:
+    //    - 4:3 (`activeWideW <= 320`): bit-exact Amiga 3D trajectory for Zig parity
+    //    - Widescreen (`activeWideW > 320`): flattened constant horizontal `FLAT_SPEED_PX`
+    //      across the whole viewport with clean off-left completion (`scrollExited`)
     const activeWideW = this.wideLoW > 320 ? this.wideLoW : (this.wideEnabled ? 424 : 0);
-    const extraHalf = activeWideW > 320 ? (activeWideW - 320) * 0.5 : 0;
-    const spawnBackDist = extraHalf > 0 ? Math.ceil(extraHalf * 0.25 + extraHalf * extraHalf * 0.00055) : 0;
-    const leftExtraDist = extraHalf > 0 ? Math.ceil(extraHalf * 0.14) : 0;
-    const speedScale = extraHalf > 0 ? ((1618 + spawnBackDist + leftExtraDist) / 1630) : 1.0;
-    const vx = this.velX * speedScale;
-    const vy = this.velY * speedScale;
-    const vz = this.velZ * speedScale;
+    if (activeWideW > 320) {
+      if (!this.flatMode) {
+        this.flatMode = true;
+        this.head = 0;
+        this.tail = 0;
+        this.textPos = 0;
+        this.flatNextX = activeWideW + 8;
+        this.flatAllSpawned = false;
+        this.scrollExited = false;
+        this.flatIdlePause = 0;
+      }
+
+      let si = this.head;
+      while (si !== this.tail) {
+        this.slots[si].flatX -= FLAT_SPEED_PX;
+        si = (si + 1) & (MAX_SLOTS - 1);
+      }
+      this.flatNextX -= FLAT_SPEED_PX;
+
+      while (this.head !== this.tail) {
+        const hs = this.slots[this.head];
+        if (hs.flatX + hs.flatMaxPx < -6) {
+          this.head = (this.head + 1) & (MAX_SLOTS - 1);
+        } else {
+          break;
+        }
+      }
+
+      while (!this.flatAllSpawned && this.flatNextX <= activeWideW + 8) {
+        if (this.textPos < this.flatTextLen) {
+          const ch = this.scrolltext[this.textPos++];
+          const gi = charToGlyph(ch);
+          if (gi >= 0) {
+            const g = this.glyphs[gi];
+            const nextSlot = this.tail;
+            if (((nextSlot + 1) & (MAX_SLOTS - 1)) === this.head) break;
+            const ns = this.slots[nextSlot];
+            ns.flatGi = gi;
+            ns.flatX = this.flatNextX;
+            ns.flatMaxPx = g.flatMaxPx;
+            ns.numContours = g.numContours;
+            this.tail = (nextSlot + 1) & (MAX_SLOTS - 1);
+            this.flatNextX += g.flatAdvPx;
+          } else {
+            this.flatNextX += FLAT_SPACE_PX;
+          }
+        } else {
+          this.flatAllSpawned = true;
+          this.finished = true;
+        }
+      }
+
+      if (this.flatAllSpawned && this.head === this.tail) {
+        this.scrollExited = true;
+        this.flatIdlePause++;
+        if (this.flatIdlePause > 120) {
+          this.textPos = 0;
+          this.flatNextX = activeWideW + 8;
+          this.flatAllSpawned = false;
+          this.flatIdlePause = 0;
+        }
+      }
+
+      this.dirty = true;
+      this.wideDirty = true;
+      return;
+    }
+
+    this.flatMode = false;
+    const vx = this.velX;
+    const vy = this.velY;
+    const vz = this.velZ;
     this._stepVelX = vx;
     this._stepVelY = vy;
     this._stepVelZ = vz;
-    this._stepSpeed = speedScale;
-
-    const retireTimer = extraHalf > 0 ? -(65 + spawnBackDist + leftExtraDist) : -65;
+    this._stepSpeed = 1;
 
     let slotIdx = this.head;
     while (slotIdx !== this.tail) {
@@ -524,53 +655,52 @@ export class Part13Scroller {
         }
       }
 
-      slot.timer -= speedScale;
-      if (slot.timer <= 0 && !slot.spawnedNext) {
-        const carryFrac = -slot.timer;
-        slot.spawnedNext = true;
-        {
-          const nextSlot = this.tail;
-          if (this.textPos < this.scrolltext.length) {
-            const ch = this.scrolltext[this.textPos++];
-            const gi = charToGlyph(ch);
-            if (gi >= 0) {
-              const g = this.glyphs[gi];
-              const contours = cloneContours(g.contours, g.numContours, speedScale > 1.0);
-              const shiftDist = spawnBackDist - carryFrac;
-              if (shiftDist !== 0) {
-                const bx = this.velX * shiftDist;
-                const by = this.velY * shiftDist;
-                const bz = this.velZ * shiftDist;
-                for (let ci = 0; ci < g.numContours; ci++) {
-                  const c = contours[ci];
-                  for (let pi = 0; pi < c.count; pi++) {
-                    c.x[pi] -= bx;
-                    c.y[pi] -= by;
-                    c.z[pi] -= bz;
-                  }
-                }
-              }
-              this.slots[nextSlot] = {
-                contours: contours,
-                numContours: g.numContours,
-                timer: g.widthVbls - carryFrac,
-                spawnedNext: false,
-              };
-            } else {
-              this.slots[nextSlot] = { contours: [], numContours: 0, timer: 11 - carryFrac, spawnedNext: false };
-            }
+      slot.timer--;
+      if (slot.timer === 0) {
+        const nextSlot = this.tail;
+        if (this.textPos < this.scrolltext.length) {
+          const ch = this.scrolltext[this.textPos++];
+          const gi = charToGlyph(ch);
+          if (gi >= 0) {
+            const g = this.glyphs[gi];
+            this.slots[nextSlot] = {
+              contours: cloneContours(g.contours, g.numContours, false),
+              numContours: g.numContours,
+              timer: g.widthVbls,
+              spawnedNext: false,
+              flatGi: -1,
+              flatX: 0,
+              flatMaxPx: 0,
+            };
           } else {
-            this.finished = true;
-            this.textPos = 0;
-            // Clean black trailing breath after "liar!" exits off left before restarting loop
-            const gapTicks = activeWideW > 320 ? Math.round((100 + spawnBackDist + leftExtraDist) * speedScale) : 11;
-            this.slots[nextSlot] = { contours: [], numContours: 0, timer: gapTicks - carryFrac, spawnedNext: false };
+            this.slots[nextSlot] = {
+              contours: [],
+              numContours: 0,
+              timer: 11,
+              spawnedNext: false,
+              flatGi: -1,
+              flatX: 0,
+              flatMaxPx: 0,
+            };
           }
-          this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
+        } else {
+          this.finished = true;
+          this.scrollExited = true;
+          this.textPos = 0;
+          this.slots[nextSlot] = {
+            contours: [],
+            numContours: 0,
+            timer: 11,
+            spawnedNext: false,
+            flatGi: -1,
+            flatX: 0,
+            flatMaxPx: 0,
+          };
         }
+        this.tail = (this.tail + 1) & (MAX_SLOTS - 1);
       }
 
-      if (slot.timer <= retireTimer && slot.spawnedNext) {
+      if (slot.timer === -65) {
         this.head = (this.head + 1) & (MAX_SLOTS - 1);
       }
 
@@ -617,6 +747,7 @@ export class Part13Scroller {
     }
 
     const back = a > 0 ? (1 - a) : 0;
+    const flatShiftX = this.flatMode ? (FLAT_SPEED_PX * back) : 0;
     const ox = this._stepVelX * back;
     const oy = this._stepVelY * back;
     const oz = this._stepVelZ * back;
@@ -638,21 +769,35 @@ export class Part13Scroller {
     let slotIdx = this.head;
     while (slotIdx !== this.tail) {
       const slot = this.slots[slotIdx];
-      for (let ci = 0; ci < slot.numContours; ci++) {
-        const c = slot.contours[ci];
-        const n = c.count;
-        if (n < 3) continue;
-        let ok = true;
-        for (let pi = 0; pi < n; pi++) {
-          const denom = (c.z[pi] - oz) / 256.0 + 128.0;
-          if (denom <= 1.0) {
-            ok = false;
-            break;
+      const fGlyph = (this.flatMode && slot.flatGi >= 0) ? this.glyphs[slot.flatGi] : null;
+      const numC = fGlyph ? fGlyph.numContours : slot.numContours;
+      const flatXOff = fGlyph ? (slot.flatX + flatShiftX) : 0;
+      for (let ci = 0; ci < numC; ci++) {
+        let n;
+        if (fGlyph) {
+          const fc = fGlyph.flatContours[ci];
+          n = fc.count;
+          if (n < 3) continue;
+          for (let pi = 0; pi < n; pi++) {
+            sxArr[pi] = fc.px[pi] + flatXOff;
+            syArr[pi] = fc.py[pi];
           }
-          sxArr[pi] = (c.x[pi] - ox) / denom + halfW;
-          syArr[pi] = (c.y[pi] - oy) / denom + 144.0;
+        } else {
+          const c = slot.contours[ci];
+          n = c.count;
+          if (n < 3) continue;
+          let ok = true;
+          for (let pi = 0; pi < n; pi++) {
+            const denom = (c.z[pi] - oz) / 256.0 + 128.0;
+            if (denom <= 1.0) {
+              ok = false;
+              break;
+            }
+            sxArr[pi] = (c.x[pi] - ox) / denom + halfW;
+            syArr[pi] = (c.y[pi] - oy) / denom + 144.0;
+          }
+          if (!ok) continue;
         }
-        if (!ok) continue;
 
         if (cc < fanStarts.length && fv + n <= maxFanVerts) {
           fanStarts[cc] = fv;
@@ -702,6 +847,7 @@ export class Part13Scroller {
     const fxOff = this.wFxOff;
     const fyOff = this.wFyOff;
     const back = (alpha > 0 && alpha < 1 && this.vbl > 4) ? (1 - alpha) : 0;
+    const flatShiftX = this.flatMode ? (FLAT_SPEED_PX * back) : 0;
     const ox = back > 0 ? Math.round(this._stepVelX * back) : 0;
     const oy = back > 0 ? Math.round(this._stepVelY * back) : 0;
     const oz = back > 0 ? Math.round(this._stepVelZ * back) : 0;
@@ -712,21 +858,34 @@ export class Part13Scroller {
     let slotIdx = this.head;
     while (slotIdx !== this.tail) {
       const slot = this.slots[slotIdx];
-      for (let ci = 0; ci < slot.numContours; ci++) {
-        const c = slot.contours[ci];
-        if (c.count < 3) continue;
-        let ok = true;
-        for (let pi = 0; pi < c.count; pi++) {
-          const denom = ((c.z[pi] - oz) >> 8) + 128;
-          if (denom <= 1) {
-            ok = false;
-            break;
+      const fGlyph = (this.flatMode && slot.flatGi >= 0) ? this.glyphs[slot.flatGi] : null;
+      const numC = fGlyph ? fGlyph.numContours : slot.numContours;
+      const flatXOff = fGlyph ? (slot.flatX + flatShiftX) : 0;
+      for (let ci = 0; ci < numC; ci++) {
+        if (fGlyph) {
+          const fc = fGlyph.flatContours[ci];
+          if (fc.count < 3) continue;
+          for (let pi = 0; pi < fc.count; pi++) {
+            sx[pi] = Math.round(fc.px[pi] + flatXOff);
+            sy[pi] = Math.round(fc.py[pi] - 96.0 + fyOff);
           }
-          sx[pi] = divTrunc(c.x[pi] - ox, denom) + 176 + fxOff;
-          sy[pi] = divTrunc(c.y[pi] - oy, denom) + 48 + fyOff;
-        }
-        if (ok) {
-          this.drawFilledPolyW(mask, loW, frameH, sx, sy, c.count);
+          this.drawFilledPolyW(mask, loW, frameH, sx, sy, fc.count);
+        } else {
+          const c = slot.contours[ci];
+          if (c.count < 3) continue;
+          let ok = true;
+          for (let pi = 0; pi < c.count; pi++) {
+            const denom = ((c.z[pi] - oz) >> 8) + 128;
+            if (denom <= 1) {
+              ok = false;
+              break;
+            }
+            sx[pi] = divTrunc(c.x[pi] - ox, denom) + 176 + fxOff;
+            sy[pi] = divTrunc(c.y[pi] - oy, denom) + 48 + fyOff;
+          }
+          if (ok) {
+            this.drawFilledPolyW(mask, loW, frameH, sx, sy, c.count);
+          }
         }
       }
       slotIdx = (slotIdx + 1) & (MAX_SLOTS - 1);

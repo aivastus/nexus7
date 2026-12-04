@@ -119,6 +119,7 @@ export class DemoEngine {
 
     this.paused = false;
     this.endReached = false;
+    this.wideFlyHoldVbls = 0;
     this.vblCount = 0;
     this.lastSyncWord = 0;
     this.prevStage = ActiveStage.PART1_INTRO;
@@ -257,6 +258,7 @@ export class DemoEngine {
     const row = target[1];
 
     this.endReached = stageId === ActiveStage.PART14_END;
+    this.wideFlyHoldVbls = 0;
     this.music.seek(pos, row);
     this.lastSyncWord = (pos << 8) | row;
 
@@ -281,9 +283,38 @@ export class DemoEngine {
 
     const sw = externalSyncWord !== undefined ? externalSyncWord : this.music.syncWord();
     this.lastSyncWord = sw;
-    if (sw >= 0x273F) this.endReached = true;
+    const isWide = !!(this.wideEnabled || this.wideLoW > 320);
 
-    const stage = this.stageForSyncWord(sw);
+    let stage;
+    if (
+      isWide &&
+      this.prevStage === ActiveStage.PART13_SCROLLER &&
+      this.part13.flatMode &&
+      !this.part13.scrollExited
+    ) {
+      // Wait for widescreen scroller to roll completely off left edge before Part 14
+      stage = ActiveStage.PART13_SCROLLER;
+    } else if (
+      isWide &&
+      this.prevStage === ActiveStage.PART13_SCROLLER &&
+      this.part13.flatMode &&
+      this.part13.scrollExited &&
+      sw >= 0x272E
+    ) {
+      // Launch complete Flying 3D Triangle sequence even if music already halted at $27:3F
+      this.wideFlyHoldVbls = 95;
+      stage = ActiveStage.PART14_FLY;
+    } else if (
+      isWide &&
+      this.prevStage === ActiveStage.PART14_FLY &&
+      (this.wideFlyHoldVbls > 0 || sw < 0x273F)
+    ) {
+      if (this.wideFlyHoldVbls > 0) this.wideFlyHoldVbls--;
+      stage = ActiveStage.PART14_FLY;
+    } else {
+      if (sw >= 0x273F) this.endReached = true;
+      stage = this.stageForSyncWord(sw);
+    }
     if (stage !== this.prevStage) {
       this.resetStage(stage);
       this.prevStage = stage;

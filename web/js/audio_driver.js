@@ -212,7 +212,7 @@ export class WebAudioDriver {
             self._wNextTickMs = firstMs + rem * 20.0;
             self._wPllSmoothMs = pNow;
           } else {
-            self._wNextTickMs += drift * 0.02;
+            self._wNextTickMs += drift * 0.01;
           }
         }
       };
@@ -447,7 +447,9 @@ export class WebAudioDriver {
       }
       if (wFlushed > 0) wtl.splice(0, wFlushed);
       if (this._wLastVblMs > 0) {
-        var wa = (wSmooth - this._wLastVblMs) / 20.0;
+        var wSpan = wtl.length > 0 ? (wtl[0].timeMs - this._wLastVblMs) : 20.0;
+        if (wSpan < 16.0 || wSpan > 24.0) wSpan = 20.0;
+        var wa = (wSmooth - this._wLastVblMs) / wSpan;
         this._wAlpha = wa < 0 ? 0 : (wa > 0.999 ? 0.999 : wa);
       } else {
         this._wAlpha = 0;
