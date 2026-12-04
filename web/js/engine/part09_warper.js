@@ -198,6 +198,20 @@ export class Part09Warper {
     return false;
   }
 
+  /**
+   * Populates `wideBaseR/G/B` from precomputed off-thread Worker buffers.
+   * @param {ArrayBuffer} rBuf
+   * @param {ArrayBuffer} gBuf
+   * @param {ArrayBuffer} bBuf
+   */
+  setWideTexBuffers(rBuf, gBuf, bBuf) {
+    if (this.wideBaseR) return;
+    this.wideBaseR = new Uint8Array(rBuf);
+    this.wideBaseG = new Uint8Array(gBuf);
+    this.wideBaseB = new Uint8Array(bBuf);
+    this._wideBuilder = null;
+  }
+
   _ensureWideTex() {
     if (this.wideTexR) return;
     if (!this.wideBaseR) {
@@ -1211,4 +1225,38 @@ function buildSingleSkullWideTex(raw) {
   const b = createSingleSkullWideBuilder(raw);
   while (!b.step()) {}
   return b.result();
+}
+
+/**
+ * Generates self-contained source code for an off-thread `Worker` that synthesizes
+ * Part 09's 768×768 extended skull texture without blocking main-thread animations.
+ * @returns {string}
+ */
+export function buildPart09WideWorkerCode() {
+  function workerReadU32LE(buf, off) {
+    return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0;
+  }
+  return [
+    "'use strict';",
+    'if (!Math.imul) { Math.imul = function (a, b) { return (((a & 0xffff) * b) + ((((a >>> 16) * b) & 0xffff) << 16)) | 0; }; }',
+    'var WIDE_TEX_W = ' + WIDE_TEX_W + ';',
+    'var readU32LE = ' + workerReadU32LE.toString() + ';',
+    isEdgeBgSample.toString(),
+    buildCleanEdgeProfile.toString(),
+    hash2Noise.toString(),
+    fbmNoise.toString(),
+    sampleHermitePts.toString(),
+    createSingleSkullWideBuilder.toString(),
+    'self.onmessage = function (ev) {',
+    '  var raw = new Uint8Array(ev.data);',
+    '  var b = createSingleSkullWideBuilder(raw);',
+    '  function tick() {',
+    '    if (!b.step()) { setTimeout(tick, 10); return; }',
+    '    var res = b.result();',
+    '    var rBuf = res[0].buffer, gBuf = res[1].buffer, bBuf = res[2].buffer;',
+    '    self.postMessage({ rBuf: rBuf, gBuf: gBuf, bBuf: bBuf }, [rBuf, gBuf, bBuf]);',
+    '  }',
+    '  tick();',
+    '};',
+  ].join('\n');
 }

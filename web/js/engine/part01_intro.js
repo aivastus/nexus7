@@ -144,8 +144,13 @@ export class Part01Intro {
     this.textOverlay = new Uint8Array(SRC_W * SRC_H);
     this.textDirtyMinY = SRC_H;
     this.textDirtyMaxY = -1;
+    this.textDirtyMinX = SRC_W;
+    this.textDirtyMaxX = -1;
     this.palette64 = new Uint32Array(64);
     this.lineRgb = new Uint32Array(SRC_W);
+    // 16-frame chunky & dstW-resampled caches populated lazily on first display of each slot.
+    this.chunkySlots = new Array(16);
+    this.resampSlots = new Array(16);
 
     // Pre-unpack 39 glyphs' 32×38 2bpp bitplane masks once at init so moving-letter
     // frames never call `readU32BE` or test empty rows/pixels in the hot loop.
@@ -161,8 +166,6 @@ export class Part01Intro {
 
     this.wordLetters = [];
     this._sampleW = 0;
-    this._sampleByte = null;
-    this._sampleShift = null;
     this._sampleSx = null;
     this._initCreditsScatter();
     this.reset();
@@ -175,6 +178,8 @@ export class Part01Intro {
     this.textOverlay.fill(0);
     this.textDirtyMinY = SRC_H;
     this.textDirtyMaxY = -1;
+    this.textDirtyMinX = SRC_W;
+    this.textDirtyMaxX = -1;
     this.stream0Pos = 0;
     this.stream1Pos = DLTA_STREAM1_OFFSET;
     this.vblTick = 0;
@@ -310,6 +315,8 @@ export class Part01Intro {
       this.textOverlay.fill(0, this.textDirtyMinY * SRC_W, (this.textDirtyMaxY + 1) * SRC_W);
       this.textDirtyMinY = SRC_H;
       this.textDirtyMaxY = -1;
+      this.textDirtyMinX = SRC_W;
+      this.textDirtyMaxX = -1;
     }
   }
 
@@ -350,8 +357,12 @@ export class Part01Intro {
     const gBase = glyphIdx * FONT_H;
     const overlay = this.textOverlay;
 
+    const x0 = dstX + gxStart;
+    const x1 = dstX + gxEnd - 1;
     const y0 = dstY + gyStart;
     const y1 = dstY + gyEnd - 1;
+    if (x0 < this.textDirtyMinX) this.textDirtyMinX = x0;
+    if (x1 > this.textDirtyMaxX) this.textDirtyMaxX = x1;
     if (y0 < this.textDirtyMinY) this.textDirtyMinY = y0;
     if (y1 > this.textDirtyMaxY) this.textDirtyMaxY = y1;
 
@@ -397,6 +408,67 @@ export class Part01Intro {
     }
   }
 
+  _unpackSlot(slot) {
+    const chunky = new Uint8Array(SRC_W * SRC_H);
+    const front = this.bgBufs[this.frontIdx];
+    for (let sy = 0; sy < SRC_H; sy++) {
+      const half0Row = sy * INTERLEAVED_STRIDE;
+      const half0P1 = half0Row + ROW_BYTES;
+      const half1Row = HALF_BUF_BYTES + half0Row;
+      const half1P3 = half1Row + ROW_BYTES;
+      const outRow = sy * SRC_W;
+      for (let bx = 0; bx < ROW_BYTES; bx++) {
+        const b0 = front[half0Row + bx];
+        const b1 = front[half0P1 + bx];
+        const b2 = front[half1Row + bx];
+        const b3 = front[half1P3 + bx];
+        if ((b0 | b1 | b2 | b3) === 0) continue;
+        const xBase = outRow + (bx << 3);
+        chunky[xBase] = ((b0 >>> 7) & 1) | (((b1 >>> 7) & 1) << 1) | (((b2 >>> 7) & 1) << 2) | (((b3 >>> 7) & 1) << 3);
+        chunky[xBase + 1] = ((b0 >>> 6) & 1) | (((b1 >>> 6) & 1) << 1) | (((b2 >>> 6) & 1) << 2) | (((b3 >>> 6) & 1) << 3);
+        chunky[xBase + 2] = ((b0 >>> 5) & 1) | (((b1 >>> 5) & 1) << 1) | (((b2 >>> 5) & 1) << 2) | (((b3 >>> 5) & 1) << 3);
+        chunky[xBase + 3] = ((b0 >>> 4) & 1) | (((b1 >>> 4) & 1) << 1) | (((b2 >>> 4) & 1) << 2) | (((b3 >>> 4) & 1) << 3);
+        chunky[xBase + 4] = ((b0 >>> 3) & 1) | (((b1 >>> 3) & 1) << 1) | (((b2 >>> 3) & 1) << 2) | (((b3 >>> 3) & 1) << 3);
+        chunky[xBase + 5] = ((b0 >>> 2) & 1) | (((b1 >>> 2) & 1) << 1) | (((b2 >>> 2) & 1) << 2) | (((b3 >>> 2) & 1) << 3);
+        chunky[xBase + 6] = ((b0 >>> 1) & 1) | (((b1 >>> 1) & 1) << 1) | (((b2 >>> 1) & 1) << 2) | (((b3 >>> 1) & 1) << 3);
+        chunky[xBase + 7] = (b0 & 1) | ((b1 & 1) << 1) | ((b2 & 1) << 2) | ((b3 & 1) << 3);
+      }
+    }
+    this.chunkySlots[slot] = chunky;
+    return chunky;
+  }
+
+  _getResampledSlot(slot, dstW) {
+    if (this._sampleW !== dstW) {
+      this._sampleW = dstW;
+      this.resampSlots = new Array(16);
+      const xArr = new Int16Array(dstW);
+      const stepFp = ((SRC_W << 16) / (dstW || 1)) >>> 0;
+      let sxFp = 0;
+      for (let dx = 0; dx < dstW; dx++) {
+        xArr[dx] = sxFp >>> 16;
+        sxFp = (sxFp + stepFp) >>> 0;
+      }
+      this._sampleSx = xArr;
+    }
+    let resamp = this.resampSlots[slot];
+    if (!resamp) {
+      let chunky = this.chunkySlots[slot];
+      if (!chunky) chunky = this._unpackSlot(slot);
+      resamp = new Uint8Array(dstW * SRC_H);
+      const sxArr = this._sampleSx;
+      for (let sy = 0; sy < SRC_H; sy++) {
+        const sBase = sy * SRC_W;
+        const dBase = sy * dstW;
+        for (let dx = 0; dx < dstW; dx++) {
+          resamp[dBase + dx] = chunky[sBase + sxArr[dx]];
+        }
+      }
+      this.resampSlots[slot] = resamp;
+    }
+    return resamp;
+  }
+
   /**
    * Renders the active 704×136 cinemascope frame into an ABGR32 framebuffer.
    * @param {Uint32Array} outFb
@@ -420,38 +492,19 @@ export class Part01Intro {
       outFb.fill(BLACK_ABGR, botStart, width * height);
     }
 
-    const front = this.bgBufs[this.frontIdx];
+    const slot = (this.vblTick >>> 1) & 15;
+    const resampBuf = this._getResampledSlot(slot, dstW);
     const pal = this.palette64;
     const overlay = this.textOverlay;
-    const hasText = this.textDirtyMinY <= this.textDirtyMaxY;
+    const hasText = this.textDirtyMinY <= this.textDirtyMaxY && this.textDirtyMinX <= this.textDirtyMaxX;
     const txtMinY = this.textDirtyMinY;
     const txtMaxY = this.textDirtyMaxY;
+    const sampleSx = this._sampleSx;
+    const dx0 = hasText ? Math.max(0, (((this.textDirtyMinX * dstW) / SRC_W) | 0) - 1) : 0;
+    const dx1 = hasText ? Math.min(dstW - 1, ((((this.textDirtyMaxX + 1) * dstW) / SRC_W) | 0) + 1) : -1;
     let cachedSy = -1;
 
-    // Precompute exact fixed-point horizontal sampling LUT per output width:
-    // unpacks ONLY the `dstW` sampled bitplane pixels (320 instead of 704 on iPad 2!)
-    // directly into `outFb` with zero intermediate `lineRgb` buffer.
-    if (this._sampleW !== dstW) {
-      this._sampleW = dstW;
-      const bArr = new Int16Array(dstW);
-      const sArr = new Uint8Array(dstW);
-      const xArr = new Int16Array(dstW);
-      const stepFp = ((SRC_W << 16) / (dstW || 1)) >>> 0;
-      let sxFp = 0;
-      for (let dx = 0; dx < dstW; dx++) {
-        const sx = sxFp >>> 16;
-        bArr[dx] = sx >>> 3;
-        sArr[dx] = 7 - (sx & 7);
-        xArr[dx] = sx;
-        sxFp = (sxFp + stepFp) >>> 0;
-      }
-      this._sampleByte = bArr;
-      this._sampleShift = sArr;
-      this._sampleSx = xArr;
-    }
-    const sampleByte = this._sampleByte;
-    const sampleShift = this._sampleShift;
-    const sampleSx = this._sampleSx;
+
 
     for (let dy = 0; dy < dstH; dy++) {
       const sy = ((dy * SRC_H) / dstH) | 0;
@@ -464,34 +517,23 @@ export class Part01Intro {
       }
       cachedSy = sy;
 
-      const half0Row = sy * INTERLEAVED_STRIDE;
-      const half0P1 = half0Row + ROW_BYTES;
-      const half1Row = HALF_BUF_BYTES + half0Row;
-      const half1P3 = half1Row + ROW_BYTES;
+      const rBase = sy * dstW;
       const rowHasText = hasText && sy >= txtMinY && sy <= txtMaxY;
 
       if (rowHasText) {
+        for (let dx = 0; dx < dx0; dx++) {
+          outFb[dstBase + dx] = pal[resampBuf[rBase + dx]];
+        }
         const txtBase = sy * SRC_W;
-        for (let dx = 0; dx < dstW; dx++) {
-          const bx = sampleByte[dx];
-          const sh = sampleShift[dx];
-          const bgIdx =
-            ((front[half0Row + bx] >>> sh) & 1) |
-            (((front[half0P1 + bx] >>> sh) & 1) << 1) |
-            (((front[half1Row + bx] >>> sh) & 1) << 2) |
-            (((front[half1P3 + bx] >>> sh) & 1) << 3);
-          outFb[dstBase + dx] = pal[(overlay[txtBase + sampleSx[dx]] << 4) | bgIdx];
+        for (let dx = dx0; dx <= dx1; dx++) {
+          outFb[dstBase + dx] = pal[(overlay[txtBase + sampleSx[dx]] << 4) | resampBuf[rBase + dx]];
+        }
+        for (let dx = dx1 + 1; dx < dstW; dx++) {
+          outFb[dstBase + dx] = pal[resampBuf[rBase + dx]];
         }
       } else {
         for (let dx = 0; dx < dstW; dx++) {
-          const bx = sampleByte[dx];
-          const sh = sampleShift[dx];
-          const bgIdx =
-            ((front[half0Row + bx] >>> sh) & 1) |
-            (((front[half0P1 + bx] >>> sh) & 1) << 1) |
-            (((front[half1Row + bx] >>> sh) & 1) << 2) |
-            (((front[half1P3 + bx] >>> sh) & 1) << 3);
-          outFb[dstBase + dx] = pal[bgIdx];
+          outFb[dstBase + dx] = pal[resampBuf[rBase + dx]];
         }
       }
     }

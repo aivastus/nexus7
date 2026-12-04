@@ -18,6 +18,7 @@
 import { packAbgr } from './engine/fixed.js';
 import { loadAllAssets } from './assets.js';
 import { DemoEngine, STAGE_MENU } from './engine/demo.js';
+import { buildPart09WideWorkerCode } from './engine/part09_warper.js';
 import { WebAudioDriver } from './audio_driver.js';
 
 var _G = typeof globalThis !== 'undefined'
@@ -1148,11 +1149,27 @@ export function bootNexus7Demo(options) {
         part4WarmedThisTitle = false;
       } else if (!part4WarmedThisTitle && engine.part3.fadeIn > 64 && engine.part3.fadeOut === 64) {
         part4WarmedThisTitle = true;
+        // Nexus 7 Title is completely static while held (~4.5 s); pre-warm heavy stages here
+        // so Opening Credits ("dr.jekyll" etc.) and Voxel run with zero background stalls.
         setTimeout(function () {
           if (started && !engine.paused && engine.prevStage === 'part3_title') {
             engine.preparePart4();
           }
         }, 50);
+        if (widescreen && typeof engine.prepareWideStep === 'function') {
+          setTimeout(function () {
+            if (started && !engine.paused && engine.prevStage === 'part3_title') engine.prepareWideStep(1);
+          }, 400);
+          setTimeout(function () {
+            if (started && !engine.paused && engine.prevStage === 'part3_title') engine.prepareWideStep(2);
+          }, 800);
+          setTimeout(function () {
+            if (started && !engine.paused && engine.prevStage === 'part3_title') {
+              engine.prepareWideStep(3);
+              if (engine.part9 && engine.part9.wideBaseR) engine.prepareWideStep(0);
+            }
+          }, 1200);
+        }
       }
 
       syncStageWakePolicy(false);
@@ -1300,27 +1317,55 @@ export function bootNexus7Demo(options) {
       // Start wake-lock / TV hardware-pipeline MP4 synchronously inside user gesture
       requestWakeLock();
 
+      var wideWarmStarted = false;
       function startBackgroundWideWarmup() {
-        var warmStep = 1;
-        function tickWarm() {
-          if (!started) return;
-          if (engine.paused) {
-            setTimeout(tickWarm, 500);
-            return;
-          }
-          if (widescreen && typeof engine.prepareWideStep === 'function') {
-            var done = engine.prepareWideStep(warmStep);
-            if (done) {
-              if (warmStep === 0) return;
-              warmStep = warmStep < 3 ? (warmStep + 1) : 0;
+        if (wideWarmStarted || !widescreen || typeof engine.prepareWideStep !== 'function') return;
+        wideWarmStarted = true;
+
+        function startSlicedFallback() {
+          function tickWarm() {
+            if (!started) return;
+            if (engine.paused) {
+              setTimeout(tickWarm, 500);
+              return;
             }
-          } else {
-            return;
+            if (engine.prepareWideStep(0)) return;
+            setTimeout(tickWarm, 250);
           }
-          setTimeout(tickWarm, 250);
+          setTimeout(tickWarm, 500);
         }
-        // Wait 15s into playback so TV audio, Worker prefill, & Part 01 opening run with zero contention
-        setTimeout(tickWarm, 15000);
+
+        // Wait 12s into playback (past TV opening audio prefill & first Part 01 frames), then
+        // synthesize Part 09's 768×768 texture off-thread in a Worker (0 ms main-thread jank!).
+        setTimeout(function () {
+          if (!started || !widescreen || (engine.part9 && engine.part9.wideBaseR)) return;
+          if (typeof Worker === 'function' && typeof Blob === 'function' &&
+              typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' &&
+              engine.part9 && engine.part9.texRaw) {
+            try {
+              var code = buildPart09WideWorkerCode();
+              var blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+              var worker = new Worker(blobUrl);
+              worker.onmessage = function (ev) {
+                var d = ev.data;
+                if (d && d.rBuf && d.gBuf && d.bBuf && engine.part9) {
+                  engine.part9.setWideTexBuffers(d.rBuf, d.gBuf, d.bBuf);
+                }
+                try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+                worker.terminate();
+              };
+              worker.onerror = function () {
+                try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+                worker.terminate();
+                startSlicedFallback();
+              };
+              var copyBuf = new Uint8Array(engine.part9.texRaw).buffer;
+              worker.postMessage(copyBuf, [copyBuf]);
+              return;
+            } catch (_) {}
+          }
+          startSlicedFallback();
+        }, 12000);
       }
 
       audioInitPromise.then(function () {
