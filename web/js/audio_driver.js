@@ -36,6 +36,20 @@ export function isSmartTvBrowser() {
   return /(NetCast|Web0S|webOS|Tizen|SmartTV|SMART-TV|BRAVIA|HbbTV|Viera|CrKey)/i.test(ua);
 }
 
+/**
+ * Returns true on iOS / iPadOS browsers (including iPadOS 13+ "Desktop" Safari UAs).
+ * Apple mobile Safari `AudioWorklet` uses tiny 2.9 ms quanta on dual-core chips like
+ * iPad 5 (Apple A9), dropping audio during 60 fps canvas/WebGL rendering; routing iOS
+ * to the off-thread Worker + 2.6 s hardware lookahead buffer scheduler guarantees smooth audio.
+ */
+export function isIosDevice() {
+  var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+  if (/(iPad|iPhone|iPod)/i.test(ua)) return true;
+  var tp = (typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number')
+    ? navigator.maxTouchPoints : 0;
+  return /Macintosh/i.test(ua) && tp > 1;
+}
+
 function asPromise(maybeThenable) {
   if (maybeThenable && typeof maybeThenable.then === 'function') {
     return maybeThenable;
@@ -159,15 +173,15 @@ export class WebAudioDriver {
       return unlockPromise;
     }
 
-    // Legacy / file:// / Smart TV / high-latency audio path:
+    // Legacy / file:// / Smart TV / iOS & iPadOS / high-latency audio path:
     // Schedule native AudioBuffers SYNCHRONOUSLY inside the user tap gesture with
-    // 2.5 s of hardware lookahead. On embedded Smart TVs (e.g. LG CX webOS Chrome 79
-    // with 43 ms ALSA baseLatency) and iOS 7–9 iPad 2, AudioWorklet's tiny 2.67 ms
-    // render quanta can drop frames during GC/compositor stalls, whereas native
-    // lookahead AudioBufferSourceNodes guarantee 100% continuous, glitch-free sound!
+    // 2.6 s of hardware lookahead (64-VBL quantum-aligned chunks from off-thread Worker).
+    // On Smart TVs and iPad/iPhone (e.g. dual-core A9 iPad 5 or webOS Chrome 79),
+    // AudioWorklet's tiny 2.7–2.9 ms quanta drop frames during GC/compositor/heavy-3D bursts,
+    // whereas native lookahead AudioBufferSourceNodes guarantee continuous glitch-free sound!
     var highLatencyCtx = !!(this.ctx && typeof this.ctx.baseLatency === 'number' && this.ctx.baseLatency >= 0.030);
     if (!this.ctx || !this.ctx.audioWorklet || typeof Blob === 'undefined' || typeof URL === 'undefined' ||
-        isSmartTvBrowser() || highLatencyCtx) {
+        isSmartTvBrowser() || isIosDevice() || highLatencyCtx) {
       if (this.ctx) {
         this._initBufferScheduler(pos, row, delaySec);
         this.mode = 'buffer';

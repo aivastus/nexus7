@@ -473,6 +473,13 @@ export class DemoEngine {
     this.part12.suppressSprite = !!enabled;
   }
 
+  /** Enables browser presentation polish (9-scanline Voxel logo margin for iPad status bar + edge-to-edge 4:3 Motion Blur). */
+  setWebDisplayEnhancements(enabled) {
+    const on = !!enabled;
+    this.part2.logoTopY = on ? 9 : 0;
+    this.part9.fullWidth43 = on;
+  }
+
   /** Sets active widescreen LoRes width (`0` for 4:3, or multiple-of-8 `> 320`, e.g. `424` 16:9 / `520` 19.5:9). */
   setWideWidth(loW) {
     const w = (loW && loW > 320) ? (loW | 0) : 0;
@@ -517,7 +524,7 @@ export class DemoEngine {
     const scratch = this._getWarmScratch(loW * 2 * 256);
     switch (stepIdx) {
       case 0:
-        if (!isWide) {
+        if (!isWide && !this.part9.fullWidth43) {
           this._warmedStepsMask |= 1;
           return true;
         }

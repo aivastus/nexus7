@@ -111,6 +111,7 @@ export class Part02Voxel {
     this.wideLoW = 0;
     this.wideCols = 0;
     this.widePlane = null;
+    this.logoTopY = 0; // Optional vertical logo shift (`9` in browser presentation clears iPad status bar)
     this.lineRgb = new Uint32Array(SRC_W);
     this.livePal = new Uint32Array(32);
     this.rayDx = new Int32Array(COLS);
@@ -575,12 +576,14 @@ export class Part02Voxel {
       const plane = this.widePlane;
       const logoXByte = wCols - LOGO_W_BYTES;
 
+      const logoY = this.logoTopY | 0;
       if (wt.hires) {
         for (let sy = 0; sy < SRC_H; sy++) {
           const planeOff = sy * wCols;
           const dstBase = sy * width;
-          const inLogoY = sy < LOGO_H;
-          const logoRow = inLogoY ? sy * LOGO_W : 0;
+          const ly = sy - logoY;
+          const inLogoY = ly >= 0 && ly < LOGO_H;
+          const logoRow = inLogoY ? ly * LOGO_W : 0;
 
           for (let wx = 0; wx < wCols; wx++) {
             const vbyte = plane[planeOff + wx];
@@ -621,8 +624,9 @@ export class Part02Voxel {
       for (let sy = 0; sy < SRC_H; sy++) {
         const planeOff = sy * wCols;
         const dstBase = sy * width;
-        const inLogoY = sy < LOGO_H;
-        const logoRow = inLogoY ? sy * LOGO_W : 0;
+        const ly = sy - logoY;
+        const inLogoY = ly >= 0 && ly < LOGO_H;
+        const logoRow = inLogoY ? ly * LOGO_W : 0;
 
         for (let wx = 0; wx < wCols; wx++) {
           const vbyte = plane[planeOff + wx];
@@ -663,13 +667,15 @@ export class Part02Voxel {
     }
     const plane = this.voxelPlane;
 
+    const logoY = this.logoTopY | 0;
     // Fast direct 640×256 path (skips cropped bytes 0..7 + zero lineRgb / sxFp overhead)
     if (width === ACTIVE_W && height === SRC_H) {
       for (let sy = 0; sy < SRC_H; sy++) {
         const planeOff = sy * COLS;
         const dstBase = sy * ACTIVE_W;
-        const inLogoY = sy < LOGO_H;
-        const logoRow = inLogoY ? sy * LOGO_W : 0;
+        const ly = sy - logoY;
+        const inLogoY = ly >= 0 && ly < LOGO_H;
+        const logoRow = inLogoY ? ly * LOGO_W : 0;
 
         for (let bx = 8; bx < COLS; bx++) {
           const vbyte = plane[planeOff + bx];
@@ -712,8 +718,9 @@ export class Part02Voxel {
       for (let sy = 0; sy < SRC_H; sy++) {
         const planeOff = sy * COLS;
         const dstBase = sy * 320;
-        const inLogoY = sy < LOGO_H;
-        const logoRow = inLogoY ? sy * LOGO_W : 0;
+        const ly = sy - logoY;
+        const inLogoY = ly >= 0 && ly < LOGO_H;
+        const logoRow = inLogoY ? ly * LOGO_W : 0;
 
         for (let bx = 8; bx < COLS; bx++) {
           const vbyte = plane[planeOff + bx];
@@ -748,13 +755,14 @@ export class Part02Voxel {
     for (let dy = 0; dy < height; dy++) {
       const sy = ((dy * SRC_H) / height) | 0;
       const planeOff = sy * COLS;
-      const inLogoY = sy < LOGO_H;
+      const ly = sy - logoY;
+      const inLogoY = ly >= 0 && ly < LOGO_H;
 
       let x = 0;
       for (let bx = 0; bx < COLS; bx++) {
         const vbyte = plane[planeOff + bx];
         if (inLogoY && bx >= LOGO_X_BYTE && bx < LOGO_X_BYTE + LOGO_W_BYTES) {
-          const lOff = sy * LOGO_W + (bx - LOGO_X_BYTE) * 8;
+          const lOff = ly * LOGO_W + (bx - LOGO_X_BYTE) * 8;
           for (let bitI = 0; bitI < 8; bitI++) {
             const lcol = logo[lOff + bitI];
             if (lcol !== 0) {

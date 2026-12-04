@@ -157,6 +157,7 @@ export class Part09Warper {
 
     // Lazy arbitrary-aspect widescreen wing ring buffers & single-skull seamless 768×768 backdrop
     this.wideEnabled = false;
+    this.fullWidth43 = false; // Optional full-width 320px/640px wing extension in browser 4:3 (iPad)
     this.wideLoW = 0;
     this.widePadG = 0;
     this.wingCols = 0;
@@ -231,7 +232,7 @@ export class Part09Warper {
 
   _ensureWideBuffers(loW) {
     this._ensureWideTex();
-    const targetLoW = loW > 320 ? loW : (this.wideLoW > 320 ? this.wideLoW : 424);
+    const targetLoW = (loW && loW >= 320) ? loW : (this.wideLoW > 320 ? this.wideLoW : (this.fullWidth43 ? 320 : 424));
     const padG = ((targetLoW >>> 2) - GRID_W) >>> 1;
     const wCols = padG * 2;
     if (this.wingFrameRgb && this.wingCols === wCols) return;
@@ -328,7 +329,7 @@ export class Part09Warper {
       qY[i] = (ry * sc) >> 8;
     }
 
-    const isWide = this.wideEnabled || this.wideLoW > 320;
+    const isWide = this.wideEnabled || this.wideLoW > 320 || this.fullWidth43;
     if (!isWide) {
       const vTop = initCubic64(qX[1], qX[0], qX[9], qX[10]);
       let vTopTanV = (qX[2] - qX[1]) << 16;
@@ -557,15 +558,19 @@ export class Part09Warper {
 
     const frameRgb = this.frameRgb;
     const wt = resolveWideTarget(width, height, this.wideLoW);
-    if (wt) {
-      const loW = wt.loW;
-      this.wideEnabled = true;
-      this.wideLoW = loW;
+    const full43 = !wt && this.fullWidth43 && (width === 320 || width === 640) && height === 256;
+    if (wt || full43) {
+      const loW = wt ? wt.loW : 320;
+      const isWideMode = !!wt;
+      if (isWideMode) {
+        this.wideEnabled = true;
+        this.wideLoW = loW;
+      }
       this._ensureWideBuffers(loW);
       const padG = this.widePadG;
       const wCols = this.wingCols;
       const wFrame = this.wingFrameRgb;
-      const hires = wt.hires;
+      const hires = wt ? wt.hires : (width === 640);
       const hiresW = loW << 1;
       for (let gy = 0; gy < GRID_H; gy++) {
         const gRow = gy * GRID_W;
@@ -610,10 +615,11 @@ export class Part09Warper {
         outFb.set(outFb.subarray(row0, row0 + width), row0 + width);
       }
 
-      // Stamp `"MOTION BLUR"` HIRES sprite cleanly in the bottom-left corner (`hx = sprHx - 52` -> rests at `32`!)
+      // Stamp `"MOTION BLUR"` HIRES sprite cleanly in the bottom-left corner
+      // (`hx = sprHx - 52` in >320 widescreen; original `sprHx` = 84 in 4:3!)
       if (this.sprVisible && !this.suppressSprite) {
         const spr = this.spriteData;
-        const sprHx = this._interpSprHx(alpha) - 52;
+        const sprHx = this._interpSprHx(alpha) - (isWideMode ? 52 : 0);
         if (sprHx < hiresW && sprHx + SPR_W > 0) {
           for (let sy = SPR_Y0; sy < SPR_Y0 + SPR_H; sy++) {
             const sprRow = (sy - SPR_Y0) * SPR_W;

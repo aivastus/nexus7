@@ -125,9 +125,11 @@ var INLINE_FALLBACK_CSS = [
   '@media (hover: hover) { .n7-btn:hover { background: #fff; color: #000; } }',
   '.n7-sync { color: #fff; min-width: 60px; }',
   '.n7-hint { color: #aaa; font-size: 11px; }',
-  '#nexus7-debug { position: absolute; left: 8px; top: 8px; z-index: 25; pointer-events: none;',
-  '  padding: 4px 7px; background: rgba(0,0,0,0.78); border: 1px solid #0f0; color: #0f0;',
-  '  font-family: monospace; font-size: 11px; line-height: 1.35; white-space: pre-wrap; max-width: 92%; }',
+  '#nexus7-debug { position: absolute; right: 8px; bottom: 8px;',
+  '  right: max(8px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom));',
+  '  z-index: 25; pointer-events: none; padding: 4px 7px; background: rgba(0,0,0,0.78);',
+  '  border: 1px solid #0f0; color: #0f0; font-family: monospace; font-size: 11px;',
+  '  line-height: 1.35; white-space: pre-wrap; max-width: 92%; }',
   '#nexus7-debug.hidden { display: none; }',
 ].join('\n');
 
@@ -705,6 +707,9 @@ export function bootNexus7Demo(options) {
   return loadAllAssets(baseUrl).then(function (assets) {
     _n7Log('assets-ok');
     var engine = new DemoEngine(assets);
+    if (typeof engine.setWebDisplayEnhancements === 'function') {
+      engine.setWebDisplayEnhancements(true);
+    }
     _n7Log('engine-ok');
     if (gl && sprCanvas && sprFb32) {
       hwSpriteActive = true;
@@ -2140,7 +2145,8 @@ export function bootNexus7Demo(options) {
 
       var wideWarmStarted = false;
       function launchPart09WideWorker(allowMainFallback) {
-        if (wideWarmStarted || !widescreen || typeof engine.prepareWideStep !== 'function') return;
+        var needP9Wide = widescreen || (engine.part9 && engine.part9.fullWidth43);
+        if (wideWarmStarted || !needP9Wide || typeof engine.prepareWideStep !== 'function') return;
         if (engine.part9 && engine.part9.wideBaseR) { wideWarmStarted = true; return; }
         wideWarmStarted = true;
         var p9w0 = nowMs();
@@ -2252,7 +2258,7 @@ export function bootNexus7Demo(options) {
               ifRoom(450, function () { logWarmStep('step3(p6+p8+p12)', function () { engine.prepareWideStep(3); }); });
             }, 650);
           }
-          if (widescreen) {
+          if (widescreen || (engine.part9 && engine.part9.fullWidth43)) {
             setTimeout(function () {
               if (!started && (START_PAUSE_MS - (nowMs() - t0)) > 350) {
                 launchPart09WideWorker(false);
