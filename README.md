@@ -33,7 +33,7 @@ See [docs/PHASE1_UNPACKING.md](docs/PHASE1_UNPACKING.md) for the complete binary
 - **Zig** `0.17.x` (tested with `0.17.1`)
 - **Python 3** (standard library only, for `tools/extract_nexus7.py`)
 - **SDL3** (for macOS/desktop interactive display & audio; e.g. `brew install sdl3`)
-- The original 1994 Amiga `nexus7.exe` binary (801,420 bytes, unpacked from `nexus7.lha`, available from Pouët / Demozoo / Aminet). Original copyrighted assets are **not** redistributed in this repository.
+- The original 1994 Amiga `nexus7.exe` binary (801,420 bytes, unpacked from `nexus7.lha`, available from Pouët / Demozoo / Aminet).
 
 ## Quick Start (macOS)
 
@@ -114,5 +114,5 @@ Verified on real hardware across **Desktop** (macOS, Windows 11 Edge & Firefox a
   - **Code:** Dr. Jekyll, Mr. Hyde, View
   - **Graphics:** Archmage
   - **Music:** Interphace (*"Nexus Seven"*)
-- **Copyright Notice:** All original artwork, 3D geometry, animations, music, and design of ***Nexus 7*** remain the copyright of **Andromeda** and their respective authors. This repository is a non-commercial, educational, and historical preservation / clean-room reverse-engineering tribute — no original copyrighted binaries or extracted assets are redistributed in this repository.
+- **Copyright Notice:** All original artwork, 3D geometry, animations, music, and design of ***Nexus 7*** remain the copyright of **Andromeda** and their respective authors. This repository is a non-commercial, educational, and historical preservation / reverse-engineering tribute.
 - **License (Clean-Room Code Only):** This clean-room Zig/JavaScript engine implementation and extraction tooling are released into the public domain under the [Unlicense](LICENSE). If any original author has concerns or requests regarding this tribute, please open an issue or reach out and we will promptly comply.
